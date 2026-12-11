@@ -31,21 +31,21 @@ export function HomeDashboard({
   return (
     <div className="min-h-full bg-stone-50/50 p-6 md:p-10 space-y-8 max-w-7xl mx-auto">
       {/* 1. WELCOME HEADER */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-stone-200/80 pb-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/80 pb-6">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-              Open-Source Workbench
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
+              Enterprise BI & MLOps Studio
             </span>
-            <span className="text-stone-300">•</span>
-            <Badge variant="outline" className="text-[10px] font-mono border-stone-300 text-stone-700 bg-white">
-              AutoSage Data v0.2
+            <span className="text-slate-300">•</span>
+            <Badge variant="outline" className="text-[10px] font-mono border-slate-300 text-slate-700 bg-white">
+              Zedda Data v0.3
             </Badge>
           </div>
-          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-stone-900 flex items-center gap-2">
+          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-slate-900 flex items-center gap-2">
             AutoSage Data
-            <span className="text-sm font-normal text-stone-500 tracking-normal border-l border-stone-200 pl-2 ml-1">
-              Data Intelligence & MLOps Platform
+            <span className="text-sm font-normal text-slate-500 tracking-normal border-l border-slate-200 pl-2 ml-1">
+              Data Intelligence, Neural Nets & Model Governance
             </span>
           </h1>
         </div>
@@ -53,7 +53,7 @@ export function HomeDashboard({
         <div className="flex items-center gap-2">
           <Button
             onClick={onNewDataset}
-            className="bg-stone-900 hover:bg-stone-800 text-white text-xs gap-1.5 shadow-sm"
+            className="bg-slate-900 hover:bg-slate-800 text-white text-xs gap-1.5 shadow-sm"
           >
             <Upload className="w-3.5 h-3.5" />
             New Dataset Project
@@ -61,11 +61,37 @@ export function HomeDashboard({
           <Button
             onClick={onOpenMlOps}
             variant="outline"
-            className="text-xs gap-1.5 border-stone-300 hover:bg-stone-100"
+            className="text-xs gap-1.5 border-slate-300 hover:bg-slate-100 bg-white"
           >
-            <Database className="w-3.5 h-3.5 text-stone-600" />
-            Open Workspace
+            <Database className="w-3.5 h-3.5 text-indigo-600" />
+            Open Studio
           </Button>
+        </div>
+      </div>
+
+      {/* LIVE WORKSPACE KPI STRIP */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="bi-card p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Projects</p>
+          <p className="text-2xl font-bold text-slate-900 bi-kpi-value mt-1">{projects.length}</p>
+        </div>
+        <div className="bi-card p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Trained Pipelines</p>
+          <p className="text-2xl font-bold text-indigo-600 bi-kpi-value mt-1">
+            {projects.filter(p => Boolean(p.trainingRun)).length}
+          </p>
+        </div>
+        <div className="bi-card p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Active Endpoints</p>
+          <p className="text-2xl font-bold text-emerald-600 bi-kpi-value mt-1">
+            {projects.reduce((acc, p) => acc + p.deployments.filter(d => d.status === "active").length, 0)}
+          </p>
+        </div>
+        <div className="bi-card p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Registered Versions</p>
+          <p className="text-2xl font-bold text-slate-900 bi-kpi-value mt-1">
+            {projects.reduce((acc, p) => acc + (p.registeredModels || []).reduce((m, rm) => m + rm.versions.length, 0), 0)}
+          </p>
         </div>
       </div>
 

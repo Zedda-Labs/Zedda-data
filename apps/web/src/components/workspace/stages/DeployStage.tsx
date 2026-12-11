@@ -2,19 +2,23 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Activity, Download, Key } from "lucide-react";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2 } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
-  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
-  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "logs">("deployments");
+  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "sdk" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
+  const [testImageFile, setTestImageFile] = useState<File | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
   const [testing, setTesting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -44,7 +48,7 @@ export function DeployStage() {
     setDeploying(true);
     let dep;
     try {
-      dep = await deployModel(defaultModelId);
+      dep = await deployModel(defaultModelId, deployStage);
     } catch (e: any) {
       toast.error(`Deploy failed: ${e?.message || e}`);
       setDeploying(false);
@@ -60,6 +64,8 @@ export function DeployStage() {
     }
   };
 
+  const isVisionModel = project.trainingRun.problemType === "vision";
+
   const handleTest = async () => {
     const activeDep = project.deployments.find(d => d.status === "active");
     if (!activeDep) {
@@ -68,11 +74,21 @@ export function DeployStage() {
     }
     setTesting(true);
     try {
-      const input = JSON.parse(testInput);
-      const result = await predict(activeDep.id, input);
-      setTestResult(result);
+      if (isVisionModel) {
+        if (!testImageFile) {
+          toast.error("Select an image file to run Vision CNN prediction");
+          setTesting(false);
+          return;
+        }
+        const result = await predictVision(activeDep.id, testImageFile);
+        setTestResult(result);
+      } else {
+        const input = JSON.parse(testInput);
+        const result = await predict(activeDep.id, input);
+        setTestResult(result);
+      }
     } catch (e: any) {
-      toast.error(`Invalid JSON: ${e.message}`);
+      toast.error(`Prediction failed: ${e.message}`);
     }
     setTesting(false);
   };
@@ -95,8 +111,8 @@ export function DeployStage() {
       </div>
 
       {/* Deploy new */}
-      <div className="border border-stone-200 rounded-md p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="bi-card p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Model to deploy</label>
             <select
@@ -107,6 +123,17 @@ export function DeployStage() {
               {trainedModels.map(m => (
                 <option key={m.id} value={m.id}>{m.name}{m.isBest ? " (best)" : ""} — {m.testScore.toFixed(4)}</option>
               ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Environment stage</label>
+            <select
+              value={deployStage}
+              onChange={e => setDeployStage(e.target.value as "production" | "staging")}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              <option value="production">Production</option>
+              <option value="staging">Staging</option>
             </select>
           </div>
           <div>
@@ -123,14 +150,23 @@ export function DeployStage() {
           </div>
         </div>
 
-        <button
-          onClick={handleDeploy}
-          disabled={deploying}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
-        >
-          {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
-          {deploying ? "Deploying…" : "Deploy Model"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleDeploy}
+            disabled={deploying}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+            {deploying ? "Deploying…" : `Deploy to ${deployStage}`}
+          </button>
+          <button
+            onClick={() => navigateStage("evolve")}
+            className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1.5 text-stone-700"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+            Governance Registry
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -138,6 +174,7 @@ export function DeployStage() {
         {[
           { id: "deployments", label: "Deployments", icon: Rocket },
           { id: "curl", label: "cURL / API Key", icon: Terminal },
+          { id: "sdk", label: "Python SDK", icon: Code2 },
           { id: "test", label: "Test Endpoint", icon: Play },
           { id: "logs", label: "Prediction Logs", icon: Clock },
         ].map(t => {
@@ -187,6 +224,11 @@ export function DeployStage() {
                   <div className={`w-2 h-2 rounded-full ${d.status === "active" ? "bg-emerald-500" : "bg-stone-300"}`} />
                   <span className="text-sm font-medium">{d.modelName}</span>
                   <span className="text-xs font-mono text-stone-500">{d.version}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-medium ${
+                    (d.stage || "production") === "production"
+                      ? "bg-indigo-100 text-indigo-700"
+                      : "bg-amber-100 text-amber-700"
+                  }`}>{d.stage || "production"}</span>
                   <span className={`text-[10px] px-1.5 py-0.5 rounded ${
                     d.status === "active" ? "bg-emerald-100 text-emerald-700" :
                     d.status === "rolled_back" ? "bg-stone-100 text-stone-500" : "bg-red-100 text-red-700"
@@ -319,28 +361,123 @@ export function DeployStage() {
         </div>
       )}
 
+      {activeTab === "sdk" && (
+        <div className="bi-card p-4 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-xs font-semibold flex items-center gap-1.5 text-slate-900">
+                <Code2 className="w-4 h-4 text-indigo-600" />
+                AutoSage Python Developer SDK (`autosage`)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Install locally with <code className="bg-slate-100 px-1 py-0.5 rounded">pip install -e packages/sdk-python</code> and integrate in 5 lines.
+              </p>
+            </div>
+          </div>
+
+          {(() => {
+            const latestDep = backendDeps[backendDeps.length - 1];
+            const regName = project.registeredModels?.[0]?.name || "ChurnChampion";
+            const featSample = (project.trainingRun?.featureColumns || []).slice(0, 4).reduce((acc, col) => {
+              acc[col] = 0;
+              return acc;
+            }, {} as Record<string, any>);
+            const sdkSnippet = isVisionModel
+              ? `from autosage import AutoSageClient
+
+client = AutoSageClient(
+    base_url="http://localhost:8000",
+    api_key="${latestDep?.apiKey || "sec_live_your_key"}",
+    project_id="${project.id}",
+)
+
+result = client.predict_image(
+    deployment_id="${latestDep?.id || "deployment-id"}",
+    image="sample_inspection.png",
+)
+print(result.prediction, result.probability, result.probabilities)
+
+client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=result.prediction_id)`
+              : `from autosage import AutoSageClient
+
+client = AutoSageClient(
+    base_url="http://localhost:8000",
+    api_key="${latestDep?.apiKey || "sec_live_your_key"}",
+    project_id="${project.id}",
+)
+
+# Predict via Deployment ID or dynamically via stage ("production" / "staging")
+result = client.predict(
+    ${latestDep?.id ? `deployment_id="${latestDep.id}",` : `model="${regName}", stage="production",`}
+    inputs=${JSON.stringify(featSample)},
+)
+print("Prediction:", result.prediction, "Confidence:", result.probability)
+
+# Close production monitoring loop with ground-truth feedback
+client.log_feedback(
+    deployment_id=result.deployment_id,
+    prediction_id=result.prediction_id,
+    actual=result.prediction,
+)`;
+            return (
+              <div className="relative">
+                <pre className="text-[11px] font-mono bg-slate-900 text-sky-300 p-4 rounded-md overflow-x-auto leading-relaxed">
+                  {sdkSnippet}
+                </pre>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(sdkSnippet);
+                    toast.success("Python SDK snippet copied!");
+                  }}
+                  className="absolute top-2.5 right-2.5 text-[10px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
+                >
+                  <Copy className="w-2.5 h-2.5" /> Copy
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
       {activeTab === "test" && (
         <div className="space-y-3">
           {project.deployments.filter(d => d.status === "active").length === 0 ? (
             <div className="text-xs text-stone-400">No active deployment to test.</div>
           ) : (
             <>
-              <div>
-                <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
-                <textarea
-                  value={testInput}
-                  onChange={e => setTestInput(e.target.value)}
-                  className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
-                  placeholder='{"feature1": 1.0, "feature2": 2.0}'
-                />
-              </div>
+              {isVisionModel ? (
+                <div className="bi-card p-4 space-y-2">
+                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test Image Upload (.png / .jpg)</label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={e => setTestImageFile(e.target.files?.[0] || null)}
+                    className="block text-xs"
+                  />
+                  {testImageFile && (
+                    <p className="text-[11px] text-stone-600 font-mono">
+                      Selected: {testImageFile.name} ({Math.round(testImageFile.size / 1024)} KB)
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
+                  <textarea
+                    value={testInput}
+                    onChange={e => setTestInput(e.target.value)}
+                    className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
+                    placeholder='{"feature1": 1.0, "feature2": 2.0}'
+                  />
+                </div>
+              )}
               <button
                 onClick={handleTest}
                 disabled={testing}
                 className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
               >
                 {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                Send Prediction Request
+                {isVisionModel ? "Classify Image" : "Send Prediction Request"}
               </button>
 
               {testResult && (
@@ -367,10 +504,21 @@ export function DeployStage() {
       )}
 
       {activeTab === "logs" && (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
+        <div className="bi-card overflow-hidden">
           <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
             <Terminal className="w-4 h-4 text-stone-500" />
-            <span className="text-xs font-medium">Prediction Logs ({project.predictionLogs.length})</span>
+            <span className="text-xs font-medium">Prediction Logs & Ground-Truth Feedback ({project.predictionLogs.length})</span>
+            {project.feedbacks && project.feedbacks.length > 0 && (
+              <span className="ml-auto text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                Live Feedback Accuracy:{" "}
+                {(() => {
+                  const evaluated = project.feedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
+                  if (!evaluated.length) return "N/A";
+                  const corr = evaluated.filter(f => f.isCorrect).length;
+                  return `${((corr / evaluated.length) * 100).toFixed(1)}% (${corr}/${evaluated.length})`;
+                })()}
+              </span>
+            )}
           </div>
           {project.predictionLogs.length === 0 ? (
             <div className="p-6 text-center text-xs text-stone-400">
@@ -378,21 +526,61 @@ export function DeployStage() {
             </div>
           ) : (
             <div className="divide-y divide-stone-100 max-h-96 overflow-y-auto">
-              {project.predictionLogs.slice().reverse().map(log => (
-                <div key={log.id} className="px-4 py-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-stone-400">{new Date(log.timestamp).toLocaleTimeString()}</span>
-                    <span className={log.status === "success" ? "text-emerald-600" : "text-red-600"}>
-                      {log.status}
-                    </span>
-                    <span className="font-mono text-stone-500">{log.latencyMs.toFixed(2)}ms</span>
-                    <span className="font-mono ml-auto">→ {String(log.output)}</span>
+              {project.predictionLogs.slice().reverse().map(log => {
+                const existingFb = (project.feedbacks || []).find(f => f.predictionLogId === log.id);
+                return (
+                  <div key={log.id} className="px-4 py-2.5 text-xs space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-stone-400">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                      <span className={log.status === "success" ? "text-emerald-600" : "text-red-600"}>
+                        {log.status}
+                      </span>
+                      <span className="font-mono text-stone-500">{log.latencyMs.toFixed(2)}ms</span>
+                      <span className="font-mono ml-auto">Predicted: <strong>{String(log.output)}</strong></span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {existingFb ? (
+                        <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-medium ${
+                          existingFb.isCorrect ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"
+                        }`}>
+                          {existingFb.isCorrect ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                          Actual: {String(existingFb.actualValue)} ({existingFb.isCorrect ? "Match" : "Mismatch"})
+                        </span>
+                      ) : (
+                        <>
+                          <input
+                            type="text"
+                            value={feedbackDrafts[log.id] ?? ""}
+                            onChange={e => setFeedbackDrafts(prev => ({ ...prev, [log.id]: e.target.value }))}
+                            placeholder="Enter actual value..."
+                            className="text-[11px] px-2 py-0.5 border border-stone-300 rounded w-40"
+                          />
+                          <button
+                            disabled={submittingFbId === log.id || !(feedbackDrafts[log.id] ?? "").trim()}
+                            onClick={async () => {
+                              setSubmittingFbId(log.id);
+                              try {
+                                await submitFeedback(log.deploymentId, log.id, feedbackDrafts[log.id].trim());
+                                toast.success("Ground-truth feedback recorded");
+                              } catch (err: any) {
+                                toast.error(`Feedback failed: ${err?.message || err}`);
+                              } finally {
+                                setSubmittingFbId(null);
+                              }
+                            }}
+                            className="text-[10px] px-2 py-0.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-40"
+                          >
+                            {submittingFbId === log.id ? "Saving…" : "Log Feedback"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {log.errorMessage && (
+                      <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
+                    )}
                   </div>
-                  {log.errorMessage && (
-                    <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

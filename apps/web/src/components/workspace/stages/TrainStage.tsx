@@ -1,58 +1,76 @@
 "use client";
 
-import { useState, useEffect, Fragment } from "react";
+import { useState, Fragment } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Brain, Loader2, Play, Trophy, AlertTriangle, TrendingUp, TrendingDown, BarChart3, ChevronDown, ChevronUp } from "lucide-react";
+import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon } from "lucide-react";
 import type { ProblemType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import {
-  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell,
+  ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Cell, Legend,
 } from "recharts";
 
 export function TrainStage() {
-  const { currentProjectId, projects, runAutoML, navigateStage } = useAutoSage();
+  const { currentProjectId, projects, runAutoML, runVisionTraining, navigateStage } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
 
   const [targetCol, setTargetCol] = useState<string>("");
   const [problemTypeOverride, setProblemTypeOverride] = useState<ProblemType | null>(null);
   const [testSize, setTestSize] = useState(0.2);
   const [cvFolds, setCvFolds] = useState(5);
+  const [includeNN, setIncludeNN] = useState(true);
+  const [dlEpochs, setDlEpochs] = useState(20);
+  const [visionEpochs, setVisionEpochs] = useState(10);
+  const [visionSize, setVisionSize] = useState(48);
   const [running, setRunning] = useState(false);
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
 
   const profile = project?.profile;
+  const isVision = project?.source?.modality === "vision";
 
-  if (!project || !profile) {
-    return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
+  if (!project || (!profile && !isVision)) {
+    return <div className="text-sm text-stone-500">Upload or profile a dataset first.</div>;
   }
 
-  const targetCandidates = profile.columns.filter(c =>
+  const columns = profile?.columns || [];
+  const targetCandidates = columns.filter(c =>
     (c.type === "integer" || c.type === "float" || c.type === "boolean" || c.type === "categorical") &&
     c.role !== "id" && !c.isConstant
   );
 
   const activeTargetCol =
-    targetCol && profile.columns.some(c => c.name === targetCol)
+    targetCol && columns.some(c => c.name === targetCol)
       ? targetCol
-      : (profile.detectedTargetColumn || targetCandidates[0]?.name || "");
+      : (profile?.detectedTargetColumn || targetCandidates[0]?.name || "");
   const problemType: ProblemType =
-    problemTypeOverride || (profile.detectedProblemType as ProblemType) || "classification";
+    problemTypeOverride || (profile?.detectedProblemType as ProblemType) || "classification";
 
   const handleTrain = async () => {
-    if (problemType !== "clustering" && !activeTargetCol) {
-      toast.error("Select a target column");
-      return;
-    }
     setRunning(true);
     try {
-      await runAutoML(
-        problemType === "clustering" ? "" : activeTargetCol,
-        problemType as any,
-        testSize,
-        cvFolds
-      );
-      toast.success("AutoML training complete");
+      if (isVision) {
+        await runVisionTraining({
+          epochs: visionEpochs,
+          imageSize: visionSize,
+          learningRate: 0.003,
+          testSize,
+        });
+        toast.success("PyTorch CNN training complete");
+      } else {
+        if (problemType !== "clustering" && !activeTargetCol) {
+          toast.error("Select a target column");
+          setRunning(false);
+          return;
+        }
+        await runAutoML(
+          problemType === "clustering" ? "" : activeTargetCol,
+          problemType,
+          testSize,
+          cvFolds,
+          { includeNeuralNetwork: includeNN, dlEpochs }
+        );
+        toast.success("AutoML + Neural Network training complete");
+      }
     } catch (e: any) {
       toast.error(`Training failed: ${e?.message || e}`);
     } finally {
@@ -66,85 +84,176 @@ export function TrainStage() {
     <div className="space-y-6 max-w-6xl">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">Train Models with AutoML</h2>
-          <p className="text-sm text-stone-500 mt-0.5">AutoSage trains multiple algorithms, cross-validates, and picks the best.</p>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            {isVision ? <ImageIcon className="w-5 h-5 text-indigo-600" /> : <Brain className="w-5 h-5 text-indigo-600" />}
+            {isVision ? "Train PyTorch Computer Vision CNN" : "Train Models with AutoML & Deep Learning"}
+          </h2>
+          <p className="text-sm text-stone-500 mt-0.5">
+            {isVision
+              ? "Train a real convolutional neural network directly on your labeled image archive with validation tracking."
+              : "Train Scikit-Learn, LightGBM, XGBoost, and PyTorch Neural Network pipelines with leak-free validation."}
+          </p>
         </div>
         {training && (
           <button
-            onClick={() => navigateStage("interpret")}
+            onClick={() => navigateStage(isVision ? "deploy" : "interpret")}
             className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
           >
-            Continue to Interpret →
+            {isVision ? "Continue to Deploy →" : "Continue to Interpret →"}
           </button>
         )}
       </div>
 
       {/* Config */}
-      <div className="border border-stone-200 rounded-md p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
-            <select
-              value={problemType === "clustering" ? "" : activeTargetCol}
-              onChange={e => setTargetCol(e.target.value)}
-              disabled={problemType === "clustering"}
-              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 disabled:bg-stone-100 disabled:text-stone-400"
-            >
-              {problemType === "clustering" ? (
-                <option value="">Not required (unsupervised)</option>
-              ) : (
-                targetCandidates.map((c: any) => (
-                  <option key={c.name} value={c.name}>{c.name} ({c.type}, {c.uniqueCount} unique)</option>
-                ))
-              )}
-            </select>
+      {isVision ? (
+        <div className="bi-card p-4 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Architecture</label>
+              <div className="text-xs px-2 py-1.5 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono">
+                CompactVisionCNN (PyTorch)
+              </div>
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Epochs</label>
+              <input
+                type="number"
+                min={3}
+                max={40}
+                value={visionEpochs}
+                onChange={e => setVisionEpochs(parseInt(e.target.value) || 10)}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Input Resolution</label>
+              <select
+                value={visionSize}
+                onChange={e => setVisionSize(Number(e.target.value))}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 bg-white"
+              >
+                <option value={48}>48 × 48 px (Fast CPU)</option>
+                <option value={64}>64 × 64 px (Detailed)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Validation split ({(testSize * 100).toFixed(0)}%)</label>
+              <input
+                type="range"
+                min={0.1}
+                max={0.4}
+                step={0.05}
+                value={testSize}
+                onChange={e => setTestSize(parseFloat(e.target.value))}
+                className="w-full mt-2"
+              />
+            </div>
           </div>
-          <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Problem type</label>
-            <select
-              value={problemType}
-              onChange={e => setProblemTypeOverride(e.target.value as ProblemType)}
-              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
-            >
-              <option value="classification">Classification</option>
-              <option value="regression">Regression</option>
-              <option value="clustering">Clustering (unsupervised)</option>
-            </select>
-          </div>
-          <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test size ({(testSize * 100).toFixed(0)}%)</label>
-            <input
-              type="range"
-              min={0.1}
-              max={0.4}
-              step={0.05}
-              value={testSize}
-              onChange={e => setTestSize(parseFloat(e.target.value))}
-              className="w-full mt-2"
-            />
-          </div>
-          <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">CV folds</label>
-            <input
-              type="number"
-              min={2}
-              max={10}
-              value={cvFolds}
-              onChange={e => setCvFolds(parseInt(e.target.value) || 5)}
-              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
-            />
-          </div>
-        </div>
 
-        <button
-          onClick={handleTrain}
-          disabled={running || (problemType !== "clustering" && !activeTargetCol)}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
-        >
-          {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-          {running ? "Training asynchronously in background…" : "Start AutoML"}
-        </button>
-      </div>
+          <button
+            onClick={handleTrain}
+            disabled={running}
+            className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
+            {running ? "Training PyTorch CNN…" : "Train Vision CNN"}
+          </button>
+        </div>
+      ) : (
+        <div className="bi-card p-4 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
+              <select
+                value={problemType === "clustering" ? "" : activeTargetCol}
+                onChange={e => setTargetCol(e.target.value)}
+                disabled={problemType === "clustering"}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 disabled:bg-stone-100 disabled:text-stone-400"
+              >
+                {problemType === "clustering" ? (
+                  <option value="">Not required (unsupervised)</option>
+                ) : (
+                  targetCandidates.map((c: any) => (
+                    <option key={c.name} value={c.name}>{c.name} ({c.type}, {c.uniqueCount} unique)</option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Problem type</label>
+              <select
+                value={problemType}
+                onChange={e => setProblemTypeOverride(e.target.value as ProblemType)}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+              >
+                <option value="classification">Classification</option>
+                <option value="regression">Regression</option>
+                <option value="clustering">Clustering (unsupervised)</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test size ({(testSize * 100).toFixed(0)}%)</label>
+              <input
+                type="range"
+                min={0.1}
+                max={0.4}
+                step={0.05}
+                value={testSize}
+                onChange={e => setTestSize(parseFloat(e.target.value))}
+                className="w-full mt-2"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">CV folds</label>
+              <input
+                type="number"
+                min={2}
+                max={10}
+                value={cvFolds}
+                onChange={e => setCvFolds(parseInt(e.target.value) || 5)}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+              />
+            </div>
+          </div>
+
+          {problemType !== "clustering" && (
+            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-stone-100 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer text-stone-700">
+                <input
+                  type="checkbox"
+                  checked={includeNN}
+                  onChange={e => setIncludeNN(e.target.checked)}
+                  className="rounded border-stone-300"
+                />
+                <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Include PyTorch Neural Network (Tabular MLP)</span>
+              </label>
+              {includeNN && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-stone-500">DL Epochs:</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={60}
+                    value={dlEpochs}
+                    onChange={e => setDlEpochs(parseInt(e.target.value) || 20)}
+                    className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            onClick={handleTrain}
+            disabled={running || (problemType !== "clustering" && !activeTargetCol)}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+            {running ? "Training asynchronously in background…" : "Start AutoML + DL"}
+          </button>
+        </div>
+      )}
 
       {/* Results */}
       {training && (
@@ -155,7 +264,7 @@ export function TrainStage() {
 }
 
 function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
-  const primaryMetric = training.problemType === "classification" ? "accuracy" :
+  const primaryMetric = training.problemType === "classification" || training.problemType === "vision" ? "accuracy" :
                          training.problemType === "regression" ? "r2" : "silhouette";
 
   const modelsList = training.models || [];
@@ -164,6 +273,7 @@ function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
   );
 
   const best = modelsList.find((m: any) => m.isBest || m.is_best) || sortedModels[0];
+  const dlModel = modelsList.find((m: any) => Array.isArray(m.trainingHistory) && m.trainingHistory.length > 0);
 
   // bar chart data
   const chartData = sortedModels.filter((m: any) => m.status === "trained").map((m: any) => ({
@@ -270,6 +380,14 @@ function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
                       <div className="flex items-center gap-1.5">
                         {m.isBest && <Trophy className="w-3 h-3 text-amber-500" />}
                         <span className="font-medium">{m.name}</span>
+                        {m.framework && (
+                          <span className={cn(
+                            "text-[9px] px-1.5 py-0.5 rounded font-mono uppercase",
+                            m.framework === "pytorch" ? "bg-indigo-100 text-indigo-700" : "bg-stone-100 text-stone-500"
+                          )}>
+                            {m.framework}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums font-medium">
@@ -354,6 +472,37 @@ function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
           </table>
         </div>
       </div>
+
+      {/* Neural Network / CNN Per-Epoch Learning Curve */}
+      {dlModel && Array.isArray(dlModel.trainingHistory) && dlModel.trainingHistory.length > 0 && (
+        <div className="bi-card p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold flex items-center gap-1.5">
+              <Cpu className="w-4 h-4 text-indigo-600" />
+              Deep Learning Training Curve — {dlModel.name}
+            </h3>
+            <span className="text-[11px] text-stone-500 font-mono">
+              {dlModel.trainingHistory.length} epochs (PyTorch CPU)
+            </span>
+          </div>
+          <ResponsiveContainer width="100%" height={240}>
+            <LineChart data={dlModel.trainingHistory}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis dataKey="epoch" tick={{ fontSize: 10 }} />
+              <YAxis tick={{ fontSize: 10 }} />
+              <Tooltip contentStyle={{ fontSize: 11 }} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Line type="monotone" dataKey="train_loss" name="Train Loss" stroke="#4f46e5" strokeWidth={2} dot={false} />
+              {dlModel.trainingHistory.some((h: any) => h.val_loss !== undefined) && (
+                <Line type="monotone" dataKey="val_loss" name="Val Loss" stroke="#f59e0b" strokeWidth={2} dot={false} />
+              )}
+              {dlModel.trainingHistory.some((h: any) => h.val_metric !== undefined) && (
+                <Line type="monotone" dataKey="val_metric" name="Val Metric" stroke="#059669" strokeWidth={2} dot={false} />
+              )}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+      )}
 
       {/* Training config summary */}
       <div className="border border-stone-200 rounded-md p-3">

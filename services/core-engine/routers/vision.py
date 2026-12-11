@@ -1,0 +1,400 @@
+"""
+AutoSage Core Engine — Computer Vision Router
+Handles labeled image ZIP upload, built-in defect inspection sample generation,
+real PyTorch CNN async training, and multipart/base64 image inference.
+"""
+
+import asyncio
+import base64
+import logging
+import threading
+import uuid
+from collections import OrderedDict
+from typing import Optional
+
+from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile, Depends, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import database
+from config import settings
+from database import get_db
+from models.orm_models import (
+    Deployment,
+    Dataset,
+    ModelArtifact,
+    PredictionLog,
+    Project,
+    TrainingRun,
+    utc_now,
+)
+from routers.training import _ACTIVE_TASKS, _TRAIN_EXECUTOR, _serialize_training_run
+from schemas import VisionTrainRequest
+from services import cv_service
+import storage as s3
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/v1/vision", tags=["Computer Vision & Deep Learning"])
+
+_VISION_CACHE_MAX = 16
+_VISION_CACHE: "OrderedDict[str, dict]" = OrderedDict()
+_VISION_CACHE_LOCK = threading.Lock()
+
+
+def _get_cached_vision_model(storage_key: str) -> dict:
+    with _VISION_CACHE_LOCK:
+        if storage_key in _VISION_CACHE:
+            _VISION_CACHE.move_to_end(storage_key)
+            return _VISION_CACHE[storage_key]
+
+    ckpt_bytes = s3.download_file(settings.S3_BUCKET_MODELS, storage_key)
+    loaded = cv_service.load_vision_checkpoint(ckpt_bytes)
+
+    with _VISION_CACHE_LOCK:
+        _VISION_CACHE[storage_key] = loaded
+        _VISION_CACHE.move_to_end(storage_key)
+        while len(_VISION_CACHE) > _VISION_CACHE_MAX:
+            _VISION_CACHE.popitem(last=False)
+    return loaded
+
+
+async def _persist_vision_dataset(
+    project: Project,
+    name: str,
+    original_filename: str,
+    zip_bytes: bytes,
+    db: AsyncSession,
+) -> dict:
+    try:
+        vision_profile = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Failed to read image ZIP: {e}")
+
+    dataset_id = str(uuid.uuid4())
+    storage_key = f"projects/{project.id}/datasets/{dataset_id}/images.zip"
+    await asyncio.to_thread(
+        s3.upload_file,
+        zip_bytes,
+        settings.S3_BUCKET_DATASETS,
+        storage_key,
+        "application/zip",
+    )
+
+    dataset = Dataset(
+        id=dataset_id,
+        project_id=project.id,
+        name=name,
+        original_filename=original_filename,
+        format="image_zip",
+        stage="raw",
+        modality="vision",
+        file_size_bytes=len(zip_bytes),
+        row_count=vision_profile["totalImages"],
+        col_count=vision_profile["numClasses"],
+        storage_key=storage_key,
+        profile_json=vision_profile,
+        metadata_json={
+            "classes": vision_profile["classes"],
+            "classCounts": vision_profile["classCounts"],
+            "avgWidth": vision_profile["avgWidth"],
+            "avgHeight": vision_profile["avgHeight"],
+        },
+        created_at=utc_now(),
+    )
+    db.add(dataset)
+    project.updated_at = utc_now()
+    await db.flush()
+
+    return {
+        "dataset": {
+            "id": dataset.id,
+            "project_id": dataset.project_id,
+            "name": dataset.name,
+            "original_filename": dataset.original_filename,
+            "format": dataset.format,
+            "modality": dataset.modality,
+            "row_count": dataset.row_count,
+            "col_count": dataset.col_count,
+            "created_at": dataset.created_at.isoformat(),
+        },
+        "profile": vision_profile,
+    }
+
+
+@router.post("/{project_id}/datasets/upload-zip", response_model=dict)
+async def upload_vision_zip(
+    project_id: str,
+    file: UploadFile = File(...),
+    name: Optional[str] = Form(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload a .zip archive organized by class folders (class_a/*.png, class_b/*.jpg)."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    filename = file.filename or "vision_dataset.zip"
+    if not filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Vision upload requires a .zip archive with class subfolders")
+
+    zip_bytes = await file.read()
+    clean_name = (name or "").strip() or filename.rsplit(".", 1)[0]
+    return await _persist_vision_dataset(project, clean_name, filename, zip_bytes, db)
+
+
+@router.post("/{project_id}/datasets/sample", response_model=dict)
+async def create_sample_vision_dataset(
+    project_id: str,
+    samples_per_class: int = 16,
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a built-in 3-class industrial defect inspection image dataset for CV prototyping."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    bounded = max(4, min(int(samples_per_class), 40))
+    zip_bytes = await asyncio.to_thread(cv_service.generate_synthetic_vision_zip, bounded, 48)
+    return await _persist_vision_dataset(
+        project,
+        "Surface Defect Inspection (Sample)",
+        "surface_defects_sample.zip",
+        zip_bytes,
+        db,
+    )
+
+
+@router.get("/datasets/{dataset_id}/preview", response_model=dict)
+async def preview_vision_dataset(dataset_id: str, db: AsyncSession = Depends(get_db)):
+    """Return class counts and thumbnail previews for an image dataset."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset or dataset.modality != "vision":
+        raise HTTPException(status_code=404, detail="Vision dataset not found")
+
+    if dataset.profile_json and dataset.profile_json.get("thumbnails"):
+        return dataset.profile_json
+
+    zip_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_DATASETS, dataset.storage_key)
+    prof = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes)
+    dataset.profile_json = prof
+    await db.flush()
+    return prof
+
+
+async def _execute_vision_training_job(
+    run_id: str,
+    dataset_id: str,
+    project_id: str,
+    epochs: int,
+    image_size: int,
+    learning_rate: float,
+    test_size: float,
+):
+    async with database.AsyncSessionLocal() as db:
+        try:
+            run = await db.get(TrainingRun, run_id)
+            dataset = await db.get(Dataset, dataset_id)
+            project = await db.get(Project, project_id)
+            if not run or not dataset or not project:
+                return
+
+            run.status = "running"
+            await db.commit()
+
+            zip_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_DATASETS, dataset.storage_key)
+            loop = asyncio.get_running_loop()
+            res = await loop.run_in_executor(
+                _TRAIN_EXECUTOR,
+                cv_service.train_vision_cnn,
+                zip_bytes,
+                epochs,
+                image_size,
+                learning_rate,
+                16,
+                test_size,
+                42,
+            )
+
+            artifact_id = res["id"]
+            storage_key = f"projects/{project_id}/models/{run_id}/{artifact_id}.pt"
+            await asyncio.to_thread(
+                s3.upload_file,
+                res["checkpointBytes"],
+                settings.S3_BUCKET_MODELS,
+                storage_key,
+                "application/octet-stream",
+            )
+
+            artifact = ModelArtifact(
+                id=artifact_id,
+                training_run_id=run_id,
+                name=res["name"],
+                algorithm=res["algorithm"],
+                problem_type="vision",
+                framework="pytorch",
+                artifact_format="torch_state",
+                training_history_json=res["trainingHistory"],
+                status="trained",
+                metrics_json=res["metrics"],
+                cv_score=res["cvScore"],
+                cv_std=0.0,
+                train_score=res["trainScore"],
+                test_score=res["testScore"],
+                fit_time_ms=res["fitTimeMs"],
+                is_best=True,
+                is_overfit=res["isOverfit"],
+                storage_key=storage_key,
+                target_classes_json=res["targetClasses"],
+                explainability_json=res["explainability"],
+            )
+            db.add(artifact)
+            run.status = "completed"
+            run.completed_at = utc_now()
+            run.leaderboard_json = [{"name": res["name"], "score": res["metrics"]["accuracy"], "metric": "accuracy"}]
+            run.best_model_id = artifact_id
+            run.error_message = None
+            project.updated_at = utc_now()
+            await db.commit()
+        except Exception as e:
+            logger.exception(f"Async vision job {run_id} failed: {e}")
+            await db.rollback()
+            run = await db.get(TrainingRun, run_id)
+            if run:
+                run.status = "failed"
+                run.error_message = str(e)
+                run.completed_at = utc_now()
+                await db.commit()
+
+
+@router.post("/{project_id}/train", response_model=dict, status_code=status.HTTP_202_ACCEPTED)
+async def start_vision_training(
+    project_id: str,
+    request: VisionTrainRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue a non-blocking PyTorch CNN training job for an uploaded Computer Vision dataset."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    dataset = await db.get(Dataset, request.dataset_id)
+    if not dataset or dataset.project_id != project_id or dataset.modality != "vision":
+        raise HTTPException(status_code=404, detail="Vision dataset not found")
+
+    run_id = str(uuid.uuid4())
+    run = TrainingRun(
+        id=run_id,
+        project_id=project_id,
+        dataset_id=dataset.id,
+        problem_type="vision",
+        target_column="label",
+        feature_columns=["image_rgb"],
+        test_size=request.test_size,
+        cv_folds=2,
+        status="queued",
+        started_at=utc_now(),
+    )
+    db.add(run)
+    await db.commit()
+
+    task = asyncio.create_task(
+        _execute_vision_training_job(
+            run_id=run_id,
+            dataset_id=dataset.id,
+            project_id=project_id,
+            epochs=request.epochs,
+            image_size=request.image_size,
+            learning_rate=request.learning_rate,
+            test_size=request.test_size,
+        )
+    )
+    _ACTIVE_TASKS.add(task)
+    task.add_done_callback(_ACTIVE_TASKS.discard)
+
+    return _serialize_training_run(run, [])
+
+
+@router.post("/predict/{deployment_id}", response_model=dict)
+async def predict_vision(
+    deployment_id: str,
+    request: Request,
+    authorization: str = Header(...),
+    file: Optional[UploadFile] = File(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Run Computer Vision CNN inference from either multipart image upload (`file`)
+    or JSON `{"image_base64": "..."}` authenticated via Bearer API key.
+    """
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+    provided_key = authorization.replace("Bearer ", "").strip()
+
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    if deployment.api_key != provided_key:
+        raise HTTPException(status_code=403, detail="Invalid API key")
+    if deployment.status != "active":
+        raise HTTPException(status_code=409, detail=f"Deployment is {deployment.status}")
+
+    artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
+    if not artifact or not artifact.storage_key or artifact.artifact_format != "torch_state":
+        raise HTTPException(status_code=400, detail="Deployment is not bound to a Vision PyTorch checkpoint")
+
+    image_bytes: Optional[bytes] = None
+    filename = "image.png"
+    if file is not None:
+        image_bytes = await file.read()
+        filename = file.filename or filename
+    else:
+        try:
+            body = await request.json()
+            b64 = str(body.get("image_base64", ""))
+            if "," in b64:
+                b64 = b64.split(",", 1)[1]
+            if b64:
+                image_bytes = base64.b64decode(b64)
+        except Exception:
+            pass
+
+    if not image_bytes:
+        raise HTTPException(status_code=422, detail="Provide an image file upload or JSON {'image_base64': '...'}")
+
+    try:
+        loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
+        pred_res = await asyncio.to_thread(cv_service.predict_vision_bytes, loaded, image_bytes)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Vision prediction failed: {e}")
+
+    pred_log_id = str(uuid.uuid4())
+    pred_log = PredictionLog(
+        id=pred_log_id,
+        deployment_id=deployment.id,
+        input_json={"filename": filename, "bytes": len(image_bytes)},
+        output_json={
+            "prediction": pred_res["prediction"],
+            "probability": pred_res["confidence"],
+        },
+        latency_ms=pred_res["latency_ms"],
+    )
+    db.add(pred_log)
+
+    deployment.total_predictions = (deployment.total_predictions or 0) + 1
+    n = deployment.total_predictions
+    prev_avg = deployment.avg_latency_ms or 0.0
+    deployment.avg_latency_ms = round((prev_avg * (n - 1) + pred_res["latency_ms"]) / n, 2)
+    await db.flush()
+
+    return {
+        "deployment_id": deployment.id,
+        "prediction_id": pred_log_id,
+        "model_version": deployment.version,
+        "stage": deployment.stage or "production",
+        "prediction": pred_res["prediction"],
+        "probability": pred_res["confidence"],
+        "probabilities": pred_res["probabilities"],
+        "latency_ms": pred_res["latency_ms"],
+        "timestamp": utc_now().isoformat(),
+    }

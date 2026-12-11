@@ -44,6 +44,7 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
             name=a.name,
             algorithm=a.algorithm,
             problem_type=a.problem_type,
+            framework=a.framework or "sklearn",
             status=a.status,
             metrics=a.metrics_json or {},
             cv_score=a.cv_score,
@@ -53,6 +54,7 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
             fit_time_ms=a.fit_time_ms,
             is_best=a.is_best,
             is_overfit=a.is_overfit,
+            training_history=a.training_history_json,
         ).model_dump()
         for a in artifacts
     ]
@@ -80,6 +82,8 @@ async def _execute_training_job(
     test_size: float,
     cv_folds: int,
     feature_columns: Optional[list],
+    include_neural_network: bool = True,
+    dl_epochs: int = 20,
 ):
     """Run AutoML asynchronously without blocking the API event loop."""
     async with database.AsyncSessionLocal() as db:
@@ -107,6 +111,8 @@ async def _execute_training_job(
                 cv_folds,
                 feature_columns,
                 project_id,
+                include_neural_network,
+                dl_epochs,
             )
 
             eval_split_bytes = result.pop("evalSplitBytes", None)
@@ -147,6 +153,9 @@ async def _execute_training_job(
                     name=model_result["name"],
                     algorithm=model_result["algorithm"],
                     problem_type=model_result["problemType"],
+                    framework=model_result.get("framework", "sklearn"),
+                    artifact_format="joblib",
+                    training_history_json=model_result.get("trainingHistory"),
                     status=model_result["status"],
                     metrics_json=model_result["metrics"],
                     cv_score=model_result["cvScore"],
@@ -230,6 +239,8 @@ async def start_training_run(
             test_size=request.test_size,
             cv_folds=request.cv_folds,
             feature_columns=request.feature_columns,
+            include_neural_network=request.include_neural_network,
+            dl_epochs=request.dl_epochs,
         )
     )
     _ACTIVE_TASKS.add(task)

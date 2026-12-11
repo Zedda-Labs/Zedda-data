@@ -21,8 +21,14 @@ from models.orm_models import (
     Deployment,
     PredictionLog,
     DriftReport,
+    RegisteredModel,
+    ModelVersion,
+    GovernanceAuditLog,
+    PredictionFeedback,
+    BIDashboard,
     utc_now,
 )
+from services import governance_service
 from schemas import ProjectCreateRequest, ProjectUpdateRequest, ProjectResponse
 from config import settings
 import storage as s3
@@ -126,6 +132,7 @@ async def get_project_detail(
                     "algorithm": a.algorithm,
                     "problemType": a.problem_type,
                     "status": a.status,
+                    "framework": a.framework or "sklearn",
                     "metrics": a.metrics_json or {},
                     "cvScore": a.cv_score,
                     "cvStd": a.cv_std,
@@ -134,6 +141,7 @@ async def get_project_detail(
                     "fitTimeMs": a.fit_time_ms,
                     "isBest": a.is_best,
                     "isOverfit": a.is_overfit,
+                    "trainingHistory": a.training_history_json,
                     "explainability": a.explainability_json,
                 }
                 for a in artifacts
@@ -197,6 +205,61 @@ async def get_project_detail(
                 "createdAt": plog.created_at.isoformat() if plog.created_at else None,
             })
 
+    rm_result = await db.execute(
+        select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.updated_at.desc())
+    )
+    reg_models = rm_result.scalars().all()
+    hydrated_registered_models = []
+    for rm in reg_models:
+        mv_res = await db.execute(
+            select(ModelVersion).where(ModelVersion.registered_model_id == rm.id).order_by(ModelVersion.version.desc())
+        )
+        hydrated_registered_models.append(
+            governance_service.serialize_registered_model(rm, mv_res.scalars().all())
+        )
+
+    audit_result = await db.execute(
+        select(GovernanceAuditLog)
+        .where(GovernanceAuditLog.project_id == project_id)
+        .order_by(GovernanceAuditLog.created_at.desc())
+        .limit(200)
+    )
+    hydrated_audit_logs = [governance_service.serialize_audit_log(a) for a in audit_result.scalars().all()]
+
+    bi_result = await db.execute(
+        select(BIDashboard).where(BIDashboard.project_id == project_id).order_by(BIDashboard.updated_at.desc())
+    )
+    hydrated_dashboards = [
+        {
+            "id": b.id,
+            "projectId": b.project_id,
+            "name": b.name,
+            "description": b.description,
+            "layout": b.layout_json,
+            "updatedAt": b.updated_at.isoformat() if b.updated_at else None,
+        }
+        for b in bi_result.scalars().all()
+    ]
+
+    feedback_items = []
+    if dep_ids:
+        fb_res = await db.execute(
+            select(PredictionFeedback)
+            .where(PredictionFeedback.deployment_id.in_(dep_ids))
+            .order_by(PredictionFeedback.created_at.desc())
+            .limit(200)
+        )
+        for fb in fb_res.scalars().all():
+            feedback_items.append({
+                "id": fb.id,
+                "deploymentId": fb.deployment_id,
+                "predictionLogId": fb.prediction_log_id,
+                "actualValue": (fb.actual_json or {}).get("value"),
+                "isCorrect": fb.is_correct,
+                "source": fb.source,
+                "createdAt": fb.created_at.isoformat() if fb.created_at else None,
+            })
+
     return {
         "project": {
             "id": project.id,
@@ -214,6 +277,8 @@ async def get_project_detail(
                 "original_filename": d.original_filename,
                 "format": d.format,
                 "stage": d.stage,
+                "modality": d.modality or "tabular",
+                "metadata": d.metadata_json,
                 "file_size_bytes": d.file_size_bytes,
                 "row_count": d.row_count,
                 "col_count": d.col_count,
@@ -230,6 +295,8 @@ async def get_project_detail(
                 "project_id": d.project_id,
                 "model_artifact_id": d.model_artifact_id,
                 "version": d.version,
+                "stage": d.stage or "production",
+                "model_version_id": d.model_version_id,
                 "status": d.status,
                 "api_key": d.api_key,
                 "endpoint_path": d.endpoint_path,
@@ -245,6 +312,10 @@ async def get_project_detail(
         ],
         "drift_reports": drift_reports,
         "prediction_logs": prediction_logs,
+        "registered_models": hydrated_registered_models,
+        "audit_logs": hydrated_audit_logs,
+        "feedbacks": feedback_items,
+        "bi_dashboards": hydrated_dashboards,
     }
 
 
@@ -296,6 +367,14 @@ async def delete_project(
     deps = deps_result.scalars().all()
     dep_ids = [d.id for d in deps]
 
+    from models.orm_models import (
+        RegisteredModel,
+        ModelVersion,
+        GovernanceAuditLog,
+        PredictionFeedback,
+        BIDashboard,
+    )
+
     # Delete stored blobs best-effort before/during DB deletion
     for d in datasets:
         if d.storage_key:
@@ -305,12 +384,28 @@ async def delete_project(
             await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_MODELS, a.storage_key)
 
     if dep_ids:
+        fb_result = await db.execute(select(PredictionFeedback).where(PredictionFeedback.deployment_id.in_(dep_ids)))
+        for item in fb_result.scalars().all():
+            await db.delete(item)
         pred_result = await db.execute(select(PredictionLog).where(PredictionLog.deployment_id.in_(dep_ids)))
         for item in pred_result.scalars().all():
             await db.delete(item)
         drift_result = await db.execute(select(DriftReport).where(DriftReport.deployment_id.in_(dep_ids)))
         for item in drift_result.scalars().all():
             await db.delete(item)
+
+    mv_result = await db.execute(select(ModelVersion).where(ModelVersion.project_id == project_id))
+    for item in mv_result.scalars().all():
+        await db.delete(item)
+    rm_result = await db.execute(select(RegisteredModel).where(RegisteredModel.project_id == project_id))
+    for item in rm_result.scalars().all():
+        await db.delete(item)
+    audit_result = await db.execute(select(GovernanceAuditLog).where(GovernanceAuditLog.project_id == project_id))
+    for item in audit_result.scalars().all():
+        await db.delete(item)
+    bi_result = await db.execute(select(BIDashboard).where(BIDashboard.project_id == project_id))
+    for item in bi_result.scalars().all():
+        await db.delete(item)
 
     for dep in deps:
         await db.delete(dep)

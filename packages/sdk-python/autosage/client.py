@@ -1,0 +1,329 @@
+import io
+import pathlib
+from typing import Any, Dict, List, Optional, Union
+
+import httpx
+
+from autosage.exceptions import AutoSageAPIError, GovernanceGateError
+from autosage.models import PredictionResult, RegistrySummary
+
+
+class SDKRun:
+    """Context-managed custom experiment run tracked directly in AutoSage Registry & Leaderboard."""
+
+    def __init__(self, client: "AutoSageClient", run_id: str, artifact_id: str, project_id: str):
+        self.client = client
+        self.run_id = run_id
+        self.artifact_id = artifact_id
+        self.project_id = project_id
+        self._metrics: Dict[str, float] = {}
+        self._params: Dict[str, Any] = {}
+        self._history: List[Dict[str, Any]] = []
+        self._finished = False
+
+    def log_params(self, params: Dict[str, Any]) -> "SDKRun":
+        self._params.update(params)
+        self.client._request("PATCH", f"/api/v1/sdk/runs/{self.run_id}", json={"params": self._params})
+        return self
+
+    def log_metrics(self, metrics: Dict[str, float]) -> "SDKRun":
+        cleaned = {k: float(v) for k, v in metrics.items()}
+        self._metrics.update(cleaned)
+        self.client._request("PATCH", f"/api/v1/sdk/runs/{self.run_id}", json={"metrics": self._metrics})
+        return self
+
+    def log_epoch(
+        self,
+        epoch: int,
+        train_loss: float,
+        val_loss: Optional[float] = None,
+        val_metric: Optional[float] = None,
+    ) -> "SDKRun":
+        point: Dict[str, Any] = {"epoch": int(epoch), "train_loss": float(train_loss)}
+        if val_loss is not None:
+            point["val_loss"] = float(val_loss)
+        if val_metric is not None:
+            point["val_metric"] = float(val_metric)
+        self._history.append(point)
+        self.client._request(
+            "PATCH",
+            f"/api/v1/sdk/runs/{self.run_id}",
+            json={"training_history": self._history},
+        )
+        return self
+
+    def log_artifact(
+        self,
+        artifact: Union[str, pathlib.Path, bytes],
+        filename: Optional[str] = None,
+        artifact_format: str = "joblib",
+    ) -> Dict[str, Any]:
+        if isinstance(artifact, (str, pathlib.Path)):
+            path = pathlib.Path(artifact)
+            raw_bytes = path.read_bytes()
+            fname = filename or path.name
+        else:
+            raw_bytes = bytes(artifact)
+            fname = filename or f"model.{artifact_format}"
+
+        return self.client._request(
+            "POST",
+            f"/api/v1/sdk/runs/{self.run_id}/artifact",
+            data={"artifact_format": artifact_format},
+            files={"file": (fname, io.BytesIO(raw_bytes), "application/octet-stream")},
+        )
+
+    def finish(
+        self,
+        status: str = "completed",
+        register_as: Optional[str] = None,
+        stage: str = "draft",
+        error_message: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "status": status,
+            "metrics": self._metrics or None,
+            "params": self._params or None,
+            "training_history": self._history or None,
+            "error_message": error_message,
+        }
+        if register_as:
+            payload["register_model_name"] = register_as
+            payload["stage"] = stage
+        res = self.client._request("PATCH", f"/api/v1/sdk/runs/{self.run_id}", json=payload)
+        self._finished = True
+        return res
+
+    def __enter__(self) -> "SDKRun":
+        return self
+
+    def __exit__(self, exc_type, exc_val, _tb):
+        if exc_type is not None:
+            if not self._finished:
+                self.finish(status="failed", error_message=str(exc_val))
+            return False
+        if not self._finished:
+            self.finish(status="completed")
+        return False
+
+
+class AutoSageClient:
+    """Official Python SDK client for AutoSage Core Engine."""
+
+    def __init__(
+        self,
+        base_url: str = "http://localhost:8000",
+        api_key: Optional[str] = None,
+        project_id: Optional[str] = None,
+        timeout: float = 30.0,
+        http_client: Optional[httpx.Client] = None,
+    ):
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.project_id = project_id
+        self._owns_client = http_client is None
+        self._client = http_client or httpx.Client(base_url=self.base_url, timeout=timeout)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def __enter__(self) -> "AutoSageClient":
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
+
+    def _headers(self, include_auth: bool = True) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        if include_auth and self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _request(self, method: str, path: str, include_auth: bool = True, **kwargs) -> Any:
+        url = path if self._client.base_url else f"{self.base_url}{path}"
+        headers = {**self._headers(include_auth), **(kwargs.pop("headers", None) or {})}
+        resp = self._client.request(method, url, headers=headers, **kwargs)
+        if resp.status_code >= 400:
+            detail: Any = resp.text
+            try:
+                body = resp.json()
+                detail = body.get("detail", body)
+            except Exception:
+                pass
+            if resp.status_code == 422 and isinstance(detail, dict) and "failed_gates" in detail:
+                raise GovernanceGateError(resp.status_code, detail)
+            raise AutoSageAPIError(resp.status_code, detail)
+        if not resp.content:
+            return {}
+        return resp.json()
+
+    def health(self) -> Dict[str, Any]:
+        return self._request("GET", "/health", include_auth=False)
+
+    def predict(
+        self,
+        inputs: Dict[str, Any],
+        *,
+        deployment_id: Optional[str] = None,
+        model: Optional[str] = None,
+        stage: str = "production",
+        project_id: Optional[str] = None,
+    ) -> PredictionResult:
+        """
+        Run tabular inference either directly against a `deployment_id` OR dynamically
+        via Registry `(project_id, model, stage="production" | "staging")`.
+        """
+        if deployment_id:
+            if not self.api_key:
+                raise ValueError("api_key is required when calling predict with deployment_id")
+            data = self._request("POST", f"/api/v1/predict/{deployment_id}", json={"features": inputs})
+            return PredictionResult.from_dict(data)
+
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required when predicting by model stage")
+        data = self._request(
+            "POST",
+            "/api/v1/inference/predict",
+            json={
+                "project_id": pid,
+                "model_name": model,
+                "stage": stage,
+                "features": inputs,
+            },
+        )
+        return PredictionResult.from_dict(data)
+
+    def predict_image(
+        self,
+        deployment_id: str,
+        image: Union[str, pathlib.Path, bytes],
+        *,
+        filename: Optional[str] = None,
+    ) -> PredictionResult:
+        """Run Computer Vision CNN prediction from an image path or raw image bytes."""
+        if not self.api_key:
+            raise ValueError("api_key is required for vision deployment inference")
+        if isinstance(image, (str, pathlib.Path)):
+            path = pathlib.Path(image)
+            raw_bytes = path.read_bytes()
+            fname = filename or path.name
+        else:
+            raw_bytes = bytes(image)
+            fname = filename or "image.png"
+
+        data = self._request(
+            "POST",
+            f"/api/v1/vision/predict/{deployment_id}",
+            files={"file": (fname, io.BytesIO(raw_bytes), "image/png")},
+        )
+        return PredictionResult.from_dict(data)
+
+    def log_feedback(
+        self,
+        deployment_id: str,
+        actual: Any,
+        *,
+        prediction_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Record ground-truth feedback for a deployed model or prediction_id."""
+        return self._request(
+            "POST",
+            f"/api/v1/deployments/{deployment_id}/feedback",
+            json={
+                "prediction_log_id": prediction_id,
+                "actual_value": actual,
+                "source": "sdk",
+                "metadata": metadata or {},
+            },
+        )
+
+    def get_registry(self, project_id: Optional[str] = None) -> RegistrySummary:
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        data = self._request("GET", f"/api/v1/projects/{pid}/registry")
+        return RegistrySummary(
+            registered_models=data.get("registeredModels", []),
+            audit_logs=data.get("auditLogs", []),
+            feedback_summary=data.get("feedbackSummary", {}),
+        )
+
+    def approve_version(
+        self,
+        version_id: str,
+        *,
+        approved: bool = True,
+        actor: str = "sdk-reviewer",
+        notes: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/registry/versions/{version_id}/approve",
+            json={"approved": approved, "actor": actor, "notes": notes},
+        )
+
+    def promote_version(
+        self,
+        version_id: str,
+        *,
+        stage: str = "production",
+        actor: str = "sdk",
+        force: bool = False,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/registry/versions/{version_id}/promote",
+            json={"target_stage": stage, "actor": actor, "force": force, "reason": reason},
+        )
+
+    def rollback_version(
+        self,
+        version_id: str,
+        *,
+        actor: str = "sdk",
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self._request(
+            "POST",
+            f"/api/v1/registry/versions/{version_id}/rollback",
+            json={"target_stage": "production", "actor": actor, "reason": reason},
+        )
+
+    def start_run(
+        self,
+        name: str,
+        *,
+        project_id: Optional[str] = None,
+        algorithm: str = "custom-python",
+        framework: str = "pytorch",
+        problem_type: str = "classification",
+        target_column: str = "",
+        feature_columns: Optional[List[str]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> SDKRun:
+        """Start a tracked custom experiment run inside AutoSage."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        res = self._request(
+            "POST",
+            "/api/v1/sdk/runs",
+            json={
+                "project_id": pid,
+                "name": name,
+                "algorithm": algorithm,
+                "framework": framework,
+                "problem_type": problem_type,
+                "target_column": target_column,
+                "feature_columns": feature_columns or [],
+                "params": params or {},
+            },
+        )
+        run = SDKRun(self, run_id=res["run_id"], artifact_id=res["artifact_id"], project_id=pid)
+        if params:
+            run._params.update(params)
+        return run

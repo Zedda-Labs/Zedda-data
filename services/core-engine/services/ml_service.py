@@ -45,6 +45,7 @@ import mlflow
 import mlflow.sklearn
 
 from config import settings
+from services.dl_service import PyTorchTabularClassifier, PyTorchTabularRegressor
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,8 @@ def run_automl(
     cv_folds: int = 5,
     feature_columns: Optional[List[str]] = None,
     project_id: str = "",
+    include_neural_network: bool = True,
+    dl_epochs: int = 20,
 ) -> Dict[str, Any]:
     """
     Run AutoML across multiple algorithms with leak-free cross-validation.
@@ -153,11 +156,15 @@ def run_automl(
             results = _train_classifiers(
                 X_train, X_test, y_train, y_test,
                 preprocessor, cv_folds, project_id,
+                include_neural_network=include_neural_network,
+                dl_epochs=dl_epochs,
             )
         elif problem_type == "regression":
             results = _train_regressors(
                 X_train, X_test, y_train, y_test,
                 preprocessor, cv_folds, project_id,
+                include_neural_network=include_neural_network,
+                dl_epochs=dl_epochs,
             )
         else:
             results = []
@@ -247,9 +254,23 @@ def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) ->
 # CLASSIFIER TRAINING
 # ============================================================
 
+def _detect_framework(pipeline) -> str:
+    model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else pipeline
+    if isinstance(model, (PyTorchTabularClassifier, PyTorchTabularRegressor)):
+        return "pytorch"
+    mod_name = type(model).__module__
+    if "lightgbm" in mod_name:
+        return "lightgbm"
+    if "xgboost" in mod_name:
+        return "xgboost"
+    return "sklearn"
+
+
 def _train_classifiers(
     X_train, X_test, y_train, y_test,
     preprocessor, cv_folds, project_id,
+    include_neural_network: bool = True,
+    dl_epochs: int = 20,
 ) -> List[Dict[str, Any]]:
 
     n_classes = len(np.unique(y_train))
@@ -269,6 +290,10 @@ def _train_classifiers(
             eval_metric="logloss", verbosity=0, n_jobs=-1,
         ),
     }
+    if include_neural_network:
+        candidates["PyTorch Tabular MLP"] = PyTorchTabularClassifier(
+            epochs=dl_epochs, random_state=42,
+        )
 
     results = []
     for name, estimator in candidates.items():
@@ -335,11 +360,14 @@ def _evaluate_classifier(
 
         # Serialize the fitted pipeline
         pipeline_bytes = _serialize_pipeline(pipeline)
+        fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
+        training_history = getattr(fitted_model, "history_", None)
 
         return {
             "id": model_id,
             "name": name,
             "algorithm": name,
+            "framework": _detect_framework(pipeline),
             "problemType": "classification",
             "status": "trained",
             "metrics": metrics,
@@ -351,6 +379,7 @@ def _evaluate_classifier(
             "isBest": False,
             "isOverfit": is_overfit,
             "isUnderfit": is_underfit,
+            "trainingHistory": training_history,
             "pipelineBytes": pipeline_bytes,  # Will be saved to S3
         }
     except Exception as e:
@@ -365,6 +394,8 @@ def _evaluate_classifier(
 def _train_regressors(
     X_train, X_test, y_train, y_test,
     preprocessor, cv_folds, project_id,
+    include_neural_network: bool = True,
+    dl_epochs: int = 20,
 ) -> List[Dict[str, Any]]:
 
     candidates = {
@@ -380,6 +411,10 @@ def _train_regressors(
         ),
         "Decision Tree": DecisionTreeRegressor(random_state=42, max_depth=6),
     }
+    if include_neural_network:
+        candidates["PyTorch Tabular MLP"] = PyTorchTabularRegressor(
+            epochs=dl_epochs, random_state=42,
+        )
 
     results = []
     for name, estimator in candidates.items():
@@ -432,11 +467,14 @@ def _evaluate_regressor(
         is_underfit = test_r2 < 0.3 and train_r2 < 0.4
 
         pipeline_bytes = _serialize_pipeline(pipeline)
+        fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
+        training_history = getattr(fitted_model, "history_", None)
 
         return {
             "id": model_id,
             "name": name,
             "algorithm": name,
+            "framework": _detect_framework(pipeline),
             "problemType": "regression",
             "status": "trained",
             "metrics": metrics,
@@ -448,6 +486,7 @@ def _evaluate_regressor(
             "isBest": False,
             "isOverfit": is_overfit,
             "isUnderfit": is_underfit,
+            "trainingHistory": training_history,
             "pipelineBytes": pipeline_bytes,
         }
     except Exception as e:

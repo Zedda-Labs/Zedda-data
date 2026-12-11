@@ -448,6 +448,11 @@ def _generate_model_code(
             else "DecisionTreeRegressor(random_state=42, max_depth=6)"
         ),
         "Logistic Regression": "LogisticRegression(max_iter=1000, random_state=42)",
+        "PyTorch Tabular MLP": (
+            "MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=300, random_state=42)"
+            if problem_type == "classification"
+            else "MLPRegressor(hidden_layer_sizes=(64, 32), max_iter=300, random_state=42)"
+        ),
         "Linear Regression": "LinearRegression()",
         "Ridge Regression": "Ridge(alpha=1.0)",
         "Lasso Regression": "Lasso(alpha=0.1, max_iter=1000)",
@@ -461,6 +466,7 @@ def _generate_model_code(
         "RandomForest": "from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor",
         "DecisionTree": "from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor",
         "LogisticRegression": "from sklearn.linear_model import LogisticRegression",
+        "MLP": "from sklearn.neural_network import MLPClassifier, MLPRegressor",
         "LinearRegression": "from sklearn.linear_model import LinearRegression",
         "Ridge": "from sklearn.linear_model import Ridge",
         "Lasso": "from sklearn.linear_model import Lasso",

@@ -68,6 +68,7 @@ class DatasetResponse(BaseModel):
     original_filename: str
     format: str
     stage: str
+    modality: str = "tabular"
     file_size_bytes: int
     row_count: int
     col_count: int
@@ -160,6 +161,16 @@ class TrainingRequest(BaseModel):
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
     cv_folds: int = Field(default=5, ge=2, le=10)
     feature_columns: Optional[List[str]] = None
+    include_neural_network: bool = True
+    dl_epochs: int = Field(default=20, ge=3, le=100)
+
+
+class VisionTrainRequest(BaseModel):
+    dataset_id: str
+    epochs: int = Field(default=12, ge=3, le=50)
+    image_size: int = Field(default=48, ge=24, le=128)
+    learning_rate: float = Field(default=0.003, gt=0.00001, le=0.1)
+    test_size: float = Field(default=0.2, ge=0.1, le=0.4)
 
 
 class ModelResultResponse(BaseModel):
@@ -167,6 +178,7 @@ class ModelResultResponse(BaseModel):
     name: str
     algorithm: str
     problem_type: str
+    framework: str = "sklearn"
     status: str
     metrics: Dict[str, float]
     cv_score: float
@@ -176,6 +188,7 @@ class ModelResultResponse(BaseModel):
     fit_time_ms: float
     is_best: bool
     is_overfit: bool
+    training_history: Optional[List[Dict[str, Any]]] = None
 
 
 class TrainingRunResponse(BaseModel):
@@ -199,12 +212,14 @@ class TrainingRunResponse(BaseModel):
 
 class DeploymentRequest(BaseModel):
     model_artifact_id: str
+    stage: str = Field(default="production", pattern="^(staging|production)$")
 
 
 class DeploymentResponse(BaseModel):
     id: str
     project_id: str
     version: str
+    stage: str = "production"
     status: str
     api_key: str
     endpoint_path: str
@@ -220,6 +235,9 @@ class PredictRequest(BaseModel):
 
 class PredictResponse(BaseModel):
     deployment_id: str
+    prediction_id: Optional[str] = None
+    model_version: Optional[str] = None
+    stage: Optional[str] = None
     prediction: Any
     probability: Optional[float] = None
     probabilities: Optional[Dict[str, float]] = None
@@ -251,3 +269,109 @@ class ExportCodeResponse(BaseModel):
     filename: str
     code: str
     language: str = "python"
+
+
+# ============================================================
+# GOVERNANCE & MODEL REGISTRY
+# ============================================================
+
+class RegisterModelRequest(BaseModel):
+    model_artifact_id: str
+    registered_model_name: Optional[str] = Field(default=None, max_length=200)
+    description: Optional[str] = None
+    initial_stage: str = Field(default="staging", pattern="^(draft|staging)$")
+    actor: str = Field(default="workspace-user", max_length=120)
+    notes: Optional[str] = None
+
+
+class ApproveModelRequest(BaseModel):
+    approved: bool = True
+    actor: str = Field(default="workspace-reviewer", max_length=120)
+    notes: Optional[str] = None
+
+
+class PromoteModelRequest(BaseModel):
+    target_stage: str = Field(..., pattern="^(draft|staging|production|archived)$")
+    actor: str = Field(default="workspace-user", max_length=120)
+    force: bool = False
+    reason: Optional[str] = None
+
+
+class FeedbackCreateRequest(BaseModel):
+    prediction_log_id: Optional[str] = None
+    actual_value: Any
+    source: str = Field(default="ui", pattern="^(ui|sdk|api)$")
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+# ============================================================
+# BI ANALYTICS & MULTI-DATASET JOIN
+# ============================================================
+
+class BIFilterCondition(BaseModel):
+    column: str
+    op: str = Field(..., pattern="^(eq|in|range|gte|lte)$")
+    value: Any
+
+
+class BIAggregationSpec(BaseModel):
+    column: str
+    func: str = Field(..., pattern="^(count|sum|avg|min|max)$")
+    alias: Optional[str] = None
+
+
+class BIQueryRequest(BaseModel):
+    group_by: List[str] = Field(default_factory=list)
+    aggregations: List[BIAggregationSpec] = Field(default_factory=list)
+    filters: List[BIFilterCondition] = Field(default_factory=list)
+    order_by: Optional[str] = None
+    order_dir: str = Field(default="desc", pattern="^(asc|desc)$")
+    limit: int = Field(default=50, ge=1, le=500)
+
+
+class DatasetJoinRequest(BaseModel):
+    left_dataset_id: str
+    right_dataset_id: str
+    left_key: str
+    right_key: str
+    join_type: str = Field(default="inner", pattern="^(inner|left|right|outer)$")
+    output_name: Optional[str] = Field(default=None, max_length=200)
+
+
+class BIDashboardSaveRequest(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(..., min_length=1, max_length=200)
+    description: Optional[str] = None
+    layout: Dict[str, Any]
+
+
+# ============================================================
+# SDK TRACKING & STAGE INFERENCE
+# ============================================================
+
+class StagePredictRequest(BaseModel):
+    project_id: str
+    model_name: Optional[str] = None
+    stage: str = Field(default="production", pattern="^(staging|production)$")
+    features: Dict[str, Any]
+
+
+class SDKRunCreateRequest(BaseModel):
+    project_id: str
+    name: str = Field(..., min_length=1, max_length=200)
+    algorithm: str = Field(default="custom-python", max_length=120)
+    framework: str = Field(default="custom", max_length=80)
+    problem_type: str = Field(default="classification", pattern="^(classification|regression|clustering|vision)$")
+    target_column: Optional[str] = ""
+    feature_columns: List[str] = Field(default_factory=list)
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class SDKRunUpdateRequest(BaseModel):
+    status: Optional[str] = Field(default=None, pattern="^(running|completed|failed)$")
+    metrics: Optional[Dict[str, float]] = None
+    params: Optional[Dict[str, Any]] = None
+    training_history: Optional[List[Dict[str, Any]]] = None
+    register_model_name: Optional[str] = None
+    stage: Optional[str] = Field(default=None, pattern="^(draft|staging|production)$")
+    error_message: Optional[str] = None

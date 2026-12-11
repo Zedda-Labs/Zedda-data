@@ -68,19 +68,36 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
+async def _ensure_sqlite_columns(conn, table_name: str, columns: dict[str, str]):
+    """Add missing columns safely on existing local dev SQLite databases."""
+    from sqlalchemy import text
+    res = await conn.execute(text(f"PRAGMA table_info({table_name})"))
+    existing = {row[1] for row in res.fetchall()}
+    for col_name, col_type in columns.items():
+        if col_name not in existing:
+            await conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_type}"))
+
+
 async def create_tables():
     """Create all tables on startup and ensure additive dev SQLite columns exist."""
-    from sqlalchemy import text
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         if _is_sqlite:
-            res = await conn.execute(text("PRAGMA table_info(model_artifacts)"))
-            existing_cols = {row[1] for row in res.fetchall()}
-            if "target_classes_json" not in existing_cols:
-                await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN target_classes_json JSON"))
-            if "explainability_json" not in existing_cols:
-                await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN explainability_json JSON"))
-            tr_res = await conn.execute(text("PRAGMA table_info(training_runs)"))
-            tr_cols = {row[1] for row in tr_res.fetchall()}
-            if "error_message" not in tr_cols:
-                await conn.execute(text("ALTER TABLE training_runs ADD COLUMN error_message TEXT"))
+            await _ensure_sqlite_columns(conn, "datasets", {
+                "modality": "VARCHAR DEFAULT 'tabular'",
+                "metadata_json": "JSON",
+            })
+            await _ensure_sqlite_columns(conn, "model_artifacts", {
+                "target_classes_json": "JSON",
+                "explainability_json": "JSON",
+                "framework": "VARCHAR DEFAULT 'sklearn'",
+                "artifact_format": "VARCHAR DEFAULT 'joblib'",
+                "training_history_json": "JSON",
+            })
+            await _ensure_sqlite_columns(conn, "training_runs", {
+                "error_message": "TEXT",
+            })
+            await _ensure_sqlite_columns(conn, "deployments", {
+                "stage": "VARCHAR DEFAULT 'production'",
+                "model_version_id": "VARCHAR",
+            })

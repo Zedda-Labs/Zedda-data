@@ -98,6 +98,7 @@ function mapSourceFormat(fmt?: string | null): SourceFormat {
   if (lower === "parquet") return "parquet";
   if (lower === "json" || lower === "jsonl") return "json";
   if (lower === "sqlite") return "sqlite";
+  if (lower === "image_zip" || lower === "zip") return "image_zip";
   return "csv";
 }
 
@@ -170,12 +171,27 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
         projectId: bp.id,
         name: rawDs.original_filename || rawDs.name,
         format: mapSourceFormat(rawDs.format),
+        modality: (rawDs.modality as "tabular" | "vision") || "tabular",
+        metadata: rawDs.metadata || undefined,
         fileSizeBytes: rawDs.file_size_bytes || 0,
         rowCount: (latestDs || rawDs).row_count || 0,
         colCount: (latestDs || rawDs).col_count || 0,
         uploadedAt: toTs(rawDs.created_at),
       }
     : existing?.source;
+
+  const allDatasets: DataSource[] = datasets.map(d => ({
+    id: d.id,
+    projectId: bp.id,
+    name: d.name || d.original_filename,
+    format: mapSourceFormat(d.format),
+    modality: (d.modality as "tabular" | "vision") || "tabular",
+    metadata: d.metadata || undefined,
+    fileSizeBytes: d.file_size_bytes || 0,
+    rowCount: d.row_count || 0,
+    colCount: d.col_count || 0,
+    uploadedAt: toTs(d.created_at),
+  }));
 
   const profile: DatasetProfile | undefined = latestProfileDs?.profile || existing?.profile;
 
@@ -217,6 +233,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
           id: m.id,
           name: m.name,
           algorithm: m.algorithm || m.name,
+          framework: m.framework || "sklearn",
           problemType: (m.problemType || m.problem_type || latestRun.problemType || "classification") as ProblemType,
           status: m.status === "failed" ? "failed" : "trained",
           metrics: m.metrics || {},
@@ -229,6 +246,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
           isBest: Boolean(m.isBest ?? m.is_best),
           isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
           isUnderfit: false,
+          trainingHistory: m.trainingHistory || m.training_history || undefined,
           modelKey: m.id,
         })),
         bestModelId: latestRun.bestModelId || undefined,
@@ -259,7 +277,9 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
         ? "active"
         : d.status === "rolled_back"
           ? "rolled_back"
-          : "deprecated";
+          : d.status === "retired"
+            ? "retired"
+            : "deprecated";
     const problemType = d.problem_type || trainingRun?.problemType || "classification";
     const pct = computeLatencyPercentiles(latenciesByDep[d.id] || []);
     return {
@@ -268,6 +288,8 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
       modelId: d.model_artifact_id,
       modelName: trainingRun?.models.find(m => m.id === d.model_artifact_id)?.name || "Model",
       version: d.version,
+      stage: (d.stage as Deployment["stage"]) || "production",
+      modelVersionId: d.model_version_id || null,
       endpoint: d.endpoint_path,
       status: depStatus,
       apiKey: d.api_key,
@@ -344,6 +366,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
     currentStage,
     stages,
     source,
+    datasets: allDatasets.length > 0 ? allDatasets : existing?.datasets,
     activeDatasetId: latestDs?.id || existing?.activeDatasetId || source?.id,
     profile,
     cleaning,
@@ -353,6 +376,10 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
     deployments: deployments.length > 0 ? deployments : (existing?.deployments || []),
     driftReports: driftReports.length > 0 ? driftReports : (existing?.driftReports || []),
     predictionLogs: predictionLogs.length > 0 ? predictionLogs : (existing?.predictionLogs || []),
+    registeredModels: detail.registered_models || existing?.registeredModels || [],
+    auditLogs: detail.audit_logs || existing?.auditLogs || [],
+    feedbacks: detail.feedbacks || existing?.feedbacks || [],
+    biDashboards: detail.bi_dashboards || existing?.biDashboards || [],
     insights: existing?.insights || [],
     logs: existing?.logs || [],
     tags: existing?.tags || [],
@@ -415,8 +442,18 @@ interface AutoSageStore {
 
   log: (level: SystemLog["level"], category: string, message: string, details?: any) => Promise<void>;
 
-  // source
+  // source & multi-table BI
   uploadDataset: (file: File) => Promise<{ success: boolean; error?: string }>;
+  uploadAdditionalDataset: (file: File) => Promise<{ success: boolean; datasetId?: string; error?: string }>;
+  joinProjectDatasets: (payload: {
+    leftDatasetId: string;
+    rightDatasetId: string;
+    leftKey: string;
+    rightKey: string;
+    joinType: "inner" | "left" | "right" | "outer";
+    outputName?: string;
+  }) => Promise<{ success: boolean; error?: string }>;
+  saveBIDashboard: (name: string, layout: { widgets: any[]; accentColor?: string }, existingId?: string) => Promise<void>;
 
   // profile
   runProfile: () => Promise<void>;
@@ -428,16 +465,36 @@ interface AutoSageStore {
   // compose
   applyFeatureSteps: (steps: FeatureStep[]) => Promise<void>;
 
+  // vision ingest
+  uploadVisionDataset: (file: File) => Promise<{ success: boolean; profile?: any; error?: string }>;
+  loadSampleVisionDataset: () => Promise<{ success: boolean; profile?: any; error?: string }>;
+
   // train
-  runAutoML: (targetColumn: string, problemType: "classification" | "regression" | "clustering" | "forecasting", testSize: number, cvFolds: number) => Promise<void>;
+  runAutoML: (
+    targetColumn: string,
+    problemType: ProblemType,
+    testSize: number,
+    cvFolds: number,
+    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number }
+  ) => Promise<void>;
+  runVisionTraining: (options?: { epochs?: number; imageSize?: number; learningRate?: number; testSize?: number }) => Promise<void>;
 
   // interpret
   runExplainability: (modelId: string, modelKey: string, problemType: string) => Promise<void>;
 
   // deploy
-  deployModel: (modelId: string) => Promise<Deployment | null>;
+  deployModel: (modelId: string, stage?: "staging" | "production") => Promise<Deployment | null>;
   rollbackDeployment: (deploymentId: string) => Promise<void>;
   predict: (deploymentId: string, input: Record<string, any>) => Promise<PredictionLog | null>;
+  predictVision: (deploymentId: string, file: File) => Promise<PredictionLog | null>;
+  submitFeedback: (deploymentId: string, predictionLogId: string | null, actualValue: any) => Promise<void>;
+
+  // governance registry
+  refreshProjectDetail: () => Promise<void>;
+  registerModelVersion: (modelArtifactId: string, registeredModelName?: string, initialStage?: "draft" | "staging", notes?: string) => Promise<void>;
+  approveModelVersion: (versionId: string, approved: boolean, notes?: string) => Promise<void>;
+  promoteModelVersion: (versionId: string, targetStage: "draft" | "staging" | "production" | "archived", force?: boolean, reason?: string) => Promise<void>;
+  rollbackModelVersion: (versionId: string, reason?: string) => Promise<void>;
 
   // monitor
   runDriftCheck: (deploymentId: string, driftLevel?: "none" | "low" | "medium" | "high") => Promise<void>;
@@ -786,6 +843,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             ? {
                 ...p,
                 source,
+                datasets: [...(p.datasets || []), source],
                 activeDatasetId: result.id,
                 profile: undefined,
                 cleaning: undefined,
@@ -817,6 +875,94 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().log("error", "source", `Upload failed: ${msg}`);
       return { success: false, error: msg };
     }
+  },
+
+  uploadAdditionalDataset: async (file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const currentProject = get().projects.find(p => p.id === pid);
+    if (!currentProject) return { success: false, error: "Project not found" };
+
+    try {
+      await ensureBackendProject(currentProject);
+      const result = await api.uploadDataset(file, pid);
+      const extra: DataSource = {
+        id: result.id,
+        projectId: pid,
+        name: file.name,
+        format: mapSourceFormat(file.name.split(".").pop()),
+        modality: "tabular",
+        fileSizeBytes: file.size,
+        rowCount: result.row_count,
+        colCount: result.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? { ...p, datasets: [...(p.datasets || []), extra], updatedAt: now() }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Added secondary dataset table ${file.name} (${result.row_count}×${result.col_count}) for joining`);
+      return { success: true, datasetId: result.id };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  joinProjectDatasets: async (payload) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    try {
+      const res = await api.joinDatasets(pid, {
+        left_dataset_id: payload.leftDatasetId,
+        right_dataset_id: payload.rightDatasetId,
+        left_key: payload.leftKey,
+        right_key: payload.rightKey,
+        join_type: payload.joinType,
+        output_name: payload.outputName,
+      });
+      await get().refreshProjectDetail();
+      if (res?.dataset?.id) {
+        set(state => ({
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: res.dataset.id },
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  activeDatasetId: res.dataset.id,
+                  profile: res.profile || p.profile,
+                  source: {
+                    id: res.dataset.id,
+                    projectId: pid,
+                    name: res.dataset.name,
+                    format: "parquet",
+                    modality: "tabular",
+                    fileSizeBytes: 0,
+                    rowCount: res.dataset.row_count,
+                    colCount: res.dataset.col_count,
+                    uploadedAt: now(),
+                  },
+                  currentStage: "profile",
+                }
+              : p
+          ),
+        }));
+      }
+      await get().log("audit", "source", `Joined datasets (${payload.joinType} join on ${payload.leftKey}=${payload.rightKey}) -> ${res?.dataset?.row_count ?? "?"} rows`);
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  saveBIDashboard: async (name, layout, existingId) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    await api.saveBIDashboard(pid, { id: existingId, name, layout });
+    await get().refreshProjectDetail();
+    await get().log("audit", "discover", `Saved BI dashboard '${name}' (${layout.widgets.length} widgets)`);
   },
 
   // ----------------------------------------------------------
@@ -1147,7 +1293,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // TRAIN: AUTOML
   // ----------------------------------------------------------
-  runAutoML: async (targetColumn, problemType, testSize, cvFolds) => {
+  runAutoML: async (targetColumn, problemType, testSize, cvFolds, options) => {
     const pid = get().currentProjectId;
     if (!pid) return;
 
@@ -1169,6 +1315,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         problem_type: problemType,
         test_size: testSize,
         cv_folds: cvFolds,
+        include_neural_network: options?.includeNeuralNetwork ?? true,
+        dl_epochs: options?.dlEpochs ?? 20,
       });
 
       const pollDeadline = Date.now() + 10 * 60 * 1000;
@@ -1202,6 +1350,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           id: m.id,
           name: m.name,
           algorithm: m.algorithm || m.name,
+          framework: m.framework || "sklearn",
           problemType: (m.problem_type || m.problemType || problemType) as ProblemType,
           status: (m.status || "trained") as any,
           metrics: m.metrics || {},
@@ -1214,6 +1363,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           isBest: Boolean(m.is_best ?? m.isBest),
           isOverfit: Boolean(m.is_overfit ?? m.isOverfit),
           isUnderfit: false,
+          trainingHistory: m.training_history || m.trainingHistory || undefined,
           modelKey: m.id,
         })),
         bestModelId: result.models.find((m: any) => m.is_best || m.isBest)?.id,
@@ -1244,6 +1394,133 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (updated) await db.saveProject(updated);
     const best = trainingRun.models.find(m => m.isBest);
     await get().log("audit", "train", `Trained ${trainingRun.models.length} models. Best: ${best?.name || "none"} (${best?.testScore.toFixed(4) || "-"})`);
+    await get().refreshInsights();
+  },
+
+  uploadVisionDataset: async (file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return { success: false, error: "Project not found" };
+    try {
+      await ensureBackendProject(project);
+      const res = await api.uploadVisionZip(pid, file);
+      const ds = res.dataset;
+      const prof = res.profile;
+      const source: DataSource = {
+        id: ds.id,
+        projectId: pid,
+        name: ds.name || file.name,
+        format: "image_zip",
+        modality: "vision",
+        metadata: prof,
+        fileSizeBytes: file.size,
+        rowCount: ds.row_count,
+        colCount: ds.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? {
+                ...p,
+                source,
+                datasets: [...(p.datasets || []), source],
+                activeDatasetId: ds.id,
+                trainingRun: undefined,
+                deployments: [],
+                stages: createInitialStages().map(s =>
+                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                ),
+                currentStage: "source",
+                updatedAt: now(),
+              }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Uploaded Vision image archive: ${prof.totalImages} images across ${prof.numClasses} classes`);
+      return { success: true, profile: prof };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  loadSampleVisionDataset: async () => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return { success: false, error: "Project not found" };
+    try {
+      await ensureBackendProject(project);
+      const res = await api.createSampleVisionDataset(pid, 16);
+      const ds = res.dataset;
+      const prof = res.profile;
+      const source: DataSource = {
+        id: ds.id,
+        projectId: pid,
+        name: ds.name,
+        format: "image_zip",
+        modality: "vision",
+        metadata: prof,
+        fileSizeBytes: 0,
+        rowCount: ds.row_count,
+        colCount: ds.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? {
+                ...p,
+                source,
+                datasets: [...(p.datasets || []), source],
+                activeDatasetId: ds.id,
+                trainingRun: undefined,
+                deployments: [],
+                stages: createInitialStages().map(s =>
+                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                ),
+                currentStage: "source",
+                updatedAt: now(),
+              }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Loaded Vision Defect Inspection sample (${prof.totalImages} images across ${prof.numClasses} classes)`);
+      return { success: true, profile: prof };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  runVisionTraining: async (options) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    const project = get().projects.find(p => p.id === pid);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) throw new Error("Upload a Vision image ZIP or load the sample image dataset first.");
+
+    await get().log("info", "train", "Starting PyTorch CNN Vision training job...");
+    let result = await api.startVisionTraining(pid, {
+      dataset_id: datasetId,
+      epochs: options?.epochs ?? 10,
+      image_size: options?.imageSize ?? 48,
+      learning_rate: options?.learningRate ?? 0.003,
+      test_size: options?.testSize ?? 0.2,
+    });
+
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (result && (result.status === "queued" || result.status === "running")) {
+      if (Date.now() > deadline) throw new Error("Vision CNN training timed out.");
+      await new Promise(resolve => setTimeout(resolve, 800));
+      result = await api.getTrainingRun(result.id);
+    }
+    if (result?.status === "failed") throw new Error(result.error || "Vision training failed.");
+
+    await get().refreshProjectDetail();
+    await get().log("audit", "train", `Completed PyTorch CNN training run ${result.id}`);
     await get().refreshInsights();
   },
 
@@ -1294,7 +1571,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // DEPLOY
   // ----------------------------------------------------------
-  deployModel: async (modelId) => {
+  deployModel: async (modelId, stage = "production") => {
     const pid = get().currentProjectId;
     if (!pid) return null;
     const project = get().projects.find(p => p.id === pid);
@@ -1303,8 +1580,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (!model) return null;
 
     try {
-      // Deploy to backend — generates real API key + REST endpoint
-      const result = await api.deployModel(pid, modelId);
+      const result = await api.deployModel(pid, modelId, stage);
 
       const deployment: Deployment = {
         id: result.id,
@@ -1312,6 +1588,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         modelId,
         modelName: model.name,
         version: result.version,
+        stage: (result.stage || stage) as Deployment["stage"],
         endpoint: result.endpoint_path,
         status: "active",
         apiKey: result.api_key,
@@ -1334,7 +1611,6 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         latencyMsP99: 0,
       };
 
-      // Track backend deployment info (API key + cURL example) separately
       set(state => ({
         backendDeployments: {
           ...state.backendDeployments,
@@ -1347,7 +1623,14 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           p.id === pid
             ? {
                 ...p,
-                deployments: [...p.deployments, deployment],
+                deployments: [
+                  ...p.deployments.map(d =>
+                    d.status === "active" && (d.stage || "production") === (result.stage || stage)
+                      ? { ...d, status: "retired" as const }
+                      : d
+                  ),
+                  deployment,
+                ],
                 stages: p.stages.map(s => s.id === "deploy" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: p.currentStage === "deploy" ? "deploy" : p.currentStage,
                 updatedAt: now(),
@@ -1356,9 +1639,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         ),
       }));
 
-      const updated = get().projects.find(p => p.id === pid);
-      if (updated) await db.saveProject(updated);
-      await get().log("audit", "deploy", `Deployed ${model.name} as ${result.version}. Real API endpoint: ${result.endpoint_path}`);
+      await get().refreshProjectDetail();
+      await get().log("audit", "deploy", `Deployed ${model.name} (${result.stage || stage}) as ${result.version}: ${result.endpoint_path}`);
       await get().refreshInsights();
       return deployment;
     } catch (e: any) {
@@ -1414,7 +1696,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       const result = await api.predict(deploymentId, apiKey, input);
 
       const log: PredictionLog = {
-        id: uid("pred"),
+        id: result.prediction_id || uid("pred"),
         deploymentId,
         timestamp: now(),
         input,
@@ -1452,6 +1734,104 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().log("error", "deploy", `Prediction failed: ${e?.message || e}`);
       return null;
     }
+  },
+
+  predictVision: async (deploymentId, file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return null;
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return null;
+
+    const backendDeps = get().backendDeployments[pid] || [];
+    const apiKey = backendDeps.find(d => d.id === deploymentId)?.apiKey
+      || project.deployments.find(d => d.id === deploymentId)?.apiKey;
+    if (!apiKey) {
+      await get().log("error", "deploy", "Backend deployment API key not found — re-deploy the model.");
+      return null;
+    }
+
+    try {
+      const res = await api.predictVisionImage(deploymentId, apiKey, file);
+      const predLog: PredictionLog = {
+        id: res.prediction_id || uid("vpred"),
+        deploymentId,
+        timestamp: now(),
+        input: { filename: file.name, size: file.size },
+        output: res.prediction,
+        latencyMs: res.latency_ms,
+        status: "success",
+      };
+      await get().refreshProjectDetail();
+      await get().log("audit", "deploy", `Vision CNN predicted '${res.prediction}' (${(res.probability * 100).toFixed(1)}%)`);
+      return predLog;
+    } catch (e: any) {
+      await get().log("error", "deploy", `Vision prediction failed: ${e?.message || e}`);
+      return null;
+    }
+  },
+
+  submitFeedback: async (deploymentId, predictionLogId, actualValue) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    await api.submitPredictionFeedback(deploymentId, {
+      prediction_log_id: predictionLogId,
+      actual_value: actualValue,
+      source: "ui",
+    });
+    await get().refreshProjectDetail();
+    await get().log("audit", "monitor", `Recorded ground-truth feedback (${String(actualValue)}) on deployment ${deploymentId}`);
+  },
+
+  refreshProjectDetail: async () => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    const detail = await api.getProjectDetail(pid);
+    const existing = get().projects.find(p => p.id === pid);
+    const hydrated = hydrateBackendProject(detail, existing);
+    set(state => ({
+      projects: state.projects.map(p => (p.id === pid ? hydrated : p)),
+      backendDeployments: {
+        ...state.backendDeployments,
+        [pid]: (detail.deployments || []).map(d => ({
+          id: d.id,
+          apiKey: d.api_key,
+          version: d.version,
+          curlExample: d.curl_example,
+        })),
+      },
+    }));
+  },
+
+  registerModelVersion: async (modelArtifactId, registeredModelName, initialStage = "staging", notes) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    await api.registerModelVersion(pid, {
+      model_artifact_id: modelArtifactId,
+      registered_model_name: registeredModelName,
+      initial_stage: initialStage,
+      actor: "workspace-user",
+      notes,
+    });
+    await get().refreshProjectDetail();
+    await get().log("audit", "evolve", `Registered model artifact ${modelArtifactId} into Registry (${initialStage})`);
+  },
+
+  approveModelVersion: async (versionId, approved, notes) => {
+    await api.approveModelVersion(versionId, { approved, actor: "workspace-reviewer", notes });
+    await get().refreshProjectDetail();
+    await get().log("audit", "evolve", `Model version ${versionId} ${approved ? "approved" : "rejected"}`);
+  },
+
+  promoteModelVersion: async (versionId, targetStage, force = false, reason) => {
+    await api.promoteModelVersion(versionId, { target_stage: targetStage, actor: "workspace-user", force, reason });
+    await get().refreshProjectDetail();
+    await get().log("audit", "evolve", `Promoted model version ${versionId} to ${targetStage}`);
+  },
+
+  rollbackModelVersion: async (versionId, reason) => {
+    await api.rollbackModelVersion(versionId, { actor: "workspace-user", reason });
+    await get().refreshProjectDetail();
+    await get().log("audit", "evolve", `Rolled back Production to model version ${versionId}`);
   },
 
   // ----------------------------------------------------------
@@ -1500,14 +1880,28 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project || !project.trainingRun) return;
 
+    const prevBest = project.trainingRun.models.find(m => m.isBest) || project.trainingRun.models[0];
+    const prevReg = (project.registeredModels || [])[0];
     await get().log("info", "evolve", "Triggering model retraining...");
-    // re-run AutoML with same config
     await get().runAutoML(
       project.trainingRun.targetColumn,
       project.trainingRun.problemType,
       project.trainingRun.testSize,
       project.trainingRun.cvFolds
     );
+    const afterProj = get().projects.find(p => p.id === pid);
+    const newBest = afterProj?.trainingRun?.models.find(m => m.isBest) || afterProj?.trainingRun?.models[0];
+    if (prevBest && newBest) {
+      const delta = (newBest.testScore - prevBest.testScore).toFixed(4);
+      await get().log("audit", "evolve", `Retrained candidate ${newBest.name} (${newBest.testScore.toFixed(4)}, delta ${Number(delta) >= 0 ? "+" : ""}${delta} vs prior best ${prevBest.testScore.toFixed(4)})`);
+    }
+    if (prevReg && newBest) {
+      try {
+        await get().registerModelVersion(newBest.id, prevReg.name, "staging", "Auto-registered after retraining");
+      } catch {
+        // user can manually register/promote from Registry UI
+      }
+    }
     set(state => ({
       projects: state.projects.map(p =>
         p.id === pid

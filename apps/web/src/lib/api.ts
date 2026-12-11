@@ -51,6 +51,8 @@ export interface BackendProjectDetail {
     original_filename: string;
     format: string;
     stage: string;
+    modality?: string;
+    metadata?: Record<string, any> | null;
     file_size_bytes: number;
     row_count: number;
     col_count: number;
@@ -79,6 +81,8 @@ export interface BackendProjectDetail {
     project_id: string;
     model_artifact_id: string;
     version: string;
+    stage?: string;
+    model_version_id?: string | null;
     status: string;
     api_key: string;
     endpoint_path: string;
@@ -92,6 +96,10 @@ export interface BackendProjectDetail {
   }>;
   drift_reports: any[];
   prediction_logs: any[];
+  registered_models?: any[];
+  audit_logs?: any[];
+  feedbacks?: any[];
+  bi_dashboards?: any[];
 }
 
 export async function listProjects(): Promise<BackendProject[]> {
@@ -243,6 +251,8 @@ export async function startTrainingRun(
     test_size: number;
     cv_folds: number;
     feature_columns?: string[];
+    include_neural_network?: boolean;
+    dl_epochs?: number;
   }
 ): Promise<any> {
   return requestJson(`/api/v1/training/${encodeURIComponent(projectId)}/run`, {
@@ -270,6 +280,7 @@ export interface DeployModelResponse {
   id: string;
   project_id: string;
   version: string;
+  stage?: "staging" | "production";
   status: string;
   api_key: string;
   endpoint_path: string;
@@ -277,11 +288,15 @@ export interface DeployModelResponse {
   curl_example: string;
 }
 
-export async function deployModel(projectId: string, modelArtifactId: string): Promise<DeployModelResponse> {
+export async function deployModel(
+  projectId: string,
+  modelArtifactId: string,
+  stage: "staging" | "production" = "production"
+): Promise<DeployModelResponse> {
   return requestJson<DeployModelResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/deploy`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model_artifact_id: modelArtifactId }),
+    body: JSON.stringify({ model_artifact_id: modelArtifactId, stage }),
   });
 }
 
@@ -298,6 +313,9 @@ export async function predict(
   features: Record<string, any>
 ): Promise<{
   deployment_id: string;
+  prediction_id?: string;
+  model_version?: string;
+  stage?: string;
   prediction: any;
   probability?: number;
   probabilities?: Record<string, number>;
@@ -311,6 +329,72 @@ export async function predict(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({ features }),
+  });
+}
+
+export async function submitPredictionFeedback(
+  deploymentId: string,
+  payload: { prediction_log_id?: string | null; actual_value: any; source?: "ui" | "sdk" | "api" }
+): Promise<any> {
+  return requestJson(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getProjectRegistry(projectId: string): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/registry`);
+}
+
+export async function registerModelVersion(
+  projectId: string,
+  payload: {
+    model_artifact_id: string;
+    registered_model_name?: string;
+    description?: string;
+    initial_stage?: "draft" | "staging";
+    actor?: string;
+    notes?: string;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/registry/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function approveModelVersion(
+  versionId: string,
+  payload: { approved: boolean; actor?: string; notes?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function promoteModelVersion(
+  versionId: string,
+  payload: { target_stage: "draft" | "staging" | "production" | "archived"; actor?: string; force?: boolean; reason?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/promote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function rollbackModelVersion(
+  versionId: string,
+  payload?: { target_stage?: "production"; actor?: string; reason?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/rollback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_stage: "production", ...payload }),
   });
 }
 
@@ -334,4 +418,115 @@ export async function exportPythonScript(projectId: string): Promise<Blob> {
     throw new Error(detail);
   }
   return await res.blob();
+}
+
+export async function runBIQuery(
+  datasetId: string,
+  query: {
+    group_by: string[];
+    aggregations: Array<{ column: string; func: "count" | "sum" | "avg" | "min" | "max"; alias?: string }>;
+    filters: Array<{ column: string; op: "eq" | "in" | "range" | "gte" | "lte"; value: any }>;
+    order_by?: string;
+    order_dir?: "asc" | "desc";
+    limit?: number;
+  }
+): Promise<{ columns: string[]; rows: Record<string, any>[]; totalRows: number; filteredRows: number }> {
+  return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/bi-query`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(query),
+  });
+}
+
+export async function joinDatasets(
+  projectId: string,
+  payload: {
+    left_dataset_id: string;
+    right_dataset_id: string;
+    left_key: string;
+    right_key: string;
+    join_type: "inner" | "left" | "right" | "outer";
+    output_name?: string;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/datasets/join`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveBIDashboard(
+  projectId: string,
+  payload: { id?: string; name: string; description?: string; layout: Record<string, any> }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/dashboards`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteBIDashboard(dashboardId: string): Promise<any> {
+  return requestJson(`/api/v1/dashboards/${encodeURIComponent(dashboardId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function uploadVisionZip(projectId: string, file: File): Promise<any> {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/datasets/upload-zip`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function createSampleVisionDataset(projectId: string, samplesPerClass = 16): Promise<any> {
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/datasets/sample?samples_per_class=${samplesPerClass}`, {
+    method: "POST",
+  });
+}
+
+export async function previewVisionDataset(datasetId: string): Promise<any> {
+  return requestJson(`/api/v1/vision/datasets/${encodeURIComponent(datasetId)}/preview`);
+}
+
+export async function startVisionTraining(
+  projectId: string,
+  payload: {
+    dataset_id: string;
+    epochs?: number;
+    image_size?: number;
+    learning_rate?: number;
+    test_size?: number;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/train`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function predictVisionImage(
+  deploymentId: string,
+  apiKey: string,
+  file: File
+): Promise<{
+  deployment_id: string;
+  prediction_id?: string;
+  prediction: string;
+  probability: number;
+  probabilities: Record<string, number>;
+  latency_ms: number;
+  timestamp: string;
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson(`/api/v1/vision/predict/${encodeURIComponent(deploymentId)}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
 }
