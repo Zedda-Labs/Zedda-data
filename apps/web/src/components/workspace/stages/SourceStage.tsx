@@ -6,7 +6,7 @@ import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
 import {
   Upload as UploadIcon, FileSpreadsheet as FileSpreadsheetIcon, FileJson as FileJsonIcon,
-  FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus,
+  FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -18,11 +18,17 @@ const SUPPORTED_FORMATS = [
 ];
 
 export function SourceStage() {
-  const { uploadDataset, uploadAdditionalDataset, joinProjectDatasets, projects, currentProjectId } = useAutoSage();
+  const {
+    uploadDataset, uploadAdditionalDataset, joinProjectDatasets,
+    uploadVisionDataset, loadSampleVisionDataset, navigateStage,
+    projects, currentProjectId,
+  } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
+  const [modalityTab, setModalityTab] = useState<"tabular" | "vision">("tabular");
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const visionInput = useRef<HTMLInputElement>(null);
   const extraInput = useRef<HTMLInputElement>(null);
 
   const [leftId, setLeftId] = useState("");
@@ -99,6 +105,28 @@ export function SourceStage() {
     }
   };
 
+  const handleVisionZip = async (file: File) => {
+    setUploading(true);
+    const res = await uploadVisionDataset(file);
+    setUploading(false);
+    if (res.success) {
+      toast.success(`Loaded Vision dataset (${res.profile?.totalImages || 0} images)`);
+    } else {
+      toast.error(`Vision upload failed: ${res.error}`);
+    }
+  };
+
+  const handleLoadSampleVision = async () => {
+    setUploading(true);
+    const res = await loadSampleVisionDataset();
+    setUploading(false);
+    if (res.success) {
+      toast.success("Loaded built-in 3-class Vision defect inspection dataset");
+    } else {
+      toast.error(`Vision sample load failed: ${res.error}`);
+    }
+  };
+
   const onDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(false);
@@ -106,14 +134,134 @@ export function SourceStage() {
     if (file) handleFile(file);
   }, [handleFile]);
 
+  const visionProfile = project?.source?.modality === "vision" ? project.source.metadata : null;
+
   return (
     <div className="max-w-4xl mx-auto py-6 space-y-6">
-      <div>
-        <h2 className="text-lg font-semibold text-slate-900">Connect your data source</h2>
-        <p className="text-sm text-slate-500 mt-1">
-          Upload CSV, Excel, Parquet, or JSON datasets, inspect built-in samples, or join multiple related tables with DuckDB/Polars.
-        </p>
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">Connect your data source</h2>
+          <p className="text-sm text-slate-500 mt-1">
+            Ingest Tabular data (CSV, Excel, Parquet, JSON + Relational Joins) or Computer Vision labeled image archives.
+          </p>
+        </div>
+        <div className="flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
+          <button
+            onClick={() => setModalityTab("tabular")}
+            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
+              modalityTab === "tabular" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <DatabaseIcon className="w-3.5 h-3.5" /> Tabular Data
+          </button>
+          <button
+            onClick={() => setModalityTab("vision")}
+            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
+              modalityTab === "vision" ? "bg-indigo-600 text-white font-medium" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" /> Computer Vision (CNN)
+          </button>
+        </div>
       </div>
+
+      {modalityTab === "vision" ? (
+        <div className="space-y-4">
+          <div
+            onClick={() => !uploading && visionInput.current?.click()}
+            className="bi-card border-2 border-dashed border-indigo-200 hover:border-indigo-400 p-10 text-center cursor-pointer transition"
+          >
+            <input
+              ref={visionInput}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleVisionZip(f);
+                e.target.value = "";
+              }}
+            />
+            {uploading ? (
+              <div className="space-y-2">
+                <Loader className="w-8 h-8 mx-auto text-indigo-600 animate-spin" />
+                <p className="text-sm text-slate-700">Profiling image classes and thumbnails…</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <ImageIcon className="w-8 h-8 mx-auto text-indigo-500" />
+                <p className="text-sm text-slate-700">
+                  <span className="font-semibold text-indigo-600">Upload labeled image .zip archive</span>
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Structure folders by class label (e.g. <code>class_a/img1.png</code>, <code>class_b/img2.jpg</code>)
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="bi-card p-4 flex items-center justify-between flex-wrap gap-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                No image ZIP ready? Load built-in Surface Defect Inspection dataset
+              </p>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                48 RGB images across 3 visual classes (clean_surface, scratch_defect, spot_defect) generated cleanly for CNN training.
+              </p>
+            </div>
+            <button
+              onClick={handleLoadSampleVision}
+              disabled={uploading}
+              className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Load Vision Sample
+            </button>
+          </div>
+
+          {visionProfile && (
+            <div className="bi-card p-4 space-y-4">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Image Dataset Loaded ({visionProfile.totalImages} images · {visionProfile.numClasses} classes)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Avg resolution: {visionProfile.avgWidth}×{visionProfile.avgHeight}px
+                  </p>
+                </div>
+                <button
+                  onClick={() => navigateStage("train")}
+                  className="text-xs px-3 py-1.5 bg-slate-900 text-white rounded hover:bg-slate-800 flex items-center gap-1.5"
+                >
+                  Train PyTorch CNN <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(visionProfile.classCounts || {}).map(([cls, cnt]: any) => (
+                  <span key={cls} className="text-[11px] px-2.5 py-1 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono">
+                    {cls}: <strong>{cnt}</strong>
+                  </span>
+                ))}
+              </div>
+
+              {Array.isArray(visionProfile.thumbnails) && visionProfile.thumbnails.length > 0 && (
+                <div className="grid grid-cols-3 md:grid-cols-6 gap-2.5">
+                  {visionProfile.thumbnails.map((t: any, idx: number) => (
+                    <div key={idx} className="border border-slate-200 rounded p-1.5 bg-slate-50 text-center space-y-1">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={t.thumbnailDataUrl} alt={t.className} className="w-full h-16 object-contain rounded bg-white" />
+                      <p className="text-[10px] font-mono text-slate-700 truncate">{t.className}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        <>
 
       {/* Dropzone */}
       <div
@@ -278,6 +426,8 @@ export function SourceStage() {
           />
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

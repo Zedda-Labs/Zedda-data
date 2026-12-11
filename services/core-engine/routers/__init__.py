@@ -5,6 +5,7 @@ from routers.inference import router as inference_router
 from routers.export import router as export_router
 from routers.governance import router as governance_router
 from routers.bi import router as bi_router
+from routers.vision import router as vision_router
 
 __all__ = [
     "projects_router",
@@ -14,4 +15,5 @@ __all__ = [
     "export_router",
     "governance_router",
     "bi_router",
+    "vision_router",
 ]

@@ -6,13 +6,14 @@ import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key,
 import { toast } from "sonner";
 
 export function DeployStage() {
-  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, submitFeedback, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
   const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
+  const [testImageFile, setTestImageFile] = useState<File | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
   const [testing, setTesting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -63,6 +64,8 @@ export function DeployStage() {
     }
   };
 
+  const isVisionModel = project.trainingRun.problemType === "vision";
+
   const handleTest = async () => {
     const activeDep = project.deployments.find(d => d.status === "active");
     if (!activeDep) {
@@ -71,11 +74,21 @@ export function DeployStage() {
     }
     setTesting(true);
     try {
-      const input = JSON.parse(testInput);
-      const result = await predict(activeDep.id, input);
-      setTestResult(result);
+      if (isVisionModel) {
+        if (!testImageFile) {
+          toast.error("Select an image file to run Vision CNN prediction");
+          setTesting(false);
+          return;
+        }
+        const result = await predictVision(activeDep.id, testImageFile);
+        setTestResult(result);
+      } else {
+        const input = JSON.parse(testInput);
+        const result = await predict(activeDep.id, input);
+        setTestResult(result);
+      }
     } catch (e: any) {
-      toast.error(`Invalid JSON: ${e.message}`);
+      toast.error(`Prediction failed: ${e.message}`);
     }
     setTesting(false);
   };
@@ -353,22 +366,39 @@ export function DeployStage() {
             <div className="text-xs text-stone-400">No active deployment to test.</div>
           ) : (
             <>
-              <div>
-                <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
-                <textarea
-                  value={testInput}
-                  onChange={e => setTestInput(e.target.value)}
-                  className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
-                  placeholder='{"feature1": 1.0, "feature2": 2.0}'
-                />
-              </div>
+              {isVisionModel ? (
+                <div className="bi-card p-4 space-y-2">
+                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test Image Upload (.png / .jpg)</label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={e => setTestImageFile(e.target.files?.[0] || null)}
+                    className="block text-xs"
+                  />
+                  {testImageFile && (
+                    <p className="text-[11px] text-stone-600 font-mono">
+                      Selected: {testImageFile.name} ({Math.round(testImageFile.size / 1024)} KB)
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div>
+                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
+                  <textarea
+                    value={testInput}
+                    onChange={e => setTestInput(e.target.value)}
+                    className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
+                    placeholder='{"feature1": 1.0, "feature2": 2.0}'
+                  />
+                </div>
+              )}
               <button
                 onClick={handleTest}
                 disabled={testing}
                 className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
               >
                 {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                Send Prediction Request
+                {isVisionModel ? "Classify Image" : "Send Prediction Request"}
               </button>
 
               {testResult && (

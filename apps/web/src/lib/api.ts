@@ -251,6 +251,8 @@ export async function startTrainingRun(
     test_size: number;
     cv_folds: number;
     feature_columns?: string[];
+    include_neural_network?: boolean;
+    dl_epochs?: number;
   }
 ): Promise<any> {
   return requestJson(`/api/v1/training/${encodeURIComponent(projectId)}/run`, {
@@ -468,5 +470,63 @@ export async function saveBIDashboard(
 export async function deleteBIDashboard(dashboardId: string): Promise<any> {
   return requestJson(`/api/v1/dashboards/${encodeURIComponent(dashboardId)}`, {
     method: "DELETE",
+  });
+}
+
+export async function uploadVisionZip(projectId: string, file: File): Promise<any> {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/datasets/upload-zip`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function createSampleVisionDataset(projectId: string, samplesPerClass = 16): Promise<any> {
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/datasets/sample?samples_per_class=${samplesPerClass}`, {
+    method: "POST",
+  });
+}
+
+export async function previewVisionDataset(datasetId: string): Promise<any> {
+  return requestJson(`/api/v1/vision/datasets/${encodeURIComponent(datasetId)}/preview`);
+}
+
+export async function startVisionTraining(
+  projectId: string,
+  payload: {
+    dataset_id: string;
+    epochs?: number;
+    image_size?: number;
+    learning_rate?: number;
+    test_size?: number;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/train`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function predictVisionImage(
+  deploymentId: string,
+  apiKey: string,
+  file: File
+): Promise<{
+  deployment_id: string;
+  prediction_id?: string;
+  prediction: string;
+  probability: number;
+  probabilities: Record<string, number>;
+  latency_ms: number;
+  timestamp: string;
+}> {
+  const form = new FormData();
+  form.append("file", file);
+  return requestJson(`/api/v1/vision/predict/${encodeURIComponent(deploymentId)}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
   });
 }

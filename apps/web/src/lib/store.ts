@@ -98,6 +98,7 @@ function mapSourceFormat(fmt?: string | null): SourceFormat {
   if (lower === "parquet") return "parquet";
   if (lower === "json" || lower === "jsonl") return "json";
   if (lower === "sqlite") return "sqlite";
+  if (lower === "image_zip" || lower === "zip") return "image_zip";
   return "csv";
 }
 
@@ -464,8 +465,19 @@ interface AutoSageStore {
   // compose
   applyFeatureSteps: (steps: FeatureStep[]) => Promise<void>;
 
+  // vision ingest
+  uploadVisionDataset: (file: File) => Promise<{ success: boolean; profile?: any; error?: string }>;
+  loadSampleVisionDataset: () => Promise<{ success: boolean; profile?: any; error?: string }>;
+
   // train
-  runAutoML: (targetColumn: string, problemType: ProblemType, testSize: number, cvFolds: number) => Promise<void>;
+  runAutoML: (
+    targetColumn: string,
+    problemType: ProblemType,
+    testSize: number,
+    cvFolds: number,
+    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number }
+  ) => Promise<void>;
+  runVisionTraining: (options?: { epochs?: number; imageSize?: number; learningRate?: number; testSize?: number }) => Promise<void>;
 
   // interpret
   runExplainability: (modelId: string, modelKey: string, problemType: string) => Promise<void>;
@@ -474,6 +486,7 @@ interface AutoSageStore {
   deployModel: (modelId: string, stage?: "staging" | "production") => Promise<Deployment | null>;
   rollbackDeployment: (deploymentId: string) => Promise<void>;
   predict: (deploymentId: string, input: Record<string, any>) => Promise<PredictionLog | null>;
+  predictVision: (deploymentId: string, file: File) => Promise<PredictionLog | null>;
   submitFeedback: (deploymentId: string, predictionLogId: string | null, actualValue: any) => Promise<void>;
 
   // governance registry
@@ -1280,7 +1293,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // TRAIN: AUTOML
   // ----------------------------------------------------------
-  runAutoML: async (targetColumn, problemType, testSize, cvFolds) => {
+  runAutoML: async (targetColumn, problemType, testSize, cvFolds, options) => {
     const pid = get().currentProjectId;
     if (!pid) return;
 
@@ -1302,6 +1315,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         problem_type: problemType,
         test_size: testSize,
         cv_folds: cvFolds,
+        include_neural_network: options?.includeNeuralNetwork ?? true,
+        dl_epochs: options?.dlEpochs ?? 20,
       });
 
       const pollDeadline = Date.now() + 10 * 60 * 1000;
@@ -1335,6 +1350,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           id: m.id,
           name: m.name,
           algorithm: m.algorithm || m.name,
+          framework: m.framework || "sklearn",
           problemType: (m.problem_type || m.problemType || problemType) as ProblemType,
           status: (m.status || "trained") as any,
           metrics: m.metrics || {},
@@ -1347,6 +1363,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           isBest: Boolean(m.is_best ?? m.isBest),
           isOverfit: Boolean(m.is_overfit ?? m.isOverfit),
           isUnderfit: false,
+          trainingHistory: m.training_history || m.trainingHistory || undefined,
           modelKey: m.id,
         })),
         bestModelId: result.models.find((m: any) => m.is_best || m.isBest)?.id,
@@ -1377,6 +1394,133 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (updated) await db.saveProject(updated);
     const best = trainingRun.models.find(m => m.isBest);
     await get().log("audit", "train", `Trained ${trainingRun.models.length} models. Best: ${best?.name || "none"} (${best?.testScore.toFixed(4) || "-"})`);
+    await get().refreshInsights();
+  },
+
+  uploadVisionDataset: async (file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return { success: false, error: "Project not found" };
+    try {
+      await ensureBackendProject(project);
+      const res = await api.uploadVisionZip(pid, file);
+      const ds = res.dataset;
+      const prof = res.profile;
+      const source: DataSource = {
+        id: ds.id,
+        projectId: pid,
+        name: ds.name || file.name,
+        format: "image_zip",
+        modality: "vision",
+        metadata: prof,
+        fileSizeBytes: file.size,
+        rowCount: ds.row_count,
+        colCount: ds.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? {
+                ...p,
+                source,
+                datasets: [...(p.datasets || []), source],
+                activeDatasetId: ds.id,
+                trainingRun: undefined,
+                deployments: [],
+                stages: createInitialStages().map(s =>
+                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                ),
+                currentStage: "source",
+                updatedAt: now(),
+              }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Uploaded Vision image archive: ${prof.totalImages} images across ${prof.numClasses} classes`);
+      return { success: true, profile: prof };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  loadSampleVisionDataset: async () => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return { success: false, error: "Project not found" };
+    try {
+      await ensureBackendProject(project);
+      const res = await api.createSampleVisionDataset(pid, 16);
+      const ds = res.dataset;
+      const prof = res.profile;
+      const source: DataSource = {
+        id: ds.id,
+        projectId: pid,
+        name: ds.name,
+        format: "image_zip",
+        modality: "vision",
+        metadata: prof,
+        fileSizeBytes: 0,
+        rowCount: ds.row_count,
+        colCount: ds.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? {
+                ...p,
+                source,
+                datasets: [...(p.datasets || []), source],
+                activeDatasetId: ds.id,
+                trainingRun: undefined,
+                deployments: [],
+                stages: createInitialStages().map(s =>
+                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                ),
+                currentStage: "source",
+                updatedAt: now(),
+              }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Loaded Vision Defect Inspection sample (${prof.totalImages} images across ${prof.numClasses} classes)`);
+      return { success: true, profile: prof };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  runVisionTraining: async (options) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    const project = get().projects.find(p => p.id === pid);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) throw new Error("Upload a Vision image ZIP or load the sample image dataset first.");
+
+    await get().log("info", "train", "Starting PyTorch CNN Vision training job...");
+    let result = await api.startVisionTraining(pid, {
+      dataset_id: datasetId,
+      epochs: options?.epochs ?? 10,
+      image_size: options?.imageSize ?? 48,
+      learning_rate: options?.learningRate ?? 0.003,
+      test_size: options?.testSize ?? 0.2,
+    });
+
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (result && (result.status === "queued" || result.status === "running")) {
+      if (Date.now() > deadline) throw new Error("Vision CNN training timed out.");
+      await new Promise(resolve => setTimeout(resolve, 800));
+      result = await api.getTrainingRun(result.id);
+    }
+    if (result?.status === "failed") throw new Error(result.error || "Vision training failed.");
+
+    await get().refreshProjectDetail();
+    await get().log("audit", "train", `Completed PyTorch CNN training run ${result.id}`);
     await get().refreshInsights();
   },
 
@@ -1588,6 +1732,40 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return log;
     } catch (e: any) {
       await get().log("error", "deploy", `Prediction failed: ${e?.message || e}`);
+      return null;
+    }
+  },
+
+  predictVision: async (deploymentId, file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return null;
+    const project = get().projects.find(p => p.id === pid);
+    if (!project) return null;
+
+    const backendDeps = get().backendDeployments[pid] || [];
+    const apiKey = backendDeps.find(d => d.id === deploymentId)?.apiKey
+      || project.deployments.find(d => d.id === deploymentId)?.apiKey;
+    if (!apiKey) {
+      await get().log("error", "deploy", "Backend deployment API key not found — re-deploy the model.");
+      return null;
+    }
+
+    try {
+      const res = await api.predictVisionImage(deploymentId, apiKey, file);
+      const predLog: PredictionLog = {
+        id: res.prediction_id || uid("vpred"),
+        deploymentId,
+        timestamp: now(),
+        input: { filename: file.name, size: file.size },
+        output: res.prediction,
+        latencyMs: res.latency_ms,
+        status: "success",
+      };
+      await get().refreshProjectDetail();
+      await get().log("audit", "deploy", `Vision CNN predicted '${res.prediction}' (${(res.probability * 100).toFixed(1)}%)`);
+      return predLog;
+    } catch (e: any) {
+      await get().log("error", "deploy", `Vision prediction failed: ${e?.message || e}`);
       return null;
     }
   },

@@ -267,6 +267,11 @@ async def execute_deployment_prediction(
     artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
     if not artifact or not artifact.storage_key:
         raise HTTPException(status_code=500, detail="Model artifact not found in storage")
+    if artifact.problem_type == "vision" or artifact.artifact_format == "torch_state":
+        raise HTTPException(
+            status_code=400,
+            detail="Vision CNN models require image input via POST /api/v1/vision/predict/{deployment_id}",
+        )
 
     try:
         pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)

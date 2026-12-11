@@ -161,6 +161,16 @@ class TrainingRequest(BaseModel):
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
     cv_folds: int = Field(default=5, ge=2, le=10)
     feature_columns: Optional[List[str]] = None
+    include_neural_network: bool = True
+    dl_epochs: int = Field(default=20, ge=3, le=100)
+
+
+class VisionTrainRequest(BaseModel):
+    dataset_id: str
+    epochs: int = Field(default=12, ge=3, le=50)
+    image_size: int = Field(default=48, ge=24, le=128)
+    learning_rate: float = Field(default=0.003, gt=0.00001, le=0.1)
+    test_size: float = Field(default=0.2, ge=0.1, le=0.4)
 
 
 class ModelResultResponse(BaseModel):
