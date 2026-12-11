@@ -74,6 +74,9 @@ class Project(Base):
     datasets = relationship("Dataset", back_populates="project", cascade="all, delete-orphan")
     training_runs = relationship("TrainingRun", back_populates="project", cascade="all, delete-orphan")
     deployments = relationship("Deployment", back_populates="project", cascade="all, delete-orphan")
+    registered_models = relationship("RegisteredModel", back_populates="project", cascade="all, delete-orphan")
+    bi_dashboards = relationship("BIDashboard", back_populates="project", cascade="all, delete-orphan")
+    audit_logs = relationship("GovernanceAuditLog", back_populates="project", cascade="all, delete-orphan")
 
 
 # ============================================================
@@ -87,14 +90,16 @@ class Dataset(Base):
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
     name = Column(String, nullable=False)
     original_filename = Column(String, nullable=False)
-    format = Column(String, nullable=False)         # csv, excel, parquet, json
+    format = Column(String, nullable=False)         # csv, excel, parquet, json, image_zip
     stage = Column(String, default="raw")           # raw, clean, feature
+    modality = Column(String, default="tabular")    # tabular, vision
     file_size_bytes = Column(Integer, default=0)
     row_count = Column(Integer, default=0)
     col_count = Column(Integer, default=0)
     storage_key = Column(String, nullable=True)     # S3/MinIO object key
     profile_json = Column(JSON, nullable=True)      # Full profiling results
     cleaning_log_json = Column(JSON, nullable=True) # Applied cleaning steps
+    metadata_json = Column(JSON, nullable=True)     # Vision / multi-table metadata
     created_at = Column(DateTime, default=utc_now)
 
     project = relationship("Project", back_populates="datasets")
@@ -144,7 +149,10 @@ class ModelArtifact(Base):
     fit_time_ms = Column(Float, default=0.0)
     is_best = Column(Boolean, default=False)
     is_overfit = Column(Boolean, default=False)
-    storage_key = Column(String, nullable=True)      # S3/MinIO key for .joblib pipeline
+    storage_key = Column(String, nullable=True)      # S3/MinIO key for .joblib or .pt pipeline
+    framework = Column(String, default="sklearn")    # sklearn, lightgbm, xgboost, pytorch, torchvision, custom
+    artifact_format = Column(String, default="joblib")  # joblib, torch_state, json
+    training_history_json = Column(JSON, nullable=True) # Per-epoch loss/accuracy history for DL/CV
     target_classes_json = Column(JSON, nullable=True)
     explainability_json = Column(JSON, nullable=True)
     mlflow_run_id = Column(String, nullable=True)
@@ -164,6 +172,8 @@ class Deployment(Base):
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
     model_artifact_id = Column(String, ForeignKey("model_artifacts.id"), nullable=False)
     version = Column(String, nullable=False)         # e.g. "v1", "v2"
+    stage = Column(String, default="production")     # staging, production, archived
+    model_version_id = Column(String, nullable=True) # Optional link to ModelVersion in Registry
     status = Column(String, default="active")        # active, retired, rolled_back
     api_key = Column(String, unique=True, nullable=False, index=True)
     endpoint_path = Column(String, nullable=False)   # /api/v1/predict/{id}
@@ -177,10 +187,11 @@ class Deployment(Base):
 
     project = relationship("Project", back_populates="deployments")
     prediction_logs = relationship("PredictionLog", back_populates="deployment", cascade="all, delete-orphan")
+    feedbacks = relationship("PredictionFeedback", back_populates="deployment", cascade="all, delete-orphan")
 
 
 # ============================================================
-# PREDICTION LOG & DRIFT REPORT
+# PREDICTION LOG, FEEDBACK & DRIFT REPORT
 # ============================================================
 
 class PredictionLog(Base):
@@ -196,6 +207,21 @@ class PredictionLog(Base):
     deployment = relationship("Deployment", back_populates="prediction_logs")
 
 
+class PredictionFeedback(Base):
+    __tablename__ = "prediction_feedback"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=False)
+    prediction_log_id = Column(String, ForeignKey("prediction_logs.id"), nullable=True)
+    actual_json = Column(JSON, nullable=False)
+    is_correct = Column(Boolean, nullable=True)
+    source = Column(String, default="ui")            # ui, sdk, api
+    metadata_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    deployment = relationship("Deployment", back_populates="feedbacks")
+
+
 class DriftReport(Base):
     __tablename__ = "drift_reports"
 
@@ -206,3 +232,86 @@ class DriftReport(Base):
     feature_psi_json = Column(JSON, nullable=True)   # Per-feature PSI values
     recommendation = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now)
+
+
+# ============================================================
+# MODEL GOVERNANCE REGISTRY & AUDIT LOGS
+# ============================================================
+
+class RegisteredModel(Base):
+    __tablename__ = "registered_models"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    name = Column(String, nullable=False)
+    description = Column(Text, nullable=True)
+    model_type = Column(String, default="tabular_ml")  # tabular_ml, tabular_dl, vision_cnn, sdk_custom
+    current_staging_version_id = Column(String, nullable=True)
+    current_production_version_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    project = relationship("Project", back_populates="registered_models")
+    versions = relationship("ModelVersion", back_populates="registered_model", cascade="all, delete-orphan")
+
+
+class ModelVersion(Base):
+    __tablename__ = "model_versions"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    registered_model_id = Column(String, ForeignKey("registered_models.id"), nullable=False)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    training_run_id = Column(String, ForeignKey("training_runs.id"), nullable=True)
+    model_artifact_id = Column(String, ForeignKey("model_artifacts.id"), nullable=True)
+    version = Column(Integer, nullable=False)
+    stage = Column(String, default="draft")          # draft, staging, production, archived
+    algorithm = Column(String, nullable=False)
+    framework = Column(String, default="sklearn")
+    metrics_json = Column(JSON, nullable=True)
+    params_json = Column(JSON, nullable=True)
+    model_card_json = Column(JSON, nullable=True)
+    is_approved = Column(Boolean, default=False)
+    approved_by = Column(String, nullable=True)
+    approved_at = Column(DateTime, nullable=True)
+    promoted_by = Column(String, nullable=True)
+    promoted_at = Column(DateTime, nullable=True)
+    deployment_id = Column(String, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    registered_model = relationship("RegisteredModel", back_populates="versions")
+
+
+class GovernanceAuditLog(Base):
+    __tablename__ = "governance_audit_logs"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    entity_type = Column(String, nullable=False)     # model_version, deployment, training_run
+    entity_id = Column(String, nullable=False)
+    action = Column(String, nullable=False)          # registered, approved, promoted_staging, promoted_production, archived, rollback, feedback_logged
+    actor = Column(String, default="system")
+    from_stage = Column(String, nullable=True)
+    to_stage = Column(String, nullable=True)
+    details_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    project = relationship("Project", back_populates="audit_logs")
+
+
+# ============================================================
+# POWERBI-GRADE CUSTOM ANALYTICS DASHBOARDS
+# ============================================================
+
+class BIDashboard(Base):
+    __tablename__ = "bi_dashboards"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
+    name = Column(String, nullable=False)
+    description = Column(Text, nullable=True)
+    layout_json = Column(JSON, nullable=False)       # Saved widgets, slicers, theme settings
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    project = relationship("Project", back_populates="bi_dashboards")

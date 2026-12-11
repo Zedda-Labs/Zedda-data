@@ -296,6 +296,14 @@ async def delete_project(
     deps = deps_result.scalars().all()
     dep_ids = [d.id for d in deps]
 
+    from models.orm_models import (
+        RegisteredModel,
+        ModelVersion,
+        GovernanceAuditLog,
+        PredictionFeedback,
+        BIDashboard,
+    )
+
     # Delete stored blobs best-effort before/during DB deletion
     for d in datasets:
         if d.storage_key:
@@ -305,12 +313,28 @@ async def delete_project(
             await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_MODELS, a.storage_key)
 
     if dep_ids:
+        fb_result = await db.execute(select(PredictionFeedback).where(PredictionFeedback.deployment_id.in_(dep_ids)))
+        for item in fb_result.scalars().all():
+            await db.delete(item)
         pred_result = await db.execute(select(PredictionLog).where(PredictionLog.deployment_id.in_(dep_ids)))
         for item in pred_result.scalars().all():
             await db.delete(item)
         drift_result = await db.execute(select(DriftReport).where(DriftReport.deployment_id.in_(dep_ids)))
         for item in drift_result.scalars().all():
             await db.delete(item)
+
+    mv_result = await db.execute(select(ModelVersion).where(ModelVersion.project_id == project_id))
+    for item in mv_result.scalars().all():
+        await db.delete(item)
+    rm_result = await db.execute(select(RegisteredModel).where(RegisteredModel.project_id == project_id))
+    for item in rm_result.scalars().all():
+        await db.delete(item)
+    audit_result = await db.execute(select(GovernanceAuditLog).where(GovernanceAuditLog.project_id == project_id))
+    for item in audit_result.scalars().all():
+        await db.delete(item)
+    bi_result = await db.execute(select(BIDashboard).where(BIDashboard.project_id == project_id))
+    for item in bi_result.scalars().all():
+        await db.delete(item)
 
     for dep in deps:
         await db.delete(dep)

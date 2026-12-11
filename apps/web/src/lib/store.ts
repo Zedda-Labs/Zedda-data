@@ -429,7 +429,7 @@ interface AutoSageStore {
   applyFeatureSteps: (steps: FeatureStep[]) => Promise<void>;
 
   // train
-  runAutoML: (targetColumn: string, problemType: "classification" | "regression" | "clustering" | "forecasting", testSize: number, cvFolds: number) => Promise<void>;
+  runAutoML: (targetColumn: string, problemType: ProblemType, testSize: number, cvFolds: number) => Promise<void>;
 
   // interpret
   runExplainability: (modelId: string, modelKey: string, problemType: string) => Promise<void>;

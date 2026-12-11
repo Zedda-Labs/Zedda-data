@@ -31,13 +31,17 @@ export interface Stage {
 // DATA SOURCE
 // ============================================================
 
-export type SourceFormat = "csv" | "excel" | "parquet" | "json" | "sqlite";
+export type SourceFormat = "csv" | "excel" | "parquet" | "json" | "sqlite" | "image_zip";
+
+export type DatasetModality = "tabular" | "vision";
 
 export interface DataSource {
   id: string;
   projectId: string;
   name: string;
   format: SourceFormat;
+  modality?: DatasetModality;
+  metadata?: Record<string, any>;
   fileSizeBytes: number;
   rowCount: number;
   colCount: number;
@@ -205,12 +209,21 @@ export type ProblemType =
   | "classification"
   | "regression"
   | "clustering"
-  | "forecasting";
+  | "forecasting"
+  | "vision";
+
+export interface EpochHistoryPoint {
+  epoch: number;
+  train_loss: number;
+  val_loss?: number;
+  val_metric?: number;
+}
 
 export interface ModelResult {
   id: string;
   name: string;
   algorithm: string;
+  framework?: string;
   problemType: ProblemType;
   status: "trained" | "failed";
   metrics: Record<string, number>;
@@ -223,7 +236,8 @@ export interface ModelResult {
   isBest: boolean;
   isOverfit: boolean;
   isUnderfit: boolean;
-  // serialized model in pyodide global namespace
+  trainingHistory?: EpochHistoryPoint[];
+  // serialized model key
   modelKey: string;
 }
 
@@ -462,4 +476,91 @@ export interface Organization {
   id: string;
   name: string;
   createdAt: number;
+}
+
+// ============================================================
+// GOVERNANCE & MODEL REGISTRY
+// ============================================================
+
+export type RegistryStage = "draft" | "staging" | "production" | "archived";
+
+export interface ModelVersionRecord {
+  id: string;
+  registeredModelId: string;
+  projectId: string;
+  trainingRunId?: string | null;
+  modelArtifactId?: string | null;
+  version: number;
+  stage: RegistryStage;
+  algorithm: string;
+  framework: string;
+  metrics: Record<string, number>;
+  params: Record<string, any>;
+  modelCard: Record<string, any>;
+  isApproved: boolean;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  promotedBy?: string | null;
+  promotedAt?: string | null;
+  deploymentId?: string | null;
+  notes?: string | null;
+  createdAt: string;
+}
+
+export interface RegisteredModelRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  description?: string | null;
+  modelType: string;
+  currentStagingVersionId?: string | null;
+  currentProductionVersionId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  versions: ModelVersionRecord[];
+}
+
+export interface GovernanceAuditEntry {
+  id: string;
+  projectId: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  actor: string;
+  fromStage?: string | null;
+  toStage?: string | null;
+  details: Record<string, any>;
+  createdAt: string;
+}
+
+export interface PredictionFeedbackRecord {
+  id: string;
+  deploymentId: string;
+  predictionLogId?: string | null;
+  actualValue: any;
+  isCorrect?: boolean | null;
+  source: string;
+  createdAt: string;
+}
+
+export interface BIWidgetConfig {
+  id: string;
+  title: string;
+  type: "kpi" | "bar" | "line" | "donut" | "scatter" | "table";
+  dimension?: string;
+  measure?: string;
+  agg: "count" | "sum" | "avg" | "min" | "max";
+  limit?: number;
+}
+
+export interface BIDashboardConfig {
+  id: string;
+  projectId: string;
+  name: string;
+  description?: string | null;
+  layout: {
+    widgets: BIWidgetConfig[];
+    accentColor?: string;
+  };
+  updatedAt: string;
 }
