@@ -104,13 +104,13 @@ export default function Home() {
   return (
     <div className="h-screen w-screen overflow-hidden bg-white text-stone-900 flex flex-col relative">
       {/* Top bar */}
-      <header className="h-14 border-b border-stone-200 flex items-center px-4 gap-3 shrink-0 bg-white z-20">
+      <header className="h-13 bi-ribbon flex items-center px-4 gap-3 shrink-0 z-20">
         {/* Logo */}
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-md bg-stone-900 flex items-center justify-center">
+          <div className="w-7 h-7 rounded-md bg-gradient-to-br from-slate-900 to-indigo-700 flex items-center justify-center shadow-sm">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <span className="font-semibold text-sm tracking-tight">AutoSage Data</span>
+          <span className="font-semibold text-sm tracking-tight text-slate-900">AutoSage Data</span>
         </div>
 
         {/* Workspace Nav Tabs */}
@@ -230,14 +230,14 @@ export default function Home() {
             </div>
 
             {/* Center Stage View */}
-            <main className="flex-1 flex flex-col min-w-0 bg-stone-50/50 overflow-hidden">
+            <main className="flex-1 flex flex-col min-w-0 bi-canvas overflow-hidden">
               <StageHeader
                 project={currentProject}
                 cortexOpen={cortexOpen}
                 onToggleCortex={() => setCortexOpen(!cortexOpen)}
               />
 
-              <div className="flex-1 overflow-y-auto p-6 max-w-6xl w-full mx-auto">
+              <div className="flex-1 overflow-y-auto p-5 md:p-6 max-w-7xl w-full mx-auto">
                 <StageContent project={currentProject} />
               </div>
             </main>

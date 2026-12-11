@@ -441,8 +441,18 @@ interface AutoSageStore {
 
   log: (level: SystemLog["level"], category: string, message: string, details?: any) => Promise<void>;
 
-  // source
+  // source & multi-table BI
   uploadDataset: (file: File) => Promise<{ success: boolean; error?: string }>;
+  uploadAdditionalDataset: (file: File) => Promise<{ success: boolean; datasetId?: string; error?: string }>;
+  joinProjectDatasets: (payload: {
+    leftDatasetId: string;
+    rightDatasetId: string;
+    leftKey: string;
+    rightKey: string;
+    joinType: "inner" | "left" | "right" | "outer";
+    outputName?: string;
+  }) => Promise<{ success: boolean; error?: string }>;
+  saveBIDashboard: (name: string, layout: { widgets: any[]; accentColor?: string }, existingId?: string) => Promise<void>;
 
   // profile
   runProfile: () => Promise<void>;
@@ -820,6 +830,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             ? {
                 ...p,
                 source,
+                datasets: [...(p.datasets || []), source],
                 activeDatasetId: result.id,
                 profile: undefined,
                 cleaning: undefined,
@@ -851,6 +862,94 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().log("error", "source", `Upload failed: ${msg}`);
       return { success: false, error: msg };
     }
+  },
+
+  uploadAdditionalDataset: async (file) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    const currentProject = get().projects.find(p => p.id === pid);
+    if (!currentProject) return { success: false, error: "Project not found" };
+
+    try {
+      await ensureBackendProject(currentProject);
+      const result = await api.uploadDataset(file, pid);
+      const extra: DataSource = {
+        id: result.id,
+        projectId: pid,
+        name: file.name,
+        format: mapSourceFormat(file.name.split(".").pop()),
+        modality: "tabular",
+        fileSizeBytes: file.size,
+        rowCount: result.row_count,
+        colCount: result.col_count,
+        uploadedAt: now(),
+      };
+      set(state => ({
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? { ...p, datasets: [...(p.datasets || []), extra], updatedAt: now() }
+            : p
+        ),
+      }));
+      await get().log("audit", "source", `Added secondary dataset table ${file.name} (${result.row_count}×${result.col_count}) for joining`);
+      return { success: true, datasetId: result.id };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  joinProjectDatasets: async (payload) => {
+    const pid = get().currentProjectId;
+    if (!pid) return { success: false, error: "No active project" };
+    try {
+      const res = await api.joinDatasets(pid, {
+        left_dataset_id: payload.leftDatasetId,
+        right_dataset_id: payload.rightDatasetId,
+        left_key: payload.leftKey,
+        right_key: payload.rightKey,
+        join_type: payload.joinType,
+        output_name: payload.outputName,
+      });
+      await get().refreshProjectDetail();
+      if (res?.dataset?.id) {
+        set(state => ({
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: res.dataset.id },
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  activeDatasetId: res.dataset.id,
+                  profile: res.profile || p.profile,
+                  source: {
+                    id: res.dataset.id,
+                    projectId: pid,
+                    name: res.dataset.name,
+                    format: "parquet",
+                    modality: "tabular",
+                    fileSizeBytes: 0,
+                    rowCount: res.dataset.row_count,
+                    colCount: res.dataset.col_count,
+                    uploadedAt: now(),
+                  },
+                  currentStage: "profile",
+                }
+              : p
+          ),
+        }));
+      }
+      await get().log("audit", "source", `Joined datasets (${payload.joinType} join on ${payload.leftKey}=${payload.rightKey}) -> ${res?.dataset?.row_count ?? "?"} rows`);
+      return { success: true };
+    } catch (e: any) {
+      return { success: false, error: e?.message || String(e) };
+    }
+  },
+
+  saveBIDashboard: async (name, layout, existingId) => {
+    const pid = get().currentProjectId;
+    if (!pid) return;
+    await api.saveBIDashboard(pid, { id: existingId, name, layout });
+    await get().refreshProjectDetail();
+    await get().log("audit", "discover", `Saved BI dashboard '${name}' (${layout.widgets.length} widgets)`);
   },
 
   // ----------------------------------------------------------

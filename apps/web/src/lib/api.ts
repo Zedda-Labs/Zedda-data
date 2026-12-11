@@ -417,3 +417,56 @@ export async function exportPythonScript(projectId: string): Promise<Blob> {
   }
   return await res.blob();
 }
+
+export async function runBIQuery(
+  datasetId: string,
+  query: {
+    group_by: string[];
+    aggregations: Array<{ column: string; func: "count" | "sum" | "avg" | "min" | "max"; alias?: string }>;
+    filters: Array<{ column: string; op: "eq" | "in" | "range" | "gte" | "lte"; value: any }>;
+    order_by?: string;
+    order_dir?: "asc" | "desc";
+    limit?: number;
+  }
+): Promise<{ columns: string[]; rows: Record<string, any>[]; totalRows: number; filteredRows: number }> {
+  return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/bi-query`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(query),
+  });
+}
+
+export async function joinDatasets(
+  projectId: string,
+  payload: {
+    left_dataset_id: string;
+    right_dataset_id: string;
+    left_key: string;
+    right_key: string;
+    join_type: "inner" | "left" | "right" | "outer";
+    output_name?: string;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/datasets/join`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveBIDashboard(
+  projectId: string,
+  payload: { id?: string; name: string; description?: string; layout: Record<string, any> }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/dashboards`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteBIDashboard(dashboardId: string): Promise<any> {
+  return requestJson(`/api/v1/dashboards/${encodeURIComponent(dashboardId)}`, {
+    method: "DELETE",
+  });
+}

@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
+import { BIReportCanvas } from "@/components/workspace/BIReportCanvas";
 import {
-  BarChart3, Loader2, Download, Table, FileText, BarChart2,
-  TrendingUp, Grid3x3, Calendar, AlertCircle, PieChart,
+  BarChart3, Loader2, Table, BarChart2,
+  Grid3x3, Calendar, AlertCircle, PieChart, LayoutGrid,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -25,18 +26,21 @@ const CHART_COLORS = [
 export function DiscoverStage() {
   const { currentProjectId, projects, computeChart, completeStage } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
-  const [activeTab, setActiveTab] = useState<"summary" | "numeric" | "categorical" | "correlations" | "missing" | "timeseries">("summary");
+  const [activeTab, setActiveTab] = useState<"bi" | "summary" | "numeric" | "categorical" | "correlations" | "missing" | "timeseries">("bi");
 
   if (!project || !project.profile) {
     return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
   }
 
   return (
-    <div className="space-y-4 max-w-6xl">
+    <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">Exploratory Data Analysis</h2>
-          <p className="text-sm text-stone-500 mt-0.5">Automatically generated visualizations and statistical summaries.</p>
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-indigo-600" />
+            Data Intelligence & BI Studio
+          </h2>
+          <p className="text-sm text-stone-500 mt-0.5">Interactive cross-filtered PowerBI-style visuals, custom widgets, and automated EDA.</p>
         </div>
         <button
           onClick={() => completeStage("discover")}
@@ -47,8 +51,9 @@ export function DiscoverStage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-stone-200">
+      <div className="flex gap-1 border-b border-stone-200 overflow-x-auto">
         {[
+          { id: "bi", label: "BI Report Studio", icon: LayoutGrid },
           { id: "summary", label: "Summary", icon: Table },
           { id: "numeric", label: "Distributions", icon: BarChart2 },
           { id: "categorical", label: "Categorical", icon: PieChart },
@@ -61,9 +66,9 @@ export function DiscoverStage() {
             <button
               key={t.id}
               onClick={() => setActiveTab(t.id as any)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition ${
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition shrink-0 ${
                 activeTab === t.id
-                  ? "border-stone-900 text-stone-900 font-medium"
+                  ? "border-indigo-600 text-slate-900 font-semibold"
                   : "border-transparent text-stone-500 hover:text-stone-700"
               }`}
             >
@@ -76,6 +81,7 @@ export function DiscoverStage() {
 
       {/* Tab content */}
       <div className="space-y-4">
+        {activeTab === "bi" && <BIReportCanvas project={project} />}
         {activeTab === "summary" && <SummaryTab project={project} computeChart={computeChart} />}
         {activeTab === "numeric" && <NumericTab project={project} computeChart={computeChart} />}
         {activeTab === "categorical" && <CategoricalTab project={project} computeChart={computeChart} />}
