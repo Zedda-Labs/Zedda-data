@@ -153,12 +153,30 @@ async def get_project_detail(
             select(DriftReport).where(DriftReport.deployment_id.in_(dep_ids)).order_by(DriftReport.created_at.desc())
         )
         for rep in drift_result.scalars().all():
+            raw_psi = rep.feature_psi_json or {}
+            if isinstance(raw_psi, dict) and "scores" in raw_psi:
+                scores = raw_psi.get("scores", {})
+                details = raw_psi.get("details", [])
+                pred_drift = raw_psi.get("predictionDrift", {})
+                base_rows = raw_psi.get("baselineRowCount", 0)
+                curr_rows = raw_psi.get("currentRowCount", 0)
+            else:
+                scores = raw_psi if isinstance(raw_psi, dict) else {}
+                details = []
+                pred_drift = {}
+                base_rows = 0
+                curr_rows = 0
+
             drift_reports.append({
                 "id": rep.id,
                 "deploymentId": rep.deployment_id,
                 "overallDriftScore": rep.overall_drift_score,
                 "driftLevel": rep.drift_level,
-                "featurePsi": rep.feature_psi_json or {},
+                "featurePsi": scores,
+                "featureDetails": details,
+                "predictionDrift": pred_drift,
+                "baselineRowCount": base_rows,
+                "currentRowCount": curr_rows,
                 "recommendation": rep.recommendation,
                 "createdAt": rep.created_at.isoformat() if rep.created_at else None,
             })

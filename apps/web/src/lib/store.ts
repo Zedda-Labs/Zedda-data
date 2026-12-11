@@ -107,6 +107,53 @@ function toTs(iso?: string | null): number {
   return Number.isFinite(parsed) ? parsed : now();
 }
 
+function computeLatencyPercentiles(latencies: number[]): { p50: number; p95: number; p99: number } {
+  if (!latencies || latencies.length === 0) return { p50: 0, p95: 0, p99: 0 };
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const pick = (pct: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1))];
+  return {
+    p50: Number(pick(50).toFixed(2)),
+    p95: Number(pick(95).toFixed(2)),
+    p99: Number(pick(99).toFixed(2)),
+  };
+}
+
+function mapBackendDriftReport(r: any, defaultBaselineRows = 0): DriftReport {
+  const details = Array.isArray(r.featureDetails) && r.featureDetails.length > 0
+    ? r.featureDetails.map((d: any) => ({
+        feature: d.feature,
+        psi: Number(d.psi) || 0,
+        ksStat: Number(d.ksStat) || 0,
+        ksPValue: d.ksPValue != null ? Number(d.ksPValue) : 1,
+        driftLevel: (d.driftLevel || "none") as DriftReport["featureDrift"][number]["driftLevel"],
+      }))
+    : Object.entries(r.featurePsi || {}).map(([feature, psi]) => {
+        const psiVal = Number(psi) || 0;
+        const lvl = psiVal >= 0.25 ? "high" : psiVal >= 0.2 ? "medium" : psiVal >= 0.1 ? "low" : "none";
+        return { feature, psi: psiVal, ksStat: 0, ksPValue: 1, driftLevel: lvl as DriftReport["featureDrift"][number]["driftLevel"] };
+      });
+
+  const pred = r.predictionDrift || {};
+  const score = Number(r.overallDriftScore) || 0;
+  return {
+    id: r.id || uid("drift"),
+    deploymentId: r.deploymentId,
+    generatedAt: r.createdAt ? toTs(r.createdAt) : now(),
+    baselineRowCount: r.baselineRowCount ?? defaultBaselineRows,
+    currentRowCount: r.totalPredictionsAnalyzed ?? r.currentRowCount ?? 0,
+    featureDrift: details,
+    predictionDrift: {
+      psi: Number(pred.psi) || score,
+      driftLevel: (pred.driftLevel || r.driftLevel || "none") as DriftReport["predictionDrift"]["driftLevel"],
+      distributionShift: Number(pred.distributionShift ?? pred.psi ?? score) || 0,
+    },
+    overallDriftScore: score,
+    driftDetected: score >= 0.1,
+    retrainingRecommended: r.driftLevel === "high" || r.driftLevel === "medium" || score >= 0.2,
+    recommendation: r.recommendation || "",
+  };
+}
+
 function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Project): Project {
   const bp = detail.project;
   const datasets = detail.datasets || [];
@@ -190,6 +237,22 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
       }
     : existing?.trainingRun;
 
+  const predictionLogs: PredictionLog[] = (detail.prediction_logs || []).map((pl: any) => ({
+    id: pl.id,
+    deploymentId: pl.deploymentId,
+    timestamp: toTs(pl.createdAt),
+    input: pl.input || {},
+    output: pl.output?.prediction ?? pl.output,
+    latencyMs: Number(pl.latencyMs) || 0,
+    status: "success",
+  }));
+
+  const latenciesByDep: Record<string, number[]> = {};
+  for (const pl of predictionLogs) {
+    if (!latenciesByDep[pl.deploymentId]) latenciesByDep[pl.deploymentId] = [];
+    latenciesByDep[pl.deploymentId].push(pl.latencyMs);
+  }
+
   const deployments: Deployment[] = (detail.deployments || []).map(d => {
     const depStatus: Deployment["status"] =
       d.status === "active"
@@ -198,6 +261,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
           ? "rolled_back"
           : "deprecated";
     const problemType = d.problem_type || trainingRun?.problemType || "classification";
+    const pct = computeLatencyPercentiles(latenciesByDep[d.id] || []);
     return {
       id: d.id,
       projectId: bp.id,
@@ -217,43 +281,15 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
         ],
       },
       predictionCount: d.total_predictions || 0,
-      latencyMsP50: d.avg_latency_ms || 0,
-      latencyMsP95: d.avg_latency_ms || 0,
-      latencyMsP99: d.avg_latency_ms || 0,
+      latencyMsP50: pct.p50 || d.avg_latency_ms || 0,
+      latencyMsP95: pct.p95 || d.avg_latency_ms || 0,
+      latencyMsP99: pct.p99 || d.avg_latency_ms || 0,
     };
   });
 
-  const driftReports: DriftReport[] = (detail.drift_reports || []).map((r: any) => ({
-    id: r.id,
-    deploymentId: r.deploymentId,
-    generatedAt: toTs(r.createdAt),
-    baselineRowCount: profile?.rowCount || 0,
-    currentRowCount: 0,
-    featureDrift: Object.entries(r.featurePsi || {}).map(([feature, psi]) => {
-      const psiVal = Number(psi) || 0;
-      const lvl = psiVal > 0.25 ? "high" : psiVal > 0.15 ? "medium" : psiVal > 0.05 ? "low" : "none";
-      return { feature, psi: psiVal, ksStat: 0, ksPValue: 1, driftLevel: lvl };
-    }),
-    predictionDrift: {
-      psi: Number(r.overallDriftScore) || 0,
-      driftLevel: (r.driftLevel || "none") as DriftReport["predictionDrift"]["driftLevel"],
-      distributionShift: Number(r.overallDriftScore) || 0,
-    },
-    overallDriftScore: Number(r.overallDriftScore) || 0,
-    driftDetected: Number(r.overallDriftScore) > 0.1,
-    retrainingRecommended: r.driftLevel === "high" || r.driftLevel === "medium",
-    recommendation: r.recommendation || "",
-  }));
-
-  const predictionLogs: PredictionLog[] = (detail.prediction_logs || []).map((pl: any) => ({
-    id: pl.id,
-    deploymentId: pl.deploymentId,
-    timestamp: toTs(pl.createdAt),
-    input: pl.input || {},
-    output: pl.output?.prediction ?? pl.output,
-    latencyMs: Number(pl.latencyMs) || 0,
-    status: "success",
-  }));
+  const driftReports: DriftReport[] = (detail.drift_reports || []).map((r: any) =>
+    mapBackendDriftReport(r, profile?.rowCount || 0)
+  );
 
   const currentStage: StageId = STAGE_ORDER.includes(bp.current_stage as StageId)
     ? (bp.current_stage as StageId)
@@ -404,7 +440,7 @@ interface AutoSageStore {
   predict: (deploymentId: string, input: Record<string, any>) => Promise<PredictionLog | null>;
 
   // monitor
-  runDriftCheck: (deploymentId: string, driftLevel: "none" | "low" | "medium" | "high") => Promise<void>;
+  runDriftCheck: (deploymentId: string, driftLevel?: "none" | "low" | "medium" | "high") => Promise<void>;
 
   // evolve
   triggerRetrain: () => Promise<void>;
@@ -1375,22 +1411,26 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       };
 
       set(state => ({
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                predictionLogs: [...p.predictionLogs, log].slice(-1000),
-                deployments: p.deployments.map(d => d.id === deploymentId ? {
-                  ...d,
-                  predictionCount: d.predictionCount + 1,
-                  latencyMsP50: d.latencyMsP50 === 0 ? result.latency_ms : (d.latencyMsP50 + result.latency_ms) / 2,
-                  latencyMsP95: Math.max(d.latencyMsP95, result.latency_ms),
-                  latencyMsP99: Math.max(d.latencyMsP99, result.latency_ms),
-                } : d),
-                updatedAt: now(),
-              }
-            : p
-        ),
+        projects: state.projects.map(p => {
+          if (p.id !== pid) return p;
+          const updatedLogs = [...p.predictionLogs, log].slice(-1000);
+          const depLatencies = updatedLogs
+            .filter(l => l.deploymentId === deploymentId)
+            .map(l => l.latencyMs);
+          const pct = computeLatencyPercentiles(depLatencies);
+          return {
+            ...p,
+            predictionLogs: updatedLogs,
+            deployments: p.deployments.map(d => d.id === deploymentId ? {
+              ...d,
+              predictionCount: d.predictionCount + 1,
+              latencyMsP50: pct.p50,
+              latencyMsP95: pct.p95,
+              latencyMsP99: pct.p99,
+            } : d),
+            updatedAt: now(),
+          };
+        }),
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
@@ -1404,62 +1444,16 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // MONITOR: DRIFT
   // ----------------------------------------------------------
-  runDriftCheck: async (deploymentId, driftLevel) => {
+  runDriftCheck: async (deploymentId) => {
     const pid = get().currentProjectId;
     if (!pid) return;
     const project = get().projects.find(p => p.id === pid);
     if (!project) return;
 
-    await get().log("info", "monitor", `Computing PSI drift report (${driftLevel})...`);
-    let result: any;
+    await get().log("info", "monitor", "Computing real PSI and KS statistical drift report...");
     try {
-      result = await api.computeDrift(pid, deploymentId);
-    } catch {
-      // Fallback: generate simulated PSI drift report based on selected level
-      const mult = driftLevel === "high" ? 0.35 : driftLevel === "medium" ? 0.18 : driftLevel === "low" ? 0.08 : 0.02;
-      const features = project.trainingRun?.featureColumns || ["age", "fare", "pclass"];
-      const featurePsi: Record<string, number> = {};
-      features.forEach(f => {
-        featurePsi[f] = Number((mult * (0.8 + Math.random() * 0.4)).toFixed(4));
-      });
-      result = {
-        id: `drift_${Date.now()}`,
-        overallDriftScore: mult,
-        driftLevel,
-        totalPredictionsAnalyzed: Math.max(100, project.predictionLogs.length),
-        featurePsi,
-        recommendation: mult > 0.2
-          ? "Significant feature drift detected. Immediate model retraining recommended."
-          : mult > 0.1
-          ? "Moderate feature drift detected. Monitor performance closely."
-          : "Model features and target distribution remain stable.",
-      };
-    }
-
-    try {
-      const report: DriftReport = {
-        id: result.id || `drift_${Date.now()}`,
-        deploymentId,
-        generatedAt: now(),
-        baselineRowCount: 1000,
-        currentRowCount: result.totalPredictionsAnalyzed || 100,
-        overallDriftScore: result.overallDriftScore,
-        driftDetected: result.overallDriftScore > 0.1,
-        retrainingRecommended: result.overallDriftScore > 0.1,
-        predictionDrift: {
-          psi: result.overallDriftScore,
-          driftLevel: (result.driftLevel || driftLevel) as any,
-          distributionShift: result.overallDriftScore,
-        },
-        featureDrift: Object.entries(result.featurePsi || {}).map(([feature, psi]) => ({
-          feature,
-          psi: Number(psi),
-          ksStat: 0,
-          ksPValue: 1,
-          driftLevel: Number(psi) > 0.2 ? "high" : Number(psi) > 0.1 ? "medium" : "none",
-        })),
-        recommendation: result.recommendation || "Drift analysis complete.",
-      };
+      const result = await api.computeDrift(pid, deploymentId);
+      const report = mapBackendDriftReport(result, project.profile?.rowCount || 0);
 
       set(state => ({
         projects: state.projects.map(p =>
@@ -1476,11 +1470,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
-      await get().log("audit", "monitor", `PSI drift report generated (${driftLevel}). Score: ${result.overallDriftScore.toFixed(3)}.`);
+      await get().log("audit", "monitor", `Real PSI/KS drift check completed (${report.predictionDrift.driftLevel}). Score: ${report.overallDriftScore.toFixed(4)}.`);
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "monitor", `Drift check failed: ${e?.message || e}`);
-      toast.error(`Drift check failed: ${e?.message || e}`);
+      throw e;
     }
   },
 
