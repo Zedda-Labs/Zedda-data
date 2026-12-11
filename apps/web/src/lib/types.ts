@@ -293,6 +293,8 @@ export interface Deployment {
   version: string;
   endpoint: string; // simulated REST path
   status: "active" | "rolled_back" | "deprecated";
+  apiKey?: string;
+  curlExample?: string;
   createdAt: number;
   schema: {
     input: Array<{ name: string; type: string; required: boolean }>;
@@ -397,6 +399,7 @@ export interface Project {
   currentStage: StageId;
   stages: Stage[];
   source?: DataSource;
+  activeDatasetId?: string;
   profile?: DatasetProfile;
   cleaning?: CleaningResult;
   featureSteps: FeatureStep[];

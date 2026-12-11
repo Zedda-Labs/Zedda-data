@@ -1,4 +1,4 @@
-import type { DatasetProfile } from "./types";
+import type { DatasetProfile, ExplainabilityResult } from "./types";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
@@ -31,6 +31,104 @@ export async function checkBackendHealth(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export interface BackendProject {
+  id: string;
+  name: string;
+  description?: string | null;
+  current_stage: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BackendProjectDetail {
+  project: BackendProject;
+  datasets: Array<{
+    id: string;
+    project_id: string;
+    name: string;
+    original_filename: string;
+    format: string;
+    stage: string;
+    file_size_bytes: number;
+    row_count: number;
+    col_count: number;
+    profile?: DatasetProfile | null;
+    cleaning_log?: { steps?: any[]; log?: string[] } | null;
+    created_at: string;
+  }>;
+  training_runs: Array<{
+    id: string;
+    projectId: string;
+    datasetId: string;
+    problemType: string;
+    targetColumn: string;
+    featureColumns: string[];
+    testSize: number;
+    cvFolds: number;
+    status: string;
+    bestModelId?: string | null;
+    leaderboard: Array<{ name: string; score: number; metric: string }>;
+    startedAt?: string | null;
+    completedAt?: string | null;
+    models: any[];
+  }>;
+  deployments: Array<{
+    id: string;
+    project_id: string;
+    model_artifact_id: string;
+    version: string;
+    status: string;
+    api_key: string;
+    endpoint_path: string;
+    feature_columns: string[];
+    target_column?: string | null;
+    problem_type?: string | null;
+    total_predictions: number;
+    avg_latency_ms: number;
+    created_at: string;
+    curl_example: string;
+  }>;
+  drift_reports: any[];
+  prediction_logs: any[];
+}
+
+export async function listProjects(): Promise<BackendProject[]> {
+  return requestJson<BackendProject[]>("/api/v1/projects");
+}
+
+export async function createProject(
+  name: string,
+  description?: string,
+  id?: string
+): Promise<BackendProject> {
+  return requestJson<BackendProject>("/api/v1/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, description, id }),
+  });
+}
+
+export async function getProjectDetail(projectId: string): Promise<BackendProjectDetail> {
+  return requestJson<BackendProjectDetail>(`/api/v1/projects/${encodeURIComponent(projectId)}`);
+}
+
+export async function updateProject(
+  projectId: string,
+  patch: { name?: string; description?: string; current_stage?: string }
+): Promise<BackendProject> {
+  return requestJson<BackendProject>(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteProject(projectId: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
 }
 
 export interface UploadDatasetResponse {
@@ -79,6 +177,18 @@ export interface CleaningResponse {
   after_quality: number;
   log: string[];
   clean_dataset_id: string;
+  profile?: DatasetProfile | null;
+}
+
+export interface FeatureEngineeringResponse {
+  success: boolean;
+  dataset_id: string;
+  before_row_count: number;
+  after_row_count: number;
+  before_col_count: number;
+  after_col_count: number;
+  log: string[];
+  profile?: DatasetProfile | null;
 }
 
 export async function cleanDataset(
@@ -98,11 +208,37 @@ export async function getAutoCleanSteps(
   return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/auto-clean-steps`);
 }
 
+export async function applyFeatureSteps(
+  datasetId: string,
+  steps: Array<{ op: string; sourceColumns: string[]; outputColumn: string; params: Record<string, any> }>
+): Promise<FeatureEngineeringResponse> {
+  return requestJson<FeatureEngineeringResponse>(
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/features`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steps }),
+    }
+  );
+}
+
+export async function getTimeSeries(
+  datasetId: string,
+  dateColumn: string,
+  valueColumn: string
+): Promise<{ dates: string[]; values: Array<number | null> }> {
+  const qs = new URLSearchParams({
+    date_column: dateColumn,
+    value_column: valueColumn,
+  });
+  return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/time-series?${qs.toString()}`);
+}
+
 export async function startTrainingRun(
   projectId: string,
   payload: {
     dataset_id: string;
-    target_column: string;
+    target_column?: string | null;
     problem_type: string;
     test_size: number;
     cv_folds: number;
@@ -114,6 +250,20 @@ export async function startTrainingRun(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export async function getTrainingRun(runId: string): Promise<any> {
+  return requestJson(`/api/v1/training/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function explainModel(
+  runId: string,
+  modelId: string
+): Promise<ExplainabilityResult> {
+  return requestJson<ExplainabilityResult>(
+    `/api/v1/training/runs/${encodeURIComponent(runId)}/models/${encodeURIComponent(modelId)}/explain`,
+    { method: "POST" }
+  );
 }
 
 export interface DeployModelResponse {

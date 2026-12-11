@@ -9,23 +9,26 @@ import { cn } from "@/lib/utils";
 export function ProfileStage() {
   const { currentProjectId, projects, runProfile, backendDatasetIds } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
-  const [preview, setPreview] = useState<{ rows: any[]; columns: string[] } | null>(null);
-  const [loadingPreview, setLoadingPreview] = useState(true);
+  const [previewState, setPreviewState] = useState<{ datasetId: string; rows: any[]; columns: string[] } | null>(null);
+  const [failedDatasetId, setFailedDatasetId] = useState<string | null>(null);
   const profilingStartedRef = useRef(false);
 
-  const datasetId = currentProjectId ? (backendDatasetIds[currentProjectId] || project?.source?.id) : undefined;
+  const datasetId = currentProjectId
+    ? (project?.activeDatasetId || backendDatasetIds[currentProjectId] || project?.source?.id)
+    : undefined;
+  const preview = previewState && previewState.datasetId === datasetId ? previewState : null;
+  const loadingPreview = Boolean(datasetId) && previewState?.datasetId !== datasetId && failedDatasetId !== datasetId;
 
   useEffect(() => {
     if (!datasetId) return;
     let isSubscribed = true;
-    setLoadingPreview(true);
     api.getDatasetPreview(datasetId, 25)
       .then(p => {
-        if (isSubscribed) setPreview({ columns: p.columns, rows: p.rows });
+        if (isSubscribed) setPreviewState({ datasetId, columns: p.columns, rows: p.rows });
       })
-      .catch(console.error)
-      .finally(() => {
-        if (isSubscribed) setLoadingPreview(false);
+      .catch(err => {
+        console.error(err);
+        if (isSubscribed) setFailedDatasetId(datasetId);
       });
     return () => { isSubscribed = false; };
   }, [datasetId]);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import {
   BarChart3, Loader2, Download, Table, FileText, BarChart2,
@@ -191,44 +191,50 @@ function SummaryTab({ project, computeChart }: any) {
 // NUMERIC TAB
 // ============================================================
 
+function getRemainingColumns(cleaningSteps: any[] | undefined, profileColumns: any[]): string[] {
+  const dropped = new Set(
+    (cleaningSteps || [])
+      .filter((s: any) => s.type === "drop_column" && s.column)
+      .map((s: any) => s.column!)
+  );
+  return (profileColumns || [])
+    .map((c: any) => c.name)
+    .filter((name: string) => !dropped.has(name));
+}
+
 function NumericTab({ project, computeChart }: any) {
   const [selectedCol, setSelectedCol] = useState<string>("");
   const [chartData, setChartData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [currentCols, setCurrentCols] = useState<string[]>([]);
 
-  // Fetch the actual columns in the current df (post-cleaning) so we don't show
-  // columns that were dropped during refinement.
-  useEffect(() => {
-    const dropped = new Set(
-      project?.cleaning?.steps
-        ?.filter(s => s.type === "drop_column" && s.column)
-        .map(s => s.column!) || []
-    );
-    const cols = (project?.profile?.columns || [])
-      .map((c: any) => c.name)
-      .filter((name: string) => !dropped.has(name));
-    setCurrentCols(cols);
-  }, [project]);
-
-  // Filter profile columns by what actually exists in the current df
-  const numericCols = project.profile.columns.filter((c: any) =>
-    (c.type === "integer" || c.type === "float") &&
-    (currentCols.length === 0 || currentCols.includes(c.name))
+  const cleaningSteps = project?.cleaning?.steps;
+  const profileColumns = project.profile.columns;
+  const currentCols = useMemo(
+    () => getRemainingColumns(cleaningSteps, profileColumns),
+    [cleaningSteps, profileColumns]
   );
 
-  useEffect(() => {
-    if (numericCols.length > 0 && (!selectedCol || !numericCols.find(c => c.name === selectedCol))) {
-      setSelectedCol(numericCols[0].name);
-    }
-  }, [numericCols, selectedCol]);
+  // Filter profile columns by what actually exists in the current df
+  const numericCols = useMemo(
+    () =>
+      profileColumns.filter(
+        (c: any) =>
+          (c.type === "integer" || c.type === "float") &&
+          (currentCols.length === 0 || currentCols.includes(c.name))
+      ),
+    [profileColumns, currentCols]
+  );
+
+  const activeCol = numericCols.some((c: any) => c.name === selectedCol)
+    ? selectedCol
+    : (numericCols[0]?.name || "");
 
   useEffect(() => {
-    if (!selectedCol) return;
+    if (!activeCol) return;
     (async () => {
       setLoading(true);
       try {
-        const data = await computeChart("histogram", { column: selectedCol });
+        const data = await computeChart("histogram", { column: activeCol });
         setChartData(data);
       } catch (e) {
         console.error(e);
@@ -236,7 +242,7 @@ function NumericTab({ project, computeChart }: any) {
         setLoading(false);
       }
     })();
-  }, [selectedCol, computeChart]);
+  }, [activeCol, computeChart]);
 
   // build histogram - either from pre-binned data (large datasets) or raw values (small)
   const histogramData = (() => {
@@ -286,7 +292,7 @@ function NumericTab({ project, computeChart }: any) {
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <label className="text-xs text-stone-500">Column:</label>
-        <select value={selectedCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
+        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
           {numericCols.map((c: any) => (
             <option key={c.name} value={c.name}>{c.name}</option>
           ))}
@@ -295,7 +301,7 @@ function NumericTab({ project, computeChart }: any) {
 
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">Distribution of {selectedCol}</h3>
+          <h3 className="text-xs font-medium mb-3">Distribution of {activeCol}</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={histogramData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -319,39 +325,35 @@ function CategoricalTab({ project, computeChart }: any) {
   const [selectedCol, setSelectedCol] = useState<string>("");
   const [chartData, setChartData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [currentCols, setCurrentCols] = useState<string[]>([]);
 
-  // Fetch the actual columns in the current df (post-cleaning)
-  useEffect(() => {
-    const dropped = new Set(
-      project?.cleaning?.steps
-        ?.filter(s => s.type === "drop_column" && s.column)
-        .map(s => s.column!) || []
-    );
-    const cols = (project?.profile?.columns || [])
-      .map((c: any) => c.name)
-      .filter((name: string) => !dropped.has(name));
-    setCurrentCols(cols);
-  }, [project]);
-
-  // Filter profile columns by what actually exists in the current df
-  const catCols = project.profile.columns.filter((c: any) =>
-    (c.type === "categorical" || c.type === "boolean" || (c.uniqueCount != null && c.uniqueCount <= 25)) &&
-    (currentCols.length === 0 || currentCols.includes(c.name))
+  const cleaningSteps = project?.cleaning?.steps;
+  const profileColumns = project.profile.columns;
+  const currentCols = useMemo(
+    () => getRemainingColumns(cleaningSteps, profileColumns),
+    [cleaningSteps, profileColumns]
   );
 
-  useEffect(() => {
-    if (catCols.length > 0 && (!selectedCol || !catCols.find(c => c.name === selectedCol))) {
-      setSelectedCol(catCols[0].name);
-    }
-  }, [catCols, selectedCol]);
+  // Filter profile columns by what actually exists in the current df
+  const catCols = useMemo(
+    () =>
+      profileColumns.filter(
+        (c: any) =>
+          (c.type === "categorical" || c.type === "boolean" || (c.uniqueCount != null && c.uniqueCount <= 25)) &&
+          (currentCols.length === 0 || currentCols.includes(c.name))
+      ),
+    [profileColumns, currentCols]
+  );
+
+  const activeCol = catCols.some((c: any) => c.name === selectedCol)
+    ? selectedCol
+    : (catCols[0]?.name || "");
 
   useEffect(() => {
-    if (!selectedCol) return;
+    if (!activeCol) return;
     (async () => {
       setLoading(true);
       try {
-        const data = await computeChart("bar", { column: selectedCol });
+        const data = await computeChart("bar", { column: activeCol });
         setChartData(data);
       } catch (e) {
         console.error(e);
@@ -359,7 +361,7 @@ function CategoricalTab({ project, computeChart }: any) {
         setLoading(false);
       }
     })();
-  }, [selectedCol, computeChart]);
+  }, [activeCol, computeChart]);
 
   const pieData = (chartData?.labels || []).map((label: string, i: number) => ({
     name: label,
@@ -370,7 +372,7 @@ function CategoricalTab({ project, computeChart }: any) {
     <div className="space-y-3">
       <div className="flex items-center gap-2">
         <label className="text-xs text-stone-500">Column:</label>
-        <select value={selectedCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
+        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
           {catCols.map((c: any) => (
             <option key={c.name} value={c.name}>{c.name}</option>
           ))}
@@ -595,39 +597,43 @@ function TimeSeriesTab({ project, computeChart }: any) {
   const [valueCol, setValueCol] = useState<string>("");
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [currentCols, setCurrentCols] = useState<string[]>([]);
 
-  useEffect(() => {
-    const dropped = new Set(
-      project?.cleaning?.steps
-        ?.filter(s => s.type === "drop_column" && s.column)
-        .map(s => s.column!) || []
-    );
-    const cols = (project?.profile?.columns || [])
-      .map((c: any) => c.name)
-      .filter((name: string) => !dropped.has(name));
-    setCurrentCols(cols);
-  }, [project]);
-
-  const dateCols = (project.profile.detectedDateTimeColumns || []).filter(
-    (c: string) => currentCols.length === 0 || currentCols.includes(c)
-  );
-  const numericCols = project.profile.columns.filter((c: any) =>
-    (c.type === "integer" || c.type === "float") &&
-    (currentCols.length === 0 || currentCols.includes(c.name))
+  const cleaningSteps = project?.cleaning?.steps;
+  const profileColumns = project.profile.columns;
+  const detectedDateCols = project.profile.detectedDateTimeColumns;
+  const currentCols = useMemo(
+    () => getRemainingColumns(cleaningSteps, profileColumns),
+    [cleaningSteps, profileColumns]
   );
 
-  useEffect(() => {
-    if (dateCols.length > 0 && (!dateCol || !dateCols.includes(dateCol))) setDateCol(dateCols[0]);
-    if (numericCols.length > 0 && (!valueCol || !numericCols.find((c: any) => c.name === valueCol))) setValueCol(numericCols[0].name);
-  }, [dateCols, numericCols, dateCol, valueCol]);
+  const dateCols = useMemo(
+    () =>
+      (detectedDateCols || []).filter(
+        (c: string) => currentCols.length === 0 || currentCols.includes(c)
+      ),
+    [detectedDateCols, currentCols]
+  );
+  const numericCols = useMemo(
+    () =>
+      profileColumns.filter(
+        (c: any) =>
+          (c.type === "integer" || c.type === "float") &&
+          (currentCols.length === 0 || currentCols.includes(c.name))
+      ),
+    [profileColumns, currentCols]
+  );
+
+  const activeDateCol = dateCols.includes(dateCol) ? dateCol : (dateCols[0] || "");
+  const activeValueCol = numericCols.some((c: any) => c.name === valueCol)
+    ? valueCol
+    : (numericCols[0]?.name || "");
 
   useEffect(() => {
-    if (!dateCol || !valueCol) return;
+    if (!activeDateCol || !activeValueCol) return;
     (async () => {
       setLoading(true);
       try {
-        const d = await computeChart("time_series", { dateColumn: dateCol, valueColumn: valueCol });
+        const d = await computeChart("time_series", { dateColumn: activeDateCol, valueColumn: activeValueCol });
         setData(d);
       } catch (e) {
         console.error(e);
@@ -635,7 +641,7 @@ function TimeSeriesTab({ project, computeChart }: any) {
         setLoading(false);
       }
     })();
-  }, [dateCol, valueCol, computeChart]);
+  }, [activeDateCol, activeValueCol, computeChart]);
 
   if (dateCols.length === 0) {
     return (
@@ -657,13 +663,13 @@ function TimeSeriesTab({ project, computeChart }: any) {
       <div className="flex items-center gap-3">
         <div>
           <label className="text-[10px] text-stone-500 uppercase">Date column</label>
-          <select value={dateCol} onChange={e => setDateCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
+          <select value={activeDateCol} onChange={e => setDateCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
             {dateCols.map((c: string) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
         <div>
           <label className="text-[10px] text-stone-500 uppercase">Value column</label>
-          <select value={valueCol} onChange={e => setValueCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
+          <select value={activeValueCol} onChange={e => setValueCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
             {numericCols.map((c: any) => <option key={c.name} value={c.name}>{c.name}</option>)}
           </select>
         </div>
@@ -671,7 +677,7 @@ function TimeSeriesTab({ project, computeChart }: any) {
 
       {loading ? <Loading /> : data?.error ? <ErrorBox msg={data.error} /> : (
         <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">{valueCol} over time (by {dateCol})</h3>
+          <h3 className="text-xs font-medium mb-3">{activeValueCol} over time (by {activeDateCol})</h3>
           <ResponsiveContainer width="100%" height={300}>
             <LineChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />

@@ -7,7 +7,6 @@ import uuid
 import io
 import asyncio
 import os
-import tempfile
 from typing import List, Optional
 
 from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, BackgroundTasks, Form
@@ -15,12 +14,13 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.orm_models import Dataset, Project
+from models.orm_models import Dataset, Project, utc_now
 from schemas import (
     DatasetResponse, ProfileResponse, DataPreviewResponse,
     CleaningRequest, CleaningResponse,
+    FeatureEngineeringRequest, FeatureEngineeringResponse,
 )
-from services import data_service
+from services import data_service, feature_service
 from config import settings
 import storage as s3
 
@@ -28,12 +28,6 @@ router = APIRouter(prefix="/api/v1/datasets", tags=["Datasets"])
 
 SUPPORTED_EXTENSIONS = {".csv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"}
 MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024  # 500MB
-
-# Local temp file store (key=dataset_id, value=local parquet path)
-# Used as fallback when MinIO/S3 is not available in local dev
-LOCAL_FILE_STORE: dict = {}
-LOCAL_STORE_DIR = os.path.join(tempfile.gettempdir(), "autosage_datasets")
-os.makedirs(LOCAL_STORE_DIR, exist_ok=True)
 
 
 @router.post("/upload", response_model=DatasetResponse)
@@ -49,6 +43,10 @@ async def upload_dataset(
     2. Stored as Parquet in S3/MinIO for efficient retrieval
     3. A Dataset record is created in PostgreSQL
     """
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+
     # Validate extension
     filename = file.filename or "upload"
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
@@ -83,8 +81,7 @@ async def upload_dataset(
     try:
         parquet_bytes = io.BytesIO()
         df.write_parquet(parquet_bytes)
-        parquet_bytes.seek(0)
-        parquet_data = parquet_bytes.read()
+        parquet_data = parquet_bytes.getvalue()
         await asyncio.to_thread(
             s3.upload_file,
             parquet_data,
@@ -93,15 +90,9 @@ async def upload_dataset(
             "application/octet-stream",
         )
     except Exception as e:
-        # Extra Fallback: save locally when MinIO is not running
-        local_path = os.path.join(LOCAL_STORE_DIR, f"{dataset_id}.parquet")
-        parquet_bytes2 = io.BytesIO()
-        df.write_parquet(parquet_bytes2)
-        with open(local_path, "wb") as f_local:
-            f_local.write(parquet_bytes2.getvalue())
-        LOCAL_FILE_STORE[dataset_id] = local_path
+        raise HTTPException(status_code=500, detail=f"Failed to persist dataset to storage: {str(e)}")
 
-    # Persist Dataset record in PostgreSQL
+    # Persist Dataset record in DB
     dataset = Dataset(
         id=dataset_id,
         project_id=project_id,
@@ -115,6 +106,7 @@ async def upload_dataset(
         storage_key=storage_key,
     )
     db.add(dataset)
+    project.updated_at = utc_now()
     await db.flush()
 
     return DatasetResponse(
@@ -197,33 +189,26 @@ async def clean_dataset(
     df = await _load_dataset_df(dataset)
     profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
 
-    steps_dicts = [s.dict() for s in request.steps]
+    steps_dicts = [s.model_dump() for s in request.steps]
     cleaned_df, log = await asyncio.to_thread(
         data_service.apply_cleaning_steps, df, steps_dicts
     )
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, cleaned_df)
 
-    # Save cleaned Parquet to S3
+    # Save cleaned Parquet to unified storage (S3 or storage.py local fallback)
     clean_id = str(uuid.uuid4())
     clean_key = f"projects/{dataset.project_id}/datasets/{clean_id}/clean.parquet"
 
     try:
         buf = io.BytesIO()
         cleaned_df.write_parquet(buf)
-        buf.seek(0)
-        clean_data = buf.read()
+        clean_data = buf.getvalue()
         await asyncio.to_thread(
             s3.upload_file, clean_data,
             settings.S3_BUCKET_DATASETS, clean_key,
         )
-    except Exception:
-        # Save cleaned dataset locally as fallback
-        local_clean_path = os.path.join(LOCAL_STORE_DIR, f"{clean_id}.parquet")
-        buf2 = io.BytesIO()
-        cleaned_df.write_parquet(buf2)
-        with open(local_clean_path, "wb") as f_local:
-            f_local.write(buf2.getvalue())
-        LOCAL_FILE_STORE[clean_id] = local_clean_path
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to persist cleaned dataset: {str(e)}")
 
     # Create a new Dataset record for the cleaned version
     clean_dataset = Dataset(
@@ -241,6 +226,9 @@ async def clean_dataset(
         cleaning_log_json={"steps": steps_dicts, "log": log},
     )
     db.add(clean_dataset)
+    parent_project = await db.get(Project, dataset.project_id)
+    if parent_project:
+        parent_project.updated_at = utc_now()
     await db.flush()
 
     return CleaningResponse(
@@ -253,7 +241,108 @@ async def clean_dataset(
         after_quality=profile_after.get("qualityScore", 0.0),
         log=log,
         clean_dataset_id=clean_id,
+        profile=profile_after,
     )
+
+
+@router.post("/{dataset_id}/features", response_model=FeatureEngineeringResponse)
+async def apply_feature_engineering(
+    dataset_id: str,
+    request: FeatureEngineeringRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Apply real Polars feature engineering transformations and save the new dataset version."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    df = await _load_dataset_df(dataset)
+    before_rows, before_cols = df.shape
+    steps_dicts = [s.model_dump() for s in request.steps]
+    featured_df, log = await asyncio.to_thread(
+        feature_service.apply_feature_steps, df, steps_dicts
+    )
+    profile_after = await asyncio.to_thread(data_service.profile_dataframe, featured_df)
+
+    feat_id = str(uuid.uuid4())
+    feat_key = f"projects/{dataset.project_id}/datasets/{feat_id}/features.parquet"
+    try:
+        buf = io.BytesIO()
+        featured_df.write_parquet(buf)
+        await asyncio.to_thread(
+            s3.upload_file, buf.getvalue(),
+            settings.S3_BUCKET_DATASETS, feat_key,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to persist feature-engineered dataset: {str(e)}")
+
+    existing_cleaning_steps = []
+    if dataset.cleaning_log_json:
+        existing_cleaning_steps = dataset.cleaning_log_json.get("steps", [])
+    existing_feature_steps = []
+    if dataset.cleaning_log_json:
+        existing_feature_steps = dataset.cleaning_log_json.get("feature_steps", [])
+
+    feat_dataset = Dataset(
+        id=feat_id,
+        project_id=dataset.project_id,
+        name=f"{dataset.name} (features)",
+        original_filename=dataset.original_filename,
+        format="parquet",
+        stage="features",
+        file_size_bytes=featured_df.estimated_size(),
+        row_count=featured_df.shape[0],
+        col_count=featured_df.shape[1],
+        storage_key=feat_key,
+        profile_json=profile_after,
+        cleaning_log_json={
+            "steps": existing_cleaning_steps,
+            "feature_steps": existing_feature_steps + steps_dicts,
+            "log": log,
+        },
+    )
+    db.add(feat_dataset)
+    parent_project = await db.get(Project, dataset.project_id)
+    if parent_project:
+        parent_project.updated_at = utc_now()
+    await db.flush()
+
+    return FeatureEngineeringResponse(
+        success=True,
+        dataset_id=feat_id,
+        before_row_count=before_rows,
+        after_row_count=featured_df.shape[0],
+        before_col_count=before_cols,
+        after_col_count=featured_df.shape[1],
+        log=log,
+        profile=profile_after,
+    )
+
+
+@router.get("/{dataset_id}/time-series", response_model=dict)
+async def get_time_series(
+    dataset_id: str,
+    date_column: str,
+    value_column: str,
+    max_points: int = 300,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return chronologically sorted full-dataset time series for Discover charts."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    df = await _load_dataset_df(dataset)
+    try:
+        return await asyncio.to_thread(
+            data_service.compute_time_series,
+            df,
+            date_column,
+            value_column,
+            min(max_points, 1000),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{dataset_id}/auto-clean-steps")
@@ -316,36 +405,26 @@ async def download_cleaned_dataset(
 # ============================================================
 
 async def _load_dataset_df(dataset: Dataset):
-    """Load a Dataset from S3/MinIO or local fallback into a Polars DataFrame."""
+    """Load a Dataset from unified S3/MinIO or storage.py local fallback into a Polars DataFrame."""
     import polars as pl
 
-    # Try local store first (populated when S3/MinIO is not available)
-    local_path = LOCAL_FILE_STORE.get(dataset.id)
-    if not local_path:
-        # Also check if file exists on disk by convention
-        candidate = os.path.join(LOCAL_STORE_DIR, f"{dataset.id}.parquet")
-        if os.path.exists(candidate):
-            local_path = candidate
-
-    if local_path and os.path.exists(local_path):
-        return pl.read_parquet(local_path)
-
-    if dataset.storage_key:
-        try:
-            raw_bytes = await asyncio.to_thread(
-                s3.download_file,
-                settings.S3_BUCKET_DATASETS,
-                dataset.storage_key,
-            )
-            buf = io.BytesIO(raw_bytes)
-            if dataset.storage_key.endswith(".parquet"):
-                return pl.read_parquet(buf)
-            else:
-                return data_service.load_to_polars(raw_bytes, dataset.original_filename)
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to load dataset from storage: {e}")
-    else:
+    if not dataset.storage_key:
         raise HTTPException(
             status_code=404,
             detail="Dataset file not found in storage. Please re-upload the dataset."
         )
+
+    try:
+        raw_bytes = await asyncio.to_thread(
+            s3.download_file,
+            settings.S3_BUCKET_DATASETS,
+            dataset.storage_key,
+        )
+        buf = io.BytesIO(raw_bytes)
+        if dataset.storage_key.endswith(".parquet"):
+            return pl.read_parquet(buf)
+        return data_service.load_to_polars(raw_bytes, dataset.original_filename)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=f"Dataset file missing in storage: {e}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load dataset from storage: {e}")

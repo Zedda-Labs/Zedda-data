@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import ZAI from 'z-ai-web-dev-sdk';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -15,9 +14,9 @@ export async function POST(req: NextRequest) {
     // Build system prompt with project context
     const systemPrompt = buildSystemPrompt(context);
 
-    // Build messages array
-    const messages: any[] = [
-      { role: 'assistant', content: systemPrompt },
+    // Build messages array using proper 'system' role for system instructions
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: systemPrompt },
     ];
 
     // Add conversation history (last 10 messages to keep context manageable)
@@ -34,27 +33,44 @@ export async function POST(req: NextRequest) {
     // Add current question
     messages.push({ role: 'user', content: question });
 
-    try {
-      const zai = await ZAI.create();
-      const completion = await zai.chat.completions.create({
-        messages,
-        thinking: { type: 'disabled' },
-      });
+    // 1. Standard OpenAI-compatible provider (OpenAI, Ollama, vLLM, Groq, OpenRouter, etc.)
+    const baseUrl = (process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL || '').trim().replace(/\/$/, '');
+    const apiKey = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || '').trim();
+    const model = (process.env.LLM_MODEL || process.env.OPENAI_MODEL || (apiKey ? 'gpt-4o-mini' : 'llama3.1')).trim();
 
-      const response = completion.choices[0]?.message?.content;
+    if (apiKey || baseUrl) {
+      try {
+        const endpoint = `${baseUrl || 'https://api.openai.com/v1'}/chat/completions`;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
-      if (response) {
-        return NextResponse.json({ response, success: true });
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model, messages, temperature: 0.3 }),
+        });
+
+        if (res.ok) {
+          const data = await res.json();
+          const content = data?.choices?.[0]?.message?.content;
+          if (content) {
+            return NextResponse.json({ response: content, source: 'llm', success: true });
+          }
+        }
+        console.warn('OpenAI-compatible LLM request returned non-OK status:', res.status);
+      } catch (llmErr: any) {
+        console.warn('OpenAI-compatible LLM request failed:', llmErr?.message || llmErr);
       }
-    } catch (sdkError: any) {
-      console.warn('ZAI SDK not configured — falling back to local Cortex assistant:', sdkError?.message || sdkError);
-      return NextResponse.json(
-        { error: 'Z-AI config missing — using local Cortex AI assistant', success: false },
-        { status: 200 }
-      );
     }
 
-    return NextResponse.json({ error: 'No response from AI', success: false }, { status: 500 });
+    return NextResponse.json(
+      {
+        error: 'No external LLM configured (set OPENAI_API_KEY or LLM_BASE_URL) — using offline deterministic Cortex assistant.',
+        configured: false,
+        success: false,
+      },
+      { status: 503 }
+    );
   } catch (error: any) {
     console.error('Chat API error:', error);
     return NextResponse.json(

@@ -19,7 +19,6 @@ const DRIFT_COLORS = {
 export function MonitorStage() {
   const { currentProjectId, projects, runDriftCheck, navigateStage, deployModel } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
-  const [driftLevel, setDriftLevel] = useState<"none" | "low" | "medium" | "high">("medium");
   const [running, setRunning] = useState(false);
   const [quickDeploying, setQuickDeploying] = useState(false);
 
@@ -104,8 +103,8 @@ export function MonitorStage() {
   const handleRunDrift = async () => {
     setRunning(true);
     try {
-      await runDriftCheck(activeDeployments[0].id, driftLevel);
-      toast.success("Drift report generated");
+      await runDriftCheck(activeDeployments[0].id);
+      toast.success("Live drift report generated");
     } catch (e: any) {
       toast.error(`Drift check failed: ${e?.message || e}`);
     } finally {
@@ -113,48 +112,32 @@ export function MonitorStage() {
     }
   };
 
+  const activeDep = activeDeployments[0];
   const latestReport = project.driftReports[project.driftReports.length - 1];
 
   return (
     <div className="space-y-6 max-w-6xl">
       <div>
         <h2 className="text-lg font-semibold">Monitor Production Drift</h2>
-        <p className="text-sm text-stone-500 mt-0.5">Detect data and concept drift. Get retraining recommendations before performance degrades.</p>
+        <p className="text-sm text-stone-500 mt-0.5">Detect real data and prediction drift using quantile PSI and 2-sample KS tests.</p>
       </div>
 
-      {/* Drift simulation control */}
-      <div className="border border-stone-200 rounded-md p-4 space-y-3">
+      {/* Live drift analysis control */}
+      <div className="border border-stone-200 rounded-md p-4 flex items-center gap-4">
         <div>
-          <label className="text-[10px] text-stone-500 uppercase tracking-wider">Simulate production data drift</label>
-          <p className="text-[11px] text-stone-400 mt-0.5">
-            In a real deployment, AutoSage continuously ingests live predictions. Here you can simulate different drift scenarios to see how monitoring works.
+          <p className="text-[10px] text-stone-500 uppercase tracking-wider">Live Statistical Drift Monitor</p>
+          <p className="text-xs text-stone-600 mt-0.5">
+            Active deployment <span className="font-mono font-medium">{activeDep.version}</span> ({activeDep.predictionCount} logged predictions) compared against training baseline.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {(["none", "low", "medium", "high"] as const).map(level => (
-            <button
-              key={level}
-              onClick={() => setDriftLevel(level)}
-              className={cn(
-                "text-xs px-3 py-1.5 rounded border transition",
-                driftLevel === level
-                  ? "bg-stone-900 text-white border-stone-900"
-                  : "border-stone-300 hover:bg-stone-100"
-              )}
-              style={driftLevel === level ? { backgroundColor: DRIFT_COLORS[level], borderColor: DRIFT_COLORS[level] } : {}}
-            >
-              {level}
-            </button>
-          ))}
-          <button
-            onClick={handleRunDrift}
-            disabled={running}
-            className="ml-auto text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
-          >
-            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-            {running ? "Analyzing…" : "Run Drift Check"}
-          </button>
-        </div>
+        <button
+          onClick={handleRunDrift}
+          disabled={running}
+          className="ml-auto text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+        >
+          {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+          {running ? "Analyzing…" : "Run Drift Check"}
+        </button>
       </div>
 
       {/* Latest report summary */}

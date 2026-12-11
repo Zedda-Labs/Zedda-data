@@ -3,7 +3,7 @@ AutoSage Core Engine — Pydantic Request/Response Schemas
 Used by FastAPI routes for request validation and response serialization.
 """
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -35,8 +35,15 @@ class TokenResponse(BaseModel):
 # ============================================================
 
 class ProjectCreateRequest(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=128)
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    current_stage: Optional[str] = Field(default=None, max_length=50)
 
 
 class ProjectResponse(BaseModel):
@@ -47,8 +54,7 @@ class ProjectResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================
@@ -67,8 +73,7 @@ class DatasetResponse(BaseModel):
     col_count: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ProfileResponse(BaseModel):
@@ -115,6 +120,33 @@ class CleaningResponse(BaseModel):
     after_quality: float
     log: List[str]
     clean_dataset_id: str
+    profile: Optional[Dict[str, Any]] = None
+
+
+# ============================================================
+# FEATURE ENGINEERING
+# ============================================================
+
+class FeatureStepRequest(BaseModel):
+    op: str
+    sourceColumns: List[str] = Field(default_factory=list)
+    outputColumn: str = ""
+    params: Dict[str, Any] = {}
+
+
+class FeatureEngineeringRequest(BaseModel):
+    steps: List[FeatureStepRequest]
+
+
+class FeatureEngineeringResponse(BaseModel):
+    success: bool
+    dataset_id: str
+    before_row_count: int
+    after_row_count: int
+    before_col_count: int
+    after_col_count: int
+    log: List[str]
+    profile: Optional[Dict[str, Any]] = None
 
 
 # ============================================================
@@ -123,7 +155,7 @@ class CleaningResponse(BaseModel):
 
 class TrainingRequest(BaseModel):
     dataset_id: str
-    target_column: str
+    target_column: Optional[str] = None
     problem_type: str = Field(..., pattern="^(classification|regression|clustering)$")
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
     cv_folds: int = Field(default=5, ge=2, le=10)
@@ -158,8 +190,7 @@ class TrainingRunResponse(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================
@@ -180,8 +211,7 @@ class DeploymentResponse(BaseModel):
     created_at: datetime
     curl_example: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PredictRequest(BaseModel):
@@ -210,8 +240,7 @@ class DriftReportResponse(BaseModel):
     recommendation: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================

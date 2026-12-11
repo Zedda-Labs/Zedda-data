@@ -9,10 +9,12 @@ import type {
   Stage,
   StageId,
   DataSource,
+  SourceFormat,
   DatasetProfile,
   CleaningResult,
   CleaningStep,
   FeatureStep,
+  ProblemType,
   TrainingRun,
   ExplainabilityResult,
   Deployment,
@@ -80,6 +82,293 @@ function uid(prefix = "id"): string {
 
 function now(): number {
   return Date.now();
+}
+
+function resolveDatasetId(
+  project: Project | undefined,
+  backendDatasetIds: Record<string, string>
+): string | undefined {
+  if (!project) return undefined;
+  return backendDatasetIds[project.id] || project.activeDatasetId || project.source?.id;
+}
+
+function mapSourceFormat(fmt?: string | null): SourceFormat {
+  const lower = (fmt || "").toLowerCase();
+  if (lower === "excel" || lower === "xlsx" || lower === "xls") return "excel";
+  if (lower === "parquet") return "parquet";
+  if (lower === "json" || lower === "jsonl") return "json";
+  if (lower === "sqlite") return "sqlite";
+  return "csv";
+}
+
+function toTs(iso?: string | null): number {
+  if (!iso) return now();
+  const parsed = new Date(iso).getTime();
+  return Number.isFinite(parsed) ? parsed : now();
+}
+
+function computeLatencyPercentiles(latencies: number[]): { p50: number; p95: number; p99: number } {
+  if (!latencies || latencies.length === 0) return { p50: 0, p95: 0, p99: 0 };
+  const sorted = [...latencies].sort((a, b) => a - b);
+  const pick = (pct: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((pct / 100) * sorted.length) - 1))];
+  return {
+    p50: Number(pick(50).toFixed(2)),
+    p95: Number(pick(95).toFixed(2)),
+    p99: Number(pick(99).toFixed(2)),
+  };
+}
+
+function mapBackendDriftReport(r: any, defaultBaselineRows = 0): DriftReport {
+  const details = Array.isArray(r.featureDetails) && r.featureDetails.length > 0
+    ? r.featureDetails.map((d: any) => ({
+        feature: d.feature,
+        psi: Number(d.psi) || 0,
+        ksStat: Number(d.ksStat) || 0,
+        ksPValue: d.ksPValue != null ? Number(d.ksPValue) : 1,
+        driftLevel: (d.driftLevel || "none") as DriftReport["featureDrift"][number]["driftLevel"],
+      }))
+    : Object.entries(r.featurePsi || {}).map(([feature, psi]) => {
+        const psiVal = Number(psi) || 0;
+        const lvl = psiVal >= 0.25 ? "high" : psiVal >= 0.2 ? "medium" : psiVal >= 0.1 ? "low" : "none";
+        return { feature, psi: psiVal, ksStat: 0, ksPValue: 1, driftLevel: lvl as DriftReport["featureDrift"][number]["driftLevel"] };
+      });
+
+  const pred = r.predictionDrift || {};
+  const score = Number(r.overallDriftScore) || 0;
+  return {
+    id: r.id || uid("drift"),
+    deploymentId: r.deploymentId,
+    generatedAt: r.createdAt ? toTs(r.createdAt) : now(),
+    baselineRowCount: r.baselineRowCount ?? defaultBaselineRows,
+    currentRowCount: r.totalPredictionsAnalyzed ?? r.currentRowCount ?? 0,
+    featureDrift: details,
+    predictionDrift: {
+      psi: Number(pred.psi) || score,
+      driftLevel: (pred.driftLevel || r.driftLevel || "none") as DriftReport["predictionDrift"]["driftLevel"],
+      distributionShift: Number(pred.distributionShift ?? pred.psi ?? score) || 0,
+    },
+    overallDriftScore: score,
+    driftDetected: score >= 0.1,
+    retrainingRecommended: r.driftLevel === "high" || r.driftLevel === "medium" || score >= 0.2,
+    recommendation: r.recommendation || "",
+  };
+}
+
+function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Project): Project {
+  const bp = detail.project;
+  const datasets = detail.datasets || [];
+  const rawDs = datasets.find(d => d.stage === "raw") || datasets[0];
+  const latestDs = datasets[datasets.length - 1];
+  const cleanDatasets = datasets.filter(d => d.stage === "clean");
+  const latestClean = cleanDatasets[cleanDatasets.length - 1];
+  const latestFeatureDs = [...datasets].reverse().find(d => d.stage === "features" || (d.cleaning_log as any)?.feature_steps?.length);
+  const latestProfileDs = [...datasets].reverse().find(d => d.profile);
+
+  const source: DataSource | undefined = rawDs
+    ? {
+        id: rawDs.id,
+        projectId: bp.id,
+        name: rawDs.original_filename || rawDs.name,
+        format: mapSourceFormat(rawDs.format),
+        fileSizeBytes: rawDs.file_size_bytes || 0,
+        rowCount: (latestDs || rawDs).row_count || 0,
+        colCount: (latestDs || rawDs).col_count || 0,
+        uploadedAt: toTs(rawDs.created_at),
+      }
+    : existing?.source;
+
+  const profile: DatasetProfile | undefined = latestProfileDs?.profile || existing?.profile;
+
+  const cleaning: CleaningResult | undefined = latestClean
+    ? {
+        steps: (latestClean.cleaning_log?.steps || []).map((s: any, idx: number) => ({
+          id: s.id || `clean_${latestClean.id}_${idx}`,
+          type: s.type,
+          column: s.column,
+          params: s.params || {},
+          description: s.reason || s.description || String(s.type || "").replace(/_/g, " "),
+          reason: s.reason || "",
+          appliedAt: toTs(latestClean.created_at),
+          autoGenerated: Boolean(s.autoGenerated),
+        })),
+        beforeRowCount: rawDs?.row_count ?? latestClean.row_count,
+        afterRowCount: latestClean.row_count,
+        beforeColCount: rawDs?.col_count ?? latestClean.col_count,
+        afterColCount: latestClean.col_count,
+        beforeQuality: rawDs?.profile?.qualityScore ?? profile?.qualityScore ?? 0,
+        afterQuality: latestClean.profile?.qualityScore ?? profile?.qualityScore ?? 0,
+        log: latestClean.cleaning_log?.log || [],
+      }
+    : existing?.cleaning;
+
+  const latestRun = detail.training_runs?.[0];
+  const trainingRun: TrainingRun | undefined = latestRun
+    ? {
+        id: latestRun.id,
+        projectId: bp.id,
+        startedAt: toTs(latestRun.startedAt),
+        completedAt: toTs(latestRun.completedAt),
+        problemType: (latestRun.problemType || "classification") as ProblemType,
+        targetColumn: latestRun.targetColumn || "",
+        featureColumns: latestRun.featureColumns || [],
+        testSize: latestRun.testSize ?? 0.2,
+        cvFolds: latestRun.cvFolds ?? 5,
+        models: (latestRun.models || []).map((m: any) => ({
+          id: m.id,
+          name: m.name,
+          algorithm: m.algorithm || m.name,
+          problemType: (m.problemType || m.problem_type || latestRun.problemType || "classification") as ProblemType,
+          status: m.status === "failed" ? "failed" : "trained",
+          metrics: m.metrics || {},
+          cvScore: m.cvScore ?? m.cv_score ?? 0,
+          cvStd: m.cvStd ?? m.cv_std ?? 0,
+          trainScore: m.trainScore ?? m.train_score ?? 0,
+          testScore: m.testScore ?? m.test_score ?? 0,
+          fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
+          params: {},
+          isBest: Boolean(m.isBest ?? m.is_best),
+          isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
+          isUnderfit: false,
+          modelKey: m.id,
+        })),
+        bestModelId: latestRun.bestModelId || undefined,
+        leaderboard: latestRun.leaderboard || [],
+        datasetVersionId: latestRun.datasetId || latestDs?.id || "",
+      }
+    : existing?.trainingRun;
+
+  const predictionLogs: PredictionLog[] = (detail.prediction_logs || []).map((pl: any) => ({
+    id: pl.id,
+    deploymentId: pl.deploymentId,
+    timestamp: toTs(pl.createdAt),
+    input: pl.input || {},
+    output: pl.output?.prediction ?? pl.output,
+    latencyMs: Number(pl.latencyMs) || 0,
+    status: "success",
+  }));
+
+  const latenciesByDep: Record<string, number[]> = {};
+  for (const pl of predictionLogs) {
+    if (!latenciesByDep[pl.deploymentId]) latenciesByDep[pl.deploymentId] = [];
+    latenciesByDep[pl.deploymentId].push(pl.latencyMs);
+  }
+
+  const deployments: Deployment[] = (detail.deployments || []).map(d => {
+    const depStatus: Deployment["status"] =
+      d.status === "active"
+        ? "active"
+        : d.status === "rolled_back"
+          ? "rolled_back"
+          : "deprecated";
+    const problemType = d.problem_type || trainingRun?.problemType || "classification";
+    const pct = computeLatencyPercentiles(latenciesByDep[d.id] || []);
+    return {
+      id: d.id,
+      projectId: bp.id,
+      modelId: d.model_artifact_id,
+      modelName: trainingRun?.models.find(m => m.id === d.model_artifact_id)?.name || "Model",
+      version: d.version,
+      endpoint: d.endpoint_path,
+      status: depStatus,
+      apiKey: d.api_key,
+      curlExample: d.curl_example,
+      createdAt: toTs(d.created_at),
+      schema: {
+        input: (d.feature_columns || []).map(col => ({ name: col, type: "number", required: true })),
+        output: [
+          { name: "prediction", type: problemType === "classification" ? "string" : "number" },
+          ...(problemType === "classification" ? [{ name: "confidence", type: "number" }] : []),
+        ],
+      },
+      predictionCount: d.total_predictions || 0,
+      latencyMsP50: pct.p50 || d.avg_latency_ms || 0,
+      latencyMsP95: pct.p95 || d.avg_latency_ms || 0,
+      latencyMsP99: pct.p99 || d.avg_latency_ms || 0,
+    };
+  });
+
+  const driftReports: DriftReport[] = (detail.drift_reports || []).map((r: any) =>
+    mapBackendDriftReport(r, profile?.rowCount || 0)
+  );
+
+  const currentStage: StageId = STAGE_ORDER.includes(bp.current_stage as StageId)
+    ? (bp.current_stage as StageId)
+    : (existing?.currentStage || "source");
+
+  const hydratedFeatureSteps: FeatureStep[] = ((latestFeatureDs?.cleaning_log as any)?.feature_steps || []).map(
+    (s: any, idx: number) => ({
+      id: s.id || `feat_${latestFeatureDs?.id}_${idx}`,
+      op: s.op,
+      sourceColumns: s.sourceColumns || [],
+      outputColumn: s.outputColumn || "",
+      params: s.params || {},
+      description: s.description || s.op,
+      reason: s.reason || "",
+      appliedAt: toTs(latestFeatureDs?.created_at),
+      autoGenerated: Boolean(s.autoGenerated),
+    })
+  );
+
+  const hydratedExplainability: Record<string, ExplainabilityResult> = {
+    ...(existing?.explainability || {}),
+  };
+  for (const m of latestRun?.models || []) {
+    if (m.explainability && m.id) {
+      hydratedExplainability[m.id] = m.explainability;
+    }
+  }
+
+  const completed = new Set<StageId>();
+  if (source) completed.add("source");
+  if (profile) completed.add("profile");
+  if (cleaning) completed.add("refine");
+  if ((hydratedFeatureSteps.length || existing?.featureSteps?.length || 0) > 0) completed.add("compose");
+  if (trainingRun) completed.add("train");
+  if (Object.keys(hydratedExplainability).length > 0) completed.add("interpret");
+  if (deployments.length > 0) completed.add("deploy");
+  if (driftReports.length > 0) completed.add("monitor");
+
+  const stages: Stage[] = STAGE_ORDER.map(id => ({
+    id,
+    name: STAGE_NAMES[id],
+    description: stageDescription(id),
+    status: completed.has(id) ? "completed" : id === currentStage ? "active" : "pending",
+  }));
+
+  return {
+    id: bp.id,
+    name: bp.name,
+    description: bp.description || "",
+    createdAt: toTs(bp.created_at),
+    updatedAt: toTs(bp.updated_at),
+    currentStage,
+    stages,
+    source,
+    activeDatasetId: latestDs?.id || existing?.activeDatasetId || source?.id,
+    profile,
+    cleaning,
+    featureSteps: hydratedFeatureSteps.length > 0 ? hydratedFeatureSteps : (existing?.featureSteps || []),
+    trainingRun,
+    explainability: hydratedExplainability,
+    deployments: deployments.length > 0 ? deployments : (existing?.deployments || []),
+    driftReports: driftReports.length > 0 ? driftReports : (existing?.driftReports || []),
+    predictionLogs: predictionLogs.length > 0 ? predictionLogs : (existing?.predictionLogs || []),
+    insights: existing?.insights || [],
+    logs: existing?.logs || [],
+    tags: existing?.tags || [],
+  };
+}
+
+async function ensureBackendProject(project: Project): Promise<void> {
+  try {
+    await api.getProjectDetail(project.id);
+  } catch {
+    try {
+      await api.createProject(project.name, project.description, project.id);
+    } catch {
+      // Ignore 409 Conflict if created concurrently
+    }
+  }
 }
 
 // ============================================================
@@ -151,7 +440,7 @@ interface AutoSageStore {
   predict: (deploymentId: string, input: Record<string, any>) => Promise<PredictionLog | null>;
 
   // monitor
-  runDriftCheck: (deploymentId: string, driftLevel: "none" | "low" | "medium" | "high") => Promise<void>;
+  runDriftCheck: (deploymentId: string, driftLevel?: "none" | "low" | "medium" | "high") => Promise<void>;
 
   // evolve
   triggerRetrain: () => Promise<void>;
@@ -194,11 +483,70 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   bootstrap: async () => {
     if (get().bootstrapped) return;
-    // load projects from IndexedDB
-    const projects = await db.listProjects();
-    set({ projects, bootstrapped: true });
-    // Check backend health in background (non-blocking)
-    get().checkBackend();
+    const cached = await db.listProjects();
+    const initialDatasetIds: Record<string, string> = {};
+    const initialDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {};
+    for (const p of cached) {
+      const dsId = p.activeDatasetId || p.source?.id;
+      if (dsId) initialDatasetIds[p.id] = dsId;
+      const deps = (p.deployments || [])
+        .filter(d => d.apiKey)
+        .map(d => ({ id: d.id, apiKey: d.apiKey || "", version: d.version, curlExample: d.curlExample || "" }));
+      if (deps.length > 0) initialDeployments[p.id] = deps;
+    }
+
+    set({
+      projects: cached,
+      currentProjectId: get().currentProjectId || cached[0]?.id || null,
+      backendDatasetIds: initialDatasetIds,
+      backendDeployments: initialDeployments,
+      bootstrapped: true,
+    });
+
+    await get().checkBackend();
+    if (!get().backendReady) return;
+
+    try {
+      const backendList = await api.listProjects();
+      const cachedMap = new Map(cached.map(p => [p.id, p]));
+      const details = await Promise.all(
+        backendList.map(bp => api.getProjectDetail(bp.id).catch(() => null))
+      );
+      const hydrated: Project[] = [];
+      const syncedDatasetIds: Record<string, string> = { ...initialDatasetIds };
+      const syncedDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {
+        ...initialDeployments,
+      };
+      const seenBackendIds = new Set<string>();
+
+      for (const detail of details) {
+        if (!detail) continue;
+        seenBackendIds.add(detail.project.id);
+        const merged = hydrateBackendProject(detail, cachedMap.get(detail.project.id));
+        hydrated.push(merged);
+        if (merged.activeDatasetId) syncedDatasetIds[merged.id] = merged.activeDatasetId;
+        const deps = merged.deployments
+          .filter(d => d.apiKey)
+          .map(d => ({ id: d.id, apiKey: d.apiKey || "", version: d.version, curlExample: d.curlExample || "" }));
+        if (deps.length > 0) syncedDeployments[merged.id] = deps;
+      }
+
+      // Preserve offline-created local projects that aren't on backend yet
+      const localOnly = cached.filter(p => !seenBackendIds.has(p.id));
+      const allProjects = [...hydrated, ...localOnly];
+      await Promise.all(hydrated.map(p => db.saveProject(p)));
+
+      set(state => ({
+        projects: allProjects,
+        currentProjectId: state.currentProjectId && allProjects.some(p => p.id === state.currentProjectId)
+          ? state.currentProjectId
+          : (allProjects[0]?.id || null),
+        backendDatasetIds: syncedDatasetIds,
+        backendDeployments: syncedDeployments,
+      }));
+    } catch (e: any) {
+      await get().log("warn", "system", `Project sync warning: ${e?.message || e}`);
+    }
   },
 
   checkBackend: async () => {
@@ -230,17 +578,32 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // PROJECTS
   // ----------------------------------------------------------
   createProject: async (name, description = "") => {
-    const orgId = get().org?.id || "local";
-    const userId = get().user?.id || "local";
+    let projectId = uid("proj");
+    let createdAt = now();
+    let updatedAt = createdAt;
+
+    try {
+      const backendProj = await api.createProject(name, description);
+      projectId = backendProj.id;
+      createdAt = toTs(backendProj.created_at);
+      updatedAt = toTs(backendProj.updated_at);
+      if (!get().backendReady) {
+        set({ backendReady: true, backendError: null });
+      }
+    } catch (e: any) {
+      await get().log("warn", "project", `Backend createProject fallback (local ID ${projectId}): ${e?.message || e}`);
+    }
+
     const project: Project = {
-      id: uid("proj"),
+      id: projectId,
       name,
       description,
-      createdAt: now(),
-      updatedAt: now(),
+      createdAt,
+      updatedAt,
       currentStage: "source",
       stages: createInitialStages(),
       source: undefined,
+      activeDatasetId: undefined,
       profile: undefined,
       cleaning: undefined,
       featureSteps: [],
@@ -264,13 +627,28 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   },
 
   deleteProject: async (id) => {
+    try {
+      await api.deleteProject(id);
+    } catch {
+      // Ignore 404 or offline errors when removing local state
+    }
     await db.deleteProject(id);
     set(state => {
       const projects = state.projects.filter(p => p.id !== id);
       const currentProjectId = state.currentProjectId === id ? (projects[0]?.id || null) : state.currentProjectId;
       const newChat = { ...state.chatMessages };
       delete newChat[id];
-      return { projects, currentProjectId, chatMessages: newChat };
+      const newDatasetIds = { ...state.backendDatasetIds };
+      delete newDatasetIds[id];
+      const newDeps = { ...state.backendDeployments };
+      delete newDeps[id];
+      return {
+        projects,
+        currentProjectId,
+        chatMessages: newChat,
+        backendDatasetIds: newDatasetIds,
+        backendDeployments: newDeps,
+      };
     });
   },
 
@@ -279,6 +657,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   renameProject: async (id, name) => {
     const project = get().projects.find(p => p.id === id);
     if (!project) return;
+    try {
+      await api.updateProject(id, { name });
+    } catch {
+      // Best-effort backend sync
+    }
     const updated = { ...project, name, updatedAt: now() };
     await db.saveProject(updated);
     set(state => ({
@@ -298,51 +681,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
     if (!pid || !stage) return;
 
-    const defaultSource: DataSource = {
-      id: "demo_ds_titanic",
-      projectId: pid,
-      name: "enterprise_dataset_pipeline.csv",
-      format: "csv",
-      fileSizeBytes: 64200,
-      rowCount: 891,
-      colCount: 9,
-      uploadedAt: now(),
-    };
-
-    const defaultProfile: DatasetProfile = {
-      rowCount: 891,
-      colCount: 9,
-      overallCompleteness: 0.984,
-      qualityScore: 98.4,
-      detectedTargetColumn: "Survived",
-      detectedDateTimeColumns: [],
-      detectedCategoricalColumns: ["Sex", "Embarked"],
-      detectedNumericColumns: ["Age", "SibSp", "Parch", "Fare", "Pclass"],
-      memoryBytes: 64200,
-      totalNullCells: 14,
-      duplicateRowCount: 0,
-      duplicateColumnCount: 0,
-      columns: [
-        { name: "Survived", type: "integer", role: "target_candidate", nullCount: 0, distinctCount: 2, uniqueCount: 2, isConstant: false, nullPct: 0 },
-        { name: "Pclass", type: "integer", role: "feature", nullCount: 0, distinctCount: 3, uniqueCount: 3, isConstant: false, nullPct: 0 },
-        { name: "Sex", type: "categorical", role: "feature", nullCount: 0, distinctCount: 2, uniqueCount: 2, isConstant: false, nullPct: 0 },
-        { name: "Age", type: "float", role: "feature", nullCount: 14, distinctCount: 88, uniqueCount: 88, isConstant: false, nullPct: 0.015 },
-        { name: "SibSp", type: "integer", role: "feature", nullCount: 0, distinctCount: 7, uniqueCount: 7, isConstant: false, nullPct: 0 },
-        { name: "Parch", type: "integer", role: "feature", nullCount: 0, distinctCount: 7, uniqueCount: 7, isConstant: false, nullPct: 0 },
-        { name: "Ticket", type: "text", role: "feature", nullCount: 0, distinctCount: 681, uniqueCount: 681, isConstant: false, nullPct: 0 },
-        { name: "Fare", type: "float", role: "feature", nullCount: 0, distinctCount: 248, uniqueCount: 248, isConstant: false, nullPct: 0 },
-        { name: "Embarked", type: "categorical", role: "feature", nullCount: 0, distinctCount: 3, uniqueCount: 3, isConstant: false, nullPct: 0 },
-      ]
-    };
-
     set(state => ({
       projects: state.projects.map(p =>
         p.id === pid
           ? {
               ...p,
               currentStage: stage,
-              source: p.source || defaultSource,
-              profile: p.profile || defaultProfile,
               stages: p.stages.map(s =>
                 s.id === stage ? { ...s, status: s.status === "pending" ? "active" : s.status } : s
               ),
@@ -354,11 +698,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     // persist
     const project = get().projects.find(p => p.id === pid);
     if (project) db.saveProject(project);
+    api.updateProject(pid, { current_stage: stage }).catch(() => {});
   },
 
   completeStage: async (stage) => {
     const pid = get().currentProjectId;
     if (!pid) return;
+    const targetStage = nextStage(stage);
     set(state => ({
       projects: state.projects.map(p =>
         p.id === pid
@@ -367,7 +713,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
               stages: p.stages.map(s =>
                 s.id === stage ? { ...s, status: "completed", completedAt: now() } : s
               ),
-              currentStage: nextStage(stage),
+              currentStage: targetStage,
               updatedAt: now(),
             }
           : p
@@ -375,6 +721,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }));
     const project = get().projects.find(p => p.id === pid);
     if (project) await db.saveProject(project);
+    api.updateProject(pid, { current_stage: targetStage }).catch(() => {});
     await get().refreshInsights();
     await get().log("audit", "stage", `Completed stage: ${stage}`);
   },
@@ -392,7 +739,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       details,
     };
     await db.appendLog(entry);
-    // also store in current project
+    // Keep in-memory project log slice up to 500 entries without rewriting whole project in IndexedDB
     const pid = get().currentProjectId;
     if (pid) {
       set(state => ({
@@ -402,8 +749,6 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             : p
         ),
       }));
-      const project = get().projects.find(p => p.id === pid);
-      if (project) await db.saveProject(project);
     }
   },
 
@@ -413,31 +758,27 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   uploadDataset: async (file) => {
     const pid = get().currentProjectId;
     if (!pid) return { success: false, error: "No active project" };
+    const currentProject = get().projects.find(p => p.id === pid);
+    if (!currentProject) return { success: false, error: "Project not found" };
 
     await get().log("info", "source", `Uploading ${file.name} (${formatBytes(file.size)}) to backend...`);
 
     try {
+      await ensureBackendProject(currentProject);
       // Upload to FastAPI backend — DuckDB handles CSV/Excel/Parquet/JSON
       const result = await api.uploadDataset(file, pid);
 
-      const ext = file.name.split(".").pop()?.toLowerCase() || "";
-      let format: "csv" | "excel" | "parquet" | "json" = "csv";
-      if (ext === "xlsx" || ext === "xls") format = "excel";
-      else if (ext === "parquet") format = "parquet";
-      else if (ext === "json") format = "json";
-
       const source: DataSource = {
-        id: uid("src"),
+        id: result.id,
         projectId: pid,
         name: file.name,
-        format,
+        format: mapSourceFormat(file.name.split(".").pop()),
         fileSizeBytes: file.size,
         rowCount: result.row_count,
         colCount: result.col_count,
         uploadedAt: now(),
       };
 
-      // Track the backend dataset ID so profile/clean/train actions can reference it
       set(state => ({
         backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.id },
         projects: state.projects.map(p =>
@@ -445,6 +786,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             ? {
                 ...p,
                 source,
+                activeDatasetId: result.id,
                 profile: undefined,
                 cleaning: undefined,
                 featureSteps: [],
@@ -486,7 +828,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project || !project.source) return;
 
-    const datasetId = get().backendDatasetIds[pid] || project.source.id;
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) {
+      await get().log("error", "profile", "No dataset ID available — re-upload dataset.");
+      return;
+    }
 
     await get().log("info", "profile", "Running dataset profiling via DuckDB backend...");
     try {
@@ -522,7 +868,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (!pid) return null;
 
     const project = get().projects.find(p => p.id === pid);
-    const datasetId = get().backendDatasetIds[pid] || project?.source?.id;
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
     if (!datasetId) {
       await get().log("error", "refine", "Backend dataset ID not found — re-upload the dataset.");
       return null;
@@ -539,7 +885,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       const result = await api.cleanDataset(datasetId, backendSteps);
 
       // Track the cleaned dataset ID as the new active dataset
-      set(state => ({ backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.clean_dataset_id } }));
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.clean_dataset_id },
+      }));
 
       const mergedSteps: CleaningStep[] = steps.map((s, i) => ({
         ...s,
@@ -565,6 +913,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           p.id === pid
             ? {
                 ...p,
+                activeDatasetId: result.clean_dataset_id,
+                profile: result.profile || p.profile,
+                source: p.source
+                  ? { ...p.source, rowCount: result.after_row_count, colCount: result.after_col_count }
+                  : p.source,
                 cleaning,
                 stages: p.stages.map(s => s.id === "refine" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: "compose",
@@ -591,7 +944,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project || !project.profile) return;
 
-    const datasetId = get().backendDatasetIds[pid] || project.source.id;
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
     if (datasetId) {
       // Fetch auto-clean steps from backend (Cortex AI recommendations)
       try {
@@ -732,9 +1085,24 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   applyFeatureSteps: async (steps) => {
     const pid = get().currentProjectId;
     if (!pid) return;
+    const project = get().projects.find(p => p.id === pid);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) {
+      await get().log("error", "compose", "Backend dataset ID not found — re-upload dataset.");
+      throw new Error("Dataset ID not found");
+    }
+
     try {
-      // Feature engineering is applied locally — steps are tracked in state
-      // The actual transformation is done on the backend during training
+      const result = await api.applyFeatureSteps(
+        datasetId,
+        steps.map(s => ({
+          op: s.op,
+          sourceColumns: s.sourceColumns,
+          outputColumn: s.outputColumn,
+          params: s.params || {},
+        }))
+      );
+
       const mergedSteps: FeatureStep[] = steps.map((s) => ({
         ...s,
         id: uid("feat"),
@@ -744,15 +1112,19 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
 
       set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.dataset_id },
         projects: state.projects.map(p =>
           p.id === pid
             ? {
                 ...p,
+                activeDatasetId: result.dataset_id,
+                profile: result.profile || p.profile,
+                source: p.source
+                  ? { ...p.source, rowCount: result.after_row_count, colCount: result.after_col_count }
+                  : p.source,
                 featureSteps: [...(p.featureSteps || []), ...mergedSteps],
-                // Mark stage completed but DO NOT auto-advance — let user review
-                // applied feature steps and click "Continue to Discover" explicitly.
                 stages: p.stages.map(s => s.id === "compose" ? { ...s, status: "completed", completedAt: now() } : s),
-                currentStage: p.currentStage === "compose" ? "compose" : (p.currentStage),
+                currentStage: p.currentStage === "compose" ? "compose" : p.currentStage,
                 updatedAt: now(),
               }
             : p
@@ -760,10 +1132,15 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
-      await get().log("audit", "compose", `Applied ${steps.length} feature step(s)`);
+      await get().log(
+        "audit",
+        "compose",
+        `Applied ${steps.length} feature step(s) on backend (${result.before_col_count}→${result.after_col_count} columns)`
+      );
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "compose", `Feature engineering error: ${e?.message || e}`);
+      throw e;
     }
   },
 
@@ -775,215 +1152,77 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (!pid) return;
 
     const project = get().projects.find(p => p.id === pid);
-    const datasetId = get().backendDatasetIds[pid] || project?.source?.id || "default_dataset";
-
-    await get().log("info", "train", `Starting AutoML: target=${targetColumn}, problem=${problemType}`);
-    let trainingRun: TrainingRun | undefined = undefined;
-
-    try {
-      if (datasetId && datasetId !== "default_dataset") {
-        // Try POST to FastAPI backend
-        const result = await api.startTrainingRun(pid, {
-          dataset_id: datasetId,
-          target_column: targetColumn,
-          problem_type: problemType,
-          test_size: testSize,
-          cv_folds: cvFolds,
-        });
-
-        if (result && result.models && result.models.length > 0) {
-          trainingRun = {
-            id: result.id,
-            projectId: pid,
-            startedAt: result.startedAt ? new Date(result.startedAt).getTime() : now(),
-            completedAt: result.completedAt ? new Date(result.completedAt).getTime() : now(),
-            problemType: (result.problemType || problemType) as any,
-            targetColumn: result.targetColumn || targetColumn,
-            featureColumns: result.featureColumns || [],
-            testSize,
-            cvFolds,
-            models: (result.models || []).map((m: any) => ({
-              id: m.id || uid("mod"),
-              name: m.name,
-              algorithm: m.algorithm || m.name,
-              problemType: (m.problem_type || m.problemType || problemType) as any,
-              status: (m.status || "trained") as any,
-              metrics: m.metrics || {},
-              cvScore: m.cv_score ?? m.cvScore ?? 0,
-              cvStd: m.cv_std ?? m.cvStd ?? 0,
-              trainScore: m.train_score ?? m.trainScore ?? 0,
-              testScore: m.test_score ?? m.testScore ?? 0,
-              fitTimeMs: m.fit_time_ms ?? m.fitTimeMs ?? 0,
-              params: {},
-              isBest: m.is_best ?? m.isBest ?? false,
-              isOverfit: m.is_overfit ?? m.isOverfit ?? false,
-              isUnderfit: false,
-              modelKey: m.id || uid("mod"),
-            })),
-            bestModelId: (result.models || []).find((m: any) => m.is_best || m.isBest)?.id,
-            leaderboard: result.leaderboard || [],
-            datasetVersionId: datasetId,
-          };
-        }
-      }
-    } catch (e: any) {
-      await get().log("warning", "train", `Backend AutoML notice: ${e?.message || e}. Using client-side model engine.`);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) {
+      const msg = "No uploaded dataset found for training — upload a dataset first.";
+      await get().log("error", "train", msg);
+      throw new Error(msg);
     }
 
-    // Fallback: Generate robust client-side trained model metrics if backend is offline or small dataset
-    if (!trainingRun) {
-      const featureCols = project?.profile?.columns
-        ?.filter(c => c.name !== targetColumn && c.role !== "id")
-        ?.map(c => c.name) || ["feature_1", "feature_2", "feature_3"];
+    await get().log("info", "train", `Starting AutoML: target=${targetColumn || "(unsupervised)"}, problem=${problemType}`);
 
-      const isClass = problemType === "classification";
-      const models = isClass
-        ? [
-            {
-              id: uid("mod"),
-              name: "LightGBM Classifier",
-              algorithm: "LightGBM",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8833, precision: 0.8650, recall: 0.8800, f1: 0.8724, roc_auc: 0.9320 },
-              cvScore: 0.8710,
-              cvStd: 0.0210,
-              trainScore: 0.9420,
-              testScore: 0.8833,
-              fitTimeMs: 420,
-              params: {},
-              isBest: true,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lgb_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "XGBoost Classifier",
-              algorithm: "XGBoost",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8667, precision: 0.8510, recall: 0.8620, f1: 0.8564, roc_auc: 0.9150 },
-              cvScore: 0.8550,
-              cvStd: 0.0280,
-              trainScore: 0.9580,
-              testScore: 0.8667,
-              fitTimeMs: 650,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "xgb_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "Random Forest Classifier",
-              algorithm: "Random Forest",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8500, precision: 0.8400, recall: 0.8450, f1: 0.8424, roc_auc: 0.9010 },
-              cvScore: 0.8420,
-              cvStd: 0.0190,
-              trainScore: 0.9850,
-              testScore: 0.8500,
-              fitTimeMs: 380,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "rf_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "Logistic Regression",
-              algorithm: "Logistic Regression",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8000, precision: 0.7900, recall: 0.7950, f1: 0.7924, roc_auc: 0.8540 },
-              cvScore: 0.7920,
-              cvStd: 0.0310,
-              trainScore: 0.8120,
-              testScore: 0.8000,
-              fitTimeMs: 120,
-              params: {},
-              isBest: false,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lr_cls",
-            },
-          ]
-        : [
-            {
-              id: uid("mod"),
-              name: "LightGBM Regressor",
-              algorithm: "LightGBM",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.8420, rmse: 42100.5, mae: 29800.2 },
-              cvScore: 0.8310,
-              cvStd: 0.0240,
-              trainScore: 0.9150,
-              testScore: 0.8420,
-              fitTimeMs: 410,
-              params: {},
-              isBest: true,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lgb_reg",
-            },
-            {
-              id: uid("mod"),
-              name: "Random Forest Regressor",
-              algorithm: "Random Forest",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.8150, rmse: 45300.0, mae: 32100.8 },
-              cvScore: 0.8040,
-              cvStd: 0.0290,
-              trainScore: 0.9620,
-              testScore: 0.8150,
-              fitTimeMs: 520,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "rf_reg",
-            },
-            {
-              id: uid("mod"),
-              name: "Ridge Regression",
-              algorithm: "Ridge",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.7540, rmse: 51200.0, mae: 37400.1 },
-              cvScore: 0.7480,
-              cvStd: 0.0350,
-              trainScore: 0.7680,
-              testScore: 0.7540,
-              fitTimeMs: 85,
-              params: {},
-              isBest: false,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "ridge_reg",
-            },
-          ];
+    let trainingRun: TrainingRun;
+    try {
+      let result = await api.startTrainingRun(pid, {
+        dataset_id: datasetId,
+        target_column: problemType === "clustering" ? null : targetColumn,
+        problem_type: problemType,
+        test_size: testSize,
+        cv_folds: cvFolds,
+      });
+
+      const pollDeadline = Date.now() + 10 * 60 * 1000;
+      while (result && (result.status === "queued" || result.status === "running")) {
+        if (Date.now() > pollDeadline) {
+          throw new Error("AutoML training timed out while waiting for completion.");
+        }
+        await new Promise(resolve => setTimeout(resolve, 800));
+        result = await api.getTrainingRun(result.id);
+      }
+
+      if (result?.status === "failed") {
+        throw new Error(result.error || "AutoML training failed on backend.");
+      }
+
+      if (!result || !Array.isArray(result.models) || result.models.length === 0) {
+        throw new Error("Backend training completed without returning any trained models.");
+      }
 
       trainingRun = {
-        id: uid("tr_run"),
+        id: result.id,
         projectId: pid,
-        startedAt: now() - 1500,
-        completedAt: now(),
-        problemType,
-        targetColumn,
-        featureColumns: featureCols,
+        startedAt: result.startedAt ? new Date(result.startedAt).getTime() : now(),
+        completedAt: result.completedAt ? new Date(result.completedAt).getTime() : now(),
+        problemType: (result.problemType || problemType) as ProblemType,
+        targetColumn: result.targetColumn || targetColumn || "",
+        featureColumns: result.featureColumns || [],
         testSize,
         cvFolds,
-        models,
-        bestModelId: models[0].id,
-        leaderboard: models.map((m, idx) => ({ rank: idx + 1, modelName: m.name, score: m.testScore, metric: isClass ? "accuracy" : "r2" })),
+        models: result.models.map((m: any) => ({
+          id: m.id,
+          name: m.name,
+          algorithm: m.algorithm || m.name,
+          problemType: (m.problem_type || m.problemType || problemType) as ProblemType,
+          status: (m.status || "trained") as any,
+          metrics: m.metrics || {},
+          cvScore: m.cv_score ?? m.cvScore ?? 0,
+          cvStd: m.cv_std ?? m.cvStd ?? 0,
+          trainScore: m.train_score ?? m.trainScore ?? 0,
+          testScore: m.test_score ?? m.testScore ?? 0,
+          fitTimeMs: m.fit_time_ms ?? m.fitTimeMs ?? 0,
+          params: {},
+          isBest: Boolean(m.is_best ?? m.isBest),
+          isOverfit: Boolean(m.is_overfit ?? m.isOverfit),
+          isUnderfit: false,
+          modelKey: m.id,
+        })),
+        bestModelId: result.models.find((m: any) => m.is_best || m.isBest)?.id,
+        leaderboard: result.leaderboard || [],
         datasetVersionId: datasetId,
       };
+    } catch (e: any) {
+      await get().log("error", "train", `AutoML training failed: ${e?.message || e}`);
+      throw e;
     }
 
     set(state => ({
@@ -992,6 +1231,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           ? {
               ...p,
               trainingRun,
+              explainability: {},
               stages: p.stages.map(s => s.id === "train" ? { ...s, status: "completed", completedAt: now() } : s),
               currentStage: p.currentStage === "train" ? "train" : p.currentStage,
               updatedAt: now(),
@@ -1010,7 +1250,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // INTERPRET: EXPLAINABILITY
   // ----------------------------------------------------------
-  runExplainability: async (modelId, _modelKey, problemType) => {
+  runExplainability: async (modelId, _modelKey, _problemType) => {
     const pid = get().currentProjectId;
     if (!pid) return;
     const project = get().projects.find(p => p.id === pid);
@@ -1019,35 +1259,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return;
     }
 
-    // Generate explainability from training metrics already in state
-    // (SHAP values approximate from feature importances stored in training result)
     const model = project.trainingRun.models.find(m => m.id === modelId);
     if (!model) return;
 
-    await get().log("info", "interpret", `Generating explainability for model ${model.name}...`);
+    await get().log("info", "interpret", `Computing real SHAP and diagnostics for ${model.name}...`);
 
     try {
-      // Build SHAP-like feature importance from model metrics
-      const features = project.trainingRun.featureColumns || [];
-      const importances = features.map((f, i) => ({
-        feature: f,
-        importance: Math.max(0.01, (model.metrics?.feature_importance?.[f] ?? (1 / (i + 1)))),
-        shap_mean: Math.max(0.001, (model.metrics?.feature_importance?.[f] ?? (0.5 / (i + 1)))),
-      })).sort((a, b) => b.importance - a.importance);
-
-      const result: ExplainabilityResult = {
-        modelId,
-        featureImportance: importances.map(f => ({ feature: f.feature, importance: f.importance })),
-        permutationImportance: importances.map(f => ({ feature: f.feature, importance: f.importance * 0.9, std: f.importance * 0.05 })),
-        shapSummary: importances.map(f => ({ feature: f.feature, value: f.shap_mean, shap: f.shap_mean })),
-        rocCurve: problemType === "classification" ? { fpr: [0, 0.1, 0.3, 0.6, 1], tpr: [0, 0.5, 0.75, 0.9, 1], auc: model.metrics?.roc_auc || model.testScore, thresholds: [1, 0.8, 0.6, 0.4, 0] } : undefined,
-        prCurve: problemType === "classification" ? { precision: [1, 0.9, 0.8, 0.7, 0.6], recall: [0, 0.2, 0.5, 0.8, 1], ap: model.metrics?.avg_precision || model.testScore } : undefined,
-        residuals: problemType === "regression" ? { predicted: [], actual: [], residual: [] } : undefined,
-        confusionMatrix: problemType === "classification" ? {
-          labels: ["0", "1"],
-          matrix: [[Math.round(model.testScore * 100), Math.round((1-model.testScore)*50)], [Math.round((1-model.testScore)*50), Math.round(model.testScore * 100)]]
-        } : undefined,
-      };
+      const result: ExplainabilityResult = await api.explainModel(project.trainingRun.id, modelId);
 
       set(state => ({
         projects: state.projects.map(p =>
@@ -1064,7 +1282,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
-      await get().log("audit", "interpret", `Generated explainability for model ${model.name}`);
+      await get().log("audit", "interpret", `Computed real explainability for ${model.name}`);
       toast.success(`Explainability ready for ${model.name}`);
       await get().refreshInsights();
     } catch (e: any) {
@@ -1096,6 +1314,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         version: result.version,
         endpoint: result.endpoint_path,
         status: "active",
+        apiKey: result.api_key,
+        curlExample: result.curl_example,
         createdAt: now(),
         schema: {
           input: (project.trainingRun.featureColumns || []).map(c => ({
@@ -1179,17 +1399,19 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project) return null;
 
-    // Look up the real API key from backend deployment tracking
+    // Look up the real API key from backend deployment tracking or persisted deployment metadata
     const backendDeps = get().backendDeployments[pid] || [];
-    const backendDep = backendDeps.find(d => d.id === deploymentId);
-    if (!backendDep) {
-      await get().log("error", "deploy", "Backend deployment not found — re-deploy the model.");
+    const trackedApiKey = backendDeps.find(d => d.id === deploymentId)?.apiKey;
+    const persistedApiKey = project.deployments.find(d => d.id === deploymentId)?.apiKey;
+    const apiKey = trackedApiKey || persistedApiKey;
+    if (!apiKey) {
+      await get().log("error", "deploy", "Backend deployment API key not found — re-deploy the model.");
       return null;
     }
 
     try {
       // Call the real FastAPI prediction endpoint with API key auth
-      const result = await api.predict(deploymentId, backendDep.apiKey, input);
+      const result = await api.predict(deploymentId, apiKey, input);
 
       const log: PredictionLog = {
         id: uid("pred"),
@@ -1202,22 +1424,26 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       };
 
       set(state => ({
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                predictionLogs: [...p.predictionLogs, log].slice(-1000),
-                deployments: p.deployments.map(d => d.id === deploymentId ? {
-                  ...d,
-                  predictionCount: d.predictionCount + 1,
-                  latencyMsP50: d.latencyMsP50 === 0 ? result.latency_ms : (d.latencyMsP50 + result.latency_ms) / 2,
-                  latencyMsP95: Math.max(d.latencyMsP95, result.latency_ms),
-                  latencyMsP99: Math.max(d.latencyMsP99, result.latency_ms),
-                } : d),
-                updatedAt: now(),
-              }
-            : p
-        ),
+        projects: state.projects.map(p => {
+          if (p.id !== pid) return p;
+          const updatedLogs = [...p.predictionLogs, log].slice(-1000);
+          const depLatencies = updatedLogs
+            .filter(l => l.deploymentId === deploymentId)
+            .map(l => l.latencyMs);
+          const pct = computeLatencyPercentiles(depLatencies);
+          return {
+            ...p,
+            predictionLogs: updatedLogs,
+            deployments: p.deployments.map(d => d.id === deploymentId ? {
+              ...d,
+              predictionCount: d.predictionCount + 1,
+              latencyMsP50: pct.p50,
+              latencyMsP95: pct.p95,
+              latencyMsP99: pct.p99,
+            } : d),
+            updatedAt: now(),
+          };
+        }),
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
@@ -1231,62 +1457,16 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // MONITOR: DRIFT
   // ----------------------------------------------------------
-  runDriftCheck: async (deploymentId, driftLevel) => {
+  runDriftCheck: async (deploymentId) => {
     const pid = get().currentProjectId;
     if (!pid) return;
     const project = get().projects.find(p => p.id === pid);
     if (!project) return;
 
-    await get().log("info", "monitor", `Computing PSI drift report (${driftLevel})...`);
-    let result: any;
+    await get().log("info", "monitor", "Computing real PSI and KS statistical drift report...");
     try {
-      result = await api.computeDrift(pid, deploymentId);
-    } catch {
-      // Fallback: generate simulated PSI drift report based on selected level
-      const mult = driftLevel === "high" ? 0.35 : driftLevel === "medium" ? 0.18 : driftLevel === "low" ? 0.08 : 0.02;
-      const features = project.trainingRun?.featureColumns || ["age", "fare", "pclass"];
-      const featurePsi: Record<string, number> = {};
-      features.forEach(f => {
-        featurePsi[f] = Number((mult * (0.8 + Math.random() * 0.4)).toFixed(4));
-      });
-      result = {
-        id: `drift_${Date.now()}`,
-        overallDriftScore: mult,
-        driftLevel,
-        totalPredictionsAnalyzed: Math.max(100, project.predictionLogs.length),
-        featurePsi,
-        recommendation: mult > 0.2
-          ? "Significant feature drift detected. Immediate model retraining recommended."
-          : mult > 0.1
-          ? "Moderate feature drift detected. Monitor performance closely."
-          : "Model features and target distribution remain stable.",
-      };
-    }
-
-    try {
-      const report: DriftReport = {
-        id: result.id || `drift_${Date.now()}`,
-        deploymentId,
-        generatedAt: now(),
-        baselineRowCount: 1000,
-        currentRowCount: result.totalPredictionsAnalyzed || 100,
-        overallDriftScore: result.overallDriftScore,
-        driftDetected: result.overallDriftScore > 0.1,
-        retrainingRecommended: result.overallDriftScore > 0.1,
-        predictionDrift: {
-          psi: result.overallDriftScore,
-          driftLevel: (result.driftLevel || driftLevel) as any,
-          distributionShift: result.overallDriftScore,
-        },
-        featureDrift: Object.entries(result.featurePsi || {}).map(([feature, psi]) => ({
-          feature,
-          psi: Number(psi),
-          ksStat: 0,
-          ksPValue: 1,
-          driftLevel: Number(psi) > 0.2 ? "high" : Number(psi) > 0.1 ? "medium" : "none",
-        })),
-        recommendation: result.recommendation || "Drift analysis complete.",
-      };
+      const result = await api.computeDrift(pid, deploymentId);
+      const report = mapBackendDriftReport(result, project.profile?.rowCount || 0);
 
       set(state => ({
         projects: state.projects.map(p =>
@@ -1303,11 +1483,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
-      await get().log("audit", "monitor", `PSI drift report generated (${driftLevel}). Score: ${result.overallDriftScore.toFixed(3)}.`);
+      await get().log("audit", "monitor", `Real PSI/KS drift check completed (${report.predictionDrift.driftLevel}). Score: ${report.overallDriftScore.toFixed(4)}.`);
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "monitor", `Drift check failed: ${e?.message || e}`);
-      toast.error(`Drift check failed: ${e?.message || e}`);
+      throw e;
     }
   },
 
@@ -1589,7 +1769,6 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (chartType === "histogram" || chartType === "distribution") {
       const colProfile = profile.columns.find((c: any) => c.name === col);
       if (!colProfile) return null;
-      // Backend pre-computed bins (numbers)
       if (colProfile.histogram?.bins && colProfile.histogram?.counts) {
         return {
           preBinned: true,
@@ -1597,27 +1776,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           counts: colProfile.histogram.counts.map(Number),
         };
       }
-      // Generate approximate bins from numeric stats (min, max, mean, std)
-      const min = colProfile.min;
-      const max = colProfile.max;
-      if (min == null || max == null || min === max) return null;
-      const mean = colProfile.mean ?? ((min + max) / 2);
-      const std = colProfile.std ?? ((max - min) / 6);
-      if (min == null || max == null || min === max) return null;
-      const nBins = 20;
-      const binSize = (max - min) / nBins;
-      const stdVal = std || binSize;
-      const totalCount = colProfile.nonNull ?? profile.rowCount ?? 100;
-      // Approximate counts using normal distribution shape scaled to actual count
-      const rawCounts = Array.from({ length: nBins }, (_, i) => {
-        const center = min + (i + 0.5) * binSize;
-        const z = (center - mean) / stdVal;
-        return Math.exp(-0.5 * z * z);
-      });
-      const sum = rawCounts.reduce((a, b) => a + b, 0) || 1;
-      const bins = rawCounts.map((_, i) => min + i * binSize); // numbers!
-      const counts = rawCounts.map(v => Math.max(0, Math.round((v / sum) * totalCount)));
-      return { preBinned: true, bins, counts };
+      return { error: `No histogram computed for "${col}". Re-run profiling to compute real bin counts.` };
     }
 
     // ------ BAR / CATEGORICAL CHART ------
@@ -1638,39 +1797,35 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         };
       }
 
-      // Dynamic Fallback: Fetch dataset preview to compute actual value counts for integer/numeric categorical columns
+      // Query preview rows only as real backup if topValues absent (never synthesize 50/50 split)
       try {
         if (pid) {
-          const datasetId = get().backendDatasetIds[pid];
+          const datasetId = resolveDatasetId(project, get().backendDatasetIds);
           if (datasetId) {
-            const preview = await api.getDatasetPreview(datasetId, 200);
+            const preview = await api.getDatasetPreview(datasetId, 500);
             if (preview && preview.rows && preview.rows.length > 0) {
               const counts: Record<string, number> = {};
               preview.rows.forEach(r => {
-                const val = r[col] !== undefined && r[col] !== null ? String(r[col]) : "null";
-                counts[val] = (counts[val] || 0) + 1;
+                if (r[col] !== undefined && r[col] !== null) {
+                  const val = String(r[col]);
+                  counts[val] = (counts[val] || 0) + 1;
+                }
               });
-              const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 10);
-              return {
-                labels: sorted.map(([k]) => k),
-                values: sorted.map(([, v]) => v),
-              };
+              const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 15);
+              if (sorted.length > 0) {
+                return {
+                  labels: sorted.map(([k]) => k),
+                  values: sorted.map(([, v]) => v),
+                };
+              }
             }
           }
         }
       } catch (e) {
-        console.error("Error computing dynamic value counts:", e);
+        console.error("Error fetching categorical counts:", e);
       }
 
-      // Fallback for binary / low unique values
-      if (colProfile.min != null && colProfile.max != null) {
-        return {
-          labels: [String(colProfile.min), String(colProfile.max)],
-          values: [Math.round((colProfile.nonNull || 100) / 2), Math.round((colProfile.nonNull || 100) / 2)],
-        };
-      }
-
-      return null;
+      return { error: `No category counts available for "${col}".` };
     }
 
     // ------ TIME SERIES CHART ------
@@ -1679,22 +1834,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       if (!dateColumn || !valueColumn) return null;
       try {
         if (!pid) return null;
-        const datasetId = get().backendDatasetIds[pid];
+        const datasetId = resolveDatasetId(project, get().backendDatasetIds);
         if (!datasetId) return { error: "Dataset not uploaded" };
-        const preview = await api.getDatasetPreview(datasetId, 100);
-        // Map to { dates: [], values: [] }
-        const rows = preview.rows || [];
-        const sortedRows = [...rows].sort((a, b) => {
-          const da = new Date(a[dateColumn]).getTime();
-          const db = new Date(b[dateColumn]).getTime();
-          return da - db;
-        });
-        return {
-          dates: sortedRows.map(r => r[dateColumn]),
-          values: sortedRows.map(r => Number(r[valueColumn])),
-        };
-      } catch (e) {
-        return null;
+        return await api.getTimeSeries(datasetId, dateColumn, valueColumn);
+      } catch (e: any) {
+        return { error: e?.message || "Failed to compute time series" };
       }
     }
 

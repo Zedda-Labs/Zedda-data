@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from database import create_tables
 from storage import ensure_buckets_exist
-from routers import datasets, training, inference, export
+from routers import projects, datasets, training, inference, export
 
 # ============================================================
 # LOGGING
@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await training.wait_for_active_jobs()
     logger.info("AutoSage Core Engine shutting down.")
 
 
@@ -91,7 +92,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -103,6 +104,7 @@ app.add_middleware(
 # ROUTERS
 # ============================================================
 
+app.include_router(projects.router)
 app.include_router(datasets.router)
 app.include_router(training.router)
 app.include_router(inference.router)
