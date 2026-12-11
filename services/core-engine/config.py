@@ -3,9 +3,8 @@ AutoSage Core Engine — Configuration
 Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
-import os
 
 
 class Settings(BaseSettings):
@@ -13,6 +12,7 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 8000
     ENV: str = "development"
+    PUBLIC_API_URL: str = "http://localhost:8000"
     SECRET_KEY: str = "change-me-to-a-long-random-secret-key"
 
     # Database
@@ -45,10 +45,11 @@ class Settings(BaseSettings):
     def is_development(self) -> bool:
         return self.ENV == "development"
 
-    class Config:
-        env_file = ".env"
-        env_file_encoding = "utf-8"
-        extra = "ignore"
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
 
 settings = Settings()

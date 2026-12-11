@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Wand2, Loader2, Plus, Trash2, Play, History, FileText, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
@@ -26,29 +26,34 @@ const STEP_LABELS: Record<CleaningStepType, string> = {
 export function RefineStage() {
   const { currentProjectId, projects, autoClean, applyCleaning, backendDatasetIds } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
-  const [preview, setPreview] = useState<{ rows: any[]; columns: string[] } | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [previewState, setPreviewState] = useState<{ datasetId: string; seq: number; rows: any[]; columns: string[] } | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [showAddStep, setShowAddStep] = useState(false);
 
   const datasetId = currentProjectId ? (backendDatasetIds[currentProjectId] || project?.source?.id) : undefined;
-
-  const loadPreview = useCallback(() => {
-    if (!datasetId) return;
-    setLoading(true);
-    api.getDatasetPreview(datasetId, 25)
-      .then(p => {
-        setPreview({ columns: p.columns, rows: p.rows });
-      })
-      .catch(console.error)
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [datasetId]);
+  const preview = previewState && previewState.datasetId === datasetId ? previewState : null;
+  const currentKey = datasetId ? `${datasetId}:${refreshSeq}` : null;
+  const loading = Boolean(datasetId) &&
+    (!previewState || previewState.datasetId !== datasetId || previewState.seq !== refreshSeq) &&
+    failedKey !== currentKey;
 
   useEffect(() => {
-    loadPreview();
-  }, [loadPreview]);
+    if (!datasetId) return;
+    let active = true;
+    const seq = refreshSeq;
+    const key = `${datasetId}:${seq}`;
+    api.getDatasetPreview(datasetId, 25)
+      .then(p => {
+        if (active) setPreviewState({ datasetId, seq, columns: p.columns, rows: p.rows });
+      })
+      .catch(err => {
+        console.error(err);
+        if (active) setFailedKey(key);
+      });
+    return () => { active = false; };
+  }, [datasetId, refreshSeq]);
 
   if (!project || !project.profile) {
     return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
@@ -59,7 +64,7 @@ export function RefineStage() {
     try {
       await autoClean();
       toast.success("Auto-cleaning applied");
-      setTimeout(loadPreview, 200);
+      setTimeout(() => setRefreshSeq(s => s + 1), 200);
     } catch (e: any) {
       toast.error(`Auto-clean failed: ${e?.message || e}`);
     } finally {
@@ -101,7 +106,7 @@ export function RefineStage() {
             try {
               await applyCleaning([step]);
               setShowAddStep(false);
-              setTimeout(loadPreview, 200);
+              setTimeout(() => setRefreshSeq(s => s + 1), 200);
             } catch (e: any) {
               toast.error(`Step failed: ${e?.message || e}`);
             } finally {
@@ -118,7 +123,7 @@ export function RefineStage() {
         <div className="border border-dashed border-stone-300 rounded-md p-6 text-center">
           <Wand2 className="w-6 h-6 mx-auto text-stone-300 mb-2" />
           <p className="text-sm text-stone-600">No cleaning applied yet</p>
-          <p className="text-xs text-stone-400 mt-1">Click "Run Auto-Clean" to apply recommended steps automatically, or add a manual step.</p>
+          <p className="text-xs text-stone-400 mt-1">Click &quot;Run Auto-Clean&quot; to apply recommended steps automatically, or add a manual step.</p>
         </div>
       )}
 
@@ -244,13 +249,13 @@ function ManualStepBuilder({
   const [newType, setNewType] = useState("float");
   const [reason, setReason] = useState("");
 
-  const columns = project.profile?.columns || [];
-  const numericCols = columns.filter((c: any) => c.type === "integer" || c.type === "float");
-  const catCols = columns.filter((c: any) => c.type === "categorical" || c.type === "text");
-
-  useEffect(() => {
-    if (columns.length > 0 && !column) setColumn(columns[0].name);
-  }, [columns]);
+  const columns = useMemo(
+    () => project.profile?.columns || [],
+    [project.profile?.columns]
+  );
+  const activeColumn = columns.some((c: any) => c.name === column)
+    ? column
+    : (columns[0]?.name || "");
 
   const buildStep = (): CleaningStep => {
     const params: any = {};
@@ -261,11 +266,11 @@ function ManualStepBuilder({
     if (type === "clip_outliers") params.method = method;
     if (type === "fix_invalid") params.invalid_values = ["", "NA", "N/A", "null", "NULL", "None", "?"];
 
-    const description = `${STEP_LABELS[type]}${column ? ` on "${column}"` : ""}`;
+    const description = `${STEP_LABELS[type]}${activeColumn ? ` on "${activeColumn}"` : ""}`;
     return {
       id: `manual_${Date.now()}`,
       type,
-      column: ["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) ? column : undefined,
+      column: ["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) ? activeColumn : undefined,
       params,
       description,
       reason: reason || "Manual step",
@@ -299,7 +304,7 @@ function ManualStepBuilder({
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Column</label>
             <select
-              value={column}
+              value={activeColumn}
               onChange={e => setColumn(e.target.value)}
               className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
             >

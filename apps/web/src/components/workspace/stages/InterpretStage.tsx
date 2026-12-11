@@ -17,34 +17,31 @@ export function InterpretStage() {
 
   const training = project?.trainingRun;
   const trainedModels = training?.models.filter(m => m.status === "trained") || [];
-
-  useEffect(() => {
-    if (trainedModels.length > 0 && !selectedModelId) {
-      // default to best model
-      const best = trainedModels.find(m => m.isBest) || trainedModels[0];
-      setSelectedModelId(best.id);
-    }
-  }, [trainedModels]);
+  const defaultModelId = (trainedModels.find(m => m.isBest) || trainedModels[0])?.id || "";
+  const activeModelId =
+    selectedModelId && trainedModels.some(m => m.id === selectedModelId)
+      ? selectedModelId
+      : defaultModelId;
 
   // auto-run explainability when model is selected
   useEffect(() => {
-    if (!selectedModelId || !training) return;
-    const existing = project?.explainability?.[selectedModelId];
+    if (!activeModelId || !training) return;
+    const existing = project?.explainability?.[activeModelId];
     if (existing) return;
-    const model = trainedModels.find(m => m.id === selectedModelId);
+    const model = trainedModels.find(m => m.id === activeModelId);
     if (!model) return;
     (async () => {
       setLoading(true);
       await runExplainability(model.id, model.modelKey, training.problemType);
       setLoading(false);
     })();
-  }, [selectedModelId, training, project?.explainability]);
+  }, [activeModelId, training, project?.explainability, trainedModels, runExplainability]);
 
   if (!project || !training) {
     return <div className="text-sm text-stone-500">Train a model first.</div>;
   }
 
-  const explainability = project.explainability?.[selectedModelId];
+  const explainability = project.explainability?.[activeModelId];
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -56,7 +53,7 @@ export function InterpretStage() {
         <div className="flex items-center gap-2">
           <label className="text-xs text-stone-500">Model:</label>
           <select
-            value={selectedModelId}
+            value={activeModelId}
             onChange={e => setSelectedModelId(e.target.value)}
             className="text-xs px-2 py-1 border border-stone-300 rounded"
           >

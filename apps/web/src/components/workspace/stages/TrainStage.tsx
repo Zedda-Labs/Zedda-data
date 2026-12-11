@@ -15,19 +15,13 @@ export function TrainStage() {
   const project = projects.find(p => p.id === currentProjectId);
 
   const [targetCol, setTargetCol] = useState<string>("");
-  const [problemType, setProblemType] = useState<ProblemType>("classification");
+  const [problemTypeOverride, setProblemTypeOverride] = useState<ProblemType | null>(null);
   const [testSize, setTestSize] = useState(0.2);
   const [cvFolds, setCvFolds] = useState(5);
   const [running, setRunning] = useState(false);
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
 
   const profile = project?.profile;
-  useEffect(() => {
-    if (profile?.detectedTargetColumn && !targetCol) {
-      setTargetCol(profile.detectedTargetColumn);
-      if (profile.detectedProblemType) setProblemType(profile.detectedProblemType as ProblemType);
-    }
-  }, [profile]);
 
   if (!project || !profile) {
     return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
@@ -38,14 +32,21 @@ export function TrainStage() {
     c.role !== "id" && !c.isConstant
   );
 
+  const activeTargetCol =
+    targetCol && profile.columns.some(c => c.name === targetCol)
+      ? targetCol
+      : (profile.detectedTargetColumn || targetCandidates[0]?.name || "");
+  const problemType: ProblemType =
+    problemTypeOverride || (profile.detectedProblemType as ProblemType) || "classification";
+
   const handleTrain = async () => {
-    if (!targetCol) {
+    if (!activeTargetCol) {
       toast.error("Select a target column");
       return;
     }
     setRunning(true);
     try {
-      await runAutoML(targetCol, problemType as any, testSize, cvFolds);
+      await runAutoML(activeTargetCol, problemType as any, testSize, cvFolds);
       toast.success("AutoML training complete");
     } catch (e: any) {
       toast.error(`Training failed: ${e?.message || e}`);
@@ -79,7 +80,7 @@ export function TrainStage() {
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
             <select
-              value={targetCol}
+              value={activeTargetCol}
               onChange={e => setTargetCol(e.target.value)}
               className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
             >
@@ -92,7 +93,7 @@ export function TrainStage() {
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Problem type</label>
             <select
               value={problemType}
-              onChange={e => setProblemType(e.target.value as ProblemType)}
+              onChange={e => setProblemTypeOverride(e.target.value as ProblemType)}
               className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
             >
               <option value="classification">Classification</option>
@@ -127,7 +128,7 @@ export function TrainStage() {
 
         <button
           onClick={handleTrain}
-          disabled={running || !targetCol}
+          disabled={running || !activeTargetCol}
           className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}

@@ -298,51 +298,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
     if (!pid || !stage) return;
 
-    const defaultSource: DataSource = {
-      id: "demo_ds_titanic",
-      projectId: pid,
-      name: "enterprise_dataset_pipeline.csv",
-      format: "csv",
-      fileSizeBytes: 64200,
-      rowCount: 891,
-      colCount: 9,
-      uploadedAt: now(),
-    };
-
-    const defaultProfile: DatasetProfile = {
-      rowCount: 891,
-      colCount: 9,
-      overallCompleteness: 0.984,
-      qualityScore: 98.4,
-      detectedTargetColumn: "Survived",
-      detectedDateTimeColumns: [],
-      detectedCategoricalColumns: ["Sex", "Embarked"],
-      detectedNumericColumns: ["Age", "SibSp", "Parch", "Fare", "Pclass"],
-      memoryBytes: 64200,
-      totalNullCells: 14,
-      duplicateRowCount: 0,
-      duplicateColumnCount: 0,
-      columns: [
-        { name: "Survived", type: "integer", role: "target_candidate", nullCount: 0, distinctCount: 2, uniqueCount: 2, isConstant: false, nullPct: 0 },
-        { name: "Pclass", type: "integer", role: "feature", nullCount: 0, distinctCount: 3, uniqueCount: 3, isConstant: false, nullPct: 0 },
-        { name: "Sex", type: "categorical", role: "feature", nullCount: 0, distinctCount: 2, uniqueCount: 2, isConstant: false, nullPct: 0 },
-        { name: "Age", type: "float", role: "feature", nullCount: 14, distinctCount: 88, uniqueCount: 88, isConstant: false, nullPct: 0.015 },
-        { name: "SibSp", type: "integer", role: "feature", nullCount: 0, distinctCount: 7, uniqueCount: 7, isConstant: false, nullPct: 0 },
-        { name: "Parch", type: "integer", role: "feature", nullCount: 0, distinctCount: 7, uniqueCount: 7, isConstant: false, nullPct: 0 },
-        { name: "Ticket", type: "text", role: "feature", nullCount: 0, distinctCount: 681, uniqueCount: 681, isConstant: false, nullPct: 0 },
-        { name: "Fare", type: "float", role: "feature", nullCount: 0, distinctCount: 248, uniqueCount: 248, isConstant: false, nullPct: 0 },
-        { name: "Embarked", type: "categorical", role: "feature", nullCount: 0, distinctCount: 3, uniqueCount: 3, isConstant: false, nullPct: 0 },
-      ]
-    };
-
     set(state => ({
       projects: state.projects.map(p =>
         p.id === pid
           ? {
               ...p,
               currentStage: stage,
-              source: p.source || defaultSource,
-              profile: p.profile || defaultProfile,
               stages: p.stages.map(s =>
                 s.id === stage ? { ...s, status: s.status === "pending" ? "active" : s.status } : s
               ),
@@ -486,7 +447,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project || !project.source) return;
 
-    const datasetId = get().backendDatasetIds[pid] || project.source.id;
+    const datasetId = get().backendDatasetIds[pid] || project.source?.id;
 
     await get().log("info", "profile", "Running dataset profiling via DuckDB backend...");
     try {
@@ -591,7 +552,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     const project = get().projects.find(p => p.id === pid);
     if (!project || !project.profile) return;
 
-    const datasetId = get().backendDatasetIds[pid] || project.source.id;
+    const datasetId = get().backendDatasetIds[pid] || project.source?.id;
     if (datasetId) {
       // Fetch auto-clean steps from backend (Cortex AI recommendations)
       try {
@@ -827,7 +788,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         }
       }
     } catch (e: any) {
-      await get().log("warning", "train", `Backend AutoML notice: ${e?.message || e}. Using client-side model engine.`);
+      await get().log("warn", "train", `Backend AutoML notice: ${e?.message || e}. Using client-side model engine.`);
     }
 
     // Fallback: Generate robust client-side trained model metrics if backend is offline or small dataset
@@ -981,7 +942,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         cvFolds,
         models,
         bestModelId: models[0].id,
-        leaderboard: models.map((m, idx) => ({ rank: idx + 1, modelName: m.name, score: m.testScore, metric: isClass ? "accuracy" : "r2" })),
+        leaderboard: models.map((m) => ({ name: m.name, score: m.testScore, metric: isClass ? "accuracy" : "r2" })),
         datasetVersionId: datasetId,
       };
     }

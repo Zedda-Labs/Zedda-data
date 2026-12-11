@@ -153,7 +153,7 @@ export function EvolveStage() {
         <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500 mb-2" />
         <p className="text-sm font-medium">Workflow complete</p>
         <p className="text-xs text-stone-500 mt-1">
-          You've reached the end of AutoSage's automated workflow. Your model is deployed and being monitored.
+          You&apos;ve reached the end of AutoSage&apos;s automated workflow. Your model is deployed and being monitored.
           The system will continue to learn and recommend improvements over time.
         </p>
         <div className="mt-3 flex justify-center gap-2">

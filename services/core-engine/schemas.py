@@ -3,7 +3,7 @@ AutoSage Core Engine — Pydantic Request/Response Schemas
 Used by FastAPI routes for request validation and response serialization.
 """
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
@@ -47,8 +47,7 @@ class ProjectResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================
@@ -67,8 +66,7 @@ class DatasetResponse(BaseModel):
     col_count: int
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ProfileResponse(BaseModel):
@@ -158,8 +156,7 @@ class TrainingRunResponse(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================
@@ -180,8 +177,7 @@ class DeploymentResponse(BaseModel):
     created_at: datetime
     curl_example: str
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PredictRequest(BaseModel):
@@ -210,8 +206,7 @@ class DriftReportResponse(BaseModel):
     recommendation: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # ============================================================

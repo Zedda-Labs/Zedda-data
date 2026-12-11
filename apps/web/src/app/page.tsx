@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useAutoSage, STAGE_NAMES } from "@/lib/store";
 import type { Project } from "@/lib/types";
 import { WorkflowRail } from "@/components/workspace/WorkflowRail";
@@ -33,8 +33,10 @@ import { cn } from "@/lib/utils";
 
 type WorkspaceTab = "home" | "mlops";
 
+const subscribeNoop = () => () => {};
+
 export default function Home() {
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("home");
   const [cortexOpen, setCortexOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(false);
@@ -55,7 +57,6 @@ export default function Home() {
   } = useAutoSage();
 
   useEffect(() => {
-    setMounted(true);
     bootstrap();
   }, [bootstrap]);
 

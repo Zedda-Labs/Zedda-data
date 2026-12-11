@@ -3,6 +3,8 @@ AutoSage Core Engine — Database Layer
 Uses SQLAlchemy 2.0 async with PostgreSQL (production) or SQLite (local dev).
 """
 
+from typing import AsyncGenerator
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
 from sqlalchemy.pool import StaticPool
@@ -27,6 +29,13 @@ engine = create_async_engine(
     **_engine_kwargs,
 )
 
+if _is_sqlite:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
 # Session factory
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -40,7 +49,7 @@ class Base(DeclarativeBase):
     pass
 
 
-async def get_db() -> AsyncSession:
+async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     FastAPI dependency — yields an async DB session per request.
     Usage:

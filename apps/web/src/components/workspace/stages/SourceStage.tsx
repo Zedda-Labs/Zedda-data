@@ -99,7 +99,7 @@ export function SourceStage() {
 
       {/* Sample datasets */}
       <div className="border border-stone-200 rounded-md p-4 space-y-2">
-        <p className="text-xs font-medium text-stone-700">Don't have a dataset handy? Try a built-in sample:</p>
+        <p className="text-xs font-medium text-stone-700">Don&apos;t have a dataset handy? Try a built-in sample:</p>
         <div className="flex flex-wrap gap-2">
           <SampleButton
             label="Titanic (classification)"
