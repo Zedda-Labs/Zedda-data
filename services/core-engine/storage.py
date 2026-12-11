@@ -47,8 +47,15 @@ def _get_s3_client():
     return boto3.client("s3", **kwargs)
 
 
+def _s3_configured() -> bool:
+    return bool(settings.S3_ENDPOINT_URL and settings.S3_ENDPOINT_URL.strip())
+
+
 def ensure_buckets_exist():
     """Create required S3/MinIO buckets on startup if reachable (non-blocking)."""
+    if not _s3_configured():
+        logger.info("S3_ENDPOINT_URL unset — using local disk storage")
+        return
     try:
         client = _get_s3_client()
         for bucket in [settings.S3_BUCKET_DATASETS, settings.S3_BUCKET_MODELS]:
@@ -71,52 +78,59 @@ def upload_file(
     content_type: str = "application/octet-stream",
 ) -> str:
     """
-    Upload bytes to S3/MinIO if available, or local disk fallback.
+    Upload bytes to S3/MinIO if configured and available, or local disk fallback.
     """
-    # Try S3/MinIO first
-    try:
-        client = _get_s3_client()
-        client.put_object(
-            Bucket=bucket,
-            Key=object_key,
-            Body=file_bytes,
-            ContentType=content_type,
-        )
-        logger.info(f"Uploaded object to S3: s3://{bucket}/{object_key}")
-        return object_key
-    except (EndpointConnectionError, BotoCoreError, Exception):
-        # Fallback to local disk storage
-        local_path = _get_local_storage_dir() / bucket / object_key
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(local_path, "wb") as f:
-            f.write(file_bytes)
-        logger.info(f"Uploaded object to local storage: {local_path}")
-        return object_key
+    if _s3_configured():
+        try:
+            client = _get_s3_client()
+            client.put_object(
+                Bucket=bucket,
+                Key=object_key,
+                Body=file_bytes,
+                ContentType=content_type,
+            )
+            logger.info(f"Uploaded object to S3: s3://{bucket}/{object_key}")
+            return object_key
+        except (EndpointConnectionError, BotoCoreError, Exception):
+            pass
+
+    local_path = _get_local_storage_dir() / bucket / object_key
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(local_path, "wb") as f:
+        f.write(file_bytes)
+    logger.info(f"Uploaded object to local storage: {local_path}")
+    return object_key
 
 
 def download_file(bucket: str, object_key: str) -> bytes:
     """
-    Download file bytes from S3/MinIO if available, or local disk fallback.
+    Download file bytes from S3/MinIO if configured and available, or local disk fallback.
     """
-    try:
-        client = _get_s3_client()
-        response = client.get_object(Bucket=bucket, Key=object_key)
-        return response["Body"].read()
-    except (EndpointConnectionError, BotoCoreError, Exception):
-        # Fallback to local disk storage
-        local_path = _get_local_storage_dir() / bucket / object_key
-        if local_path.exists():
-            with open(local_path, "rb") as f:
-                return f.read()
-        raise FileNotFoundError(f"Object not found in local storage: {object_key}")
+    if _s3_configured():
+        try:
+            client = _get_s3_client()
+            response = client.get_object(Bucket=bucket, Key=object_key)
+            return response["Body"].read()
+        except (EndpointConnectionError, BotoCoreError, Exception):
+            pass
+
+    local_path = _get_local_storage_dir() / bucket / object_key
+    if local_path.exists():
+        with open(local_path, "rb") as f:
+            return f.read()
+    raise FileNotFoundError(f"Object not found in local storage: {object_key}")
 
 
 def delete_file(bucket: str, object_key: str) -> None:
     """Delete a file from S3/MinIO or local disk."""
-    try:
-        client = _get_s3_client()
-        client.delete_object(Bucket=bucket, Key=object_key)
-    except Exception:
-        local_path = _get_local_storage_dir() / bucket / object_key
-        if local_path.exists():
-            local_path.unlink()
+    if _s3_configured():
+        try:
+            client = _get_s3_client()
+            client.delete_object(Bucket=bucket, Key=object_key)
+            return
+        except Exception:
+            pass
+
+    local_path = _get_local_storage_dir() / bucket / object_key
+    if local_path.exists():
+        local_path.unlink()

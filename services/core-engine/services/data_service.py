@@ -8,6 +8,7 @@ This service completely replaces the browser-side Pyodide WASM engine.
 
 import io
 import os
+import re
 import uuid
 import tempfile
 import logging
@@ -16,6 +17,7 @@ from typing import Optional, List, Dict, Any, Tuple
 
 import duckdb
 import polars as pl
+import pandas as pd
 import numpy as np
 
 logger = logging.getLogger(__name__)
@@ -64,9 +66,16 @@ def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
 
     try:
         if fmt == "csv":
-            df = pl.read_csv(tmp_path, infer_schema_length=5000, ignore_errors=True)
+            try:
+                df = pl.read_csv(tmp_path, infer_schema_length=10000, try_parse_dates=True)
+            except UnicodeDecodeError:
+                df = pl.read_csv(
+                    tmp_path,
+                    infer_schema_length=10000,
+                    try_parse_dates=True,
+                    encoding="utf8-lossy",
+                )
         elif fmt == "excel":
-            # Polars reads Excel via openpyxl
             df = pl.read_excel(tmp_path, engine="openpyxl")
         elif fmt == "parquet":
             df = pl.read_parquet(tmp_path)
@@ -77,8 +86,16 @@ def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
     finally:
         os.unlink(tmp_path)
 
-    # Normalize column names to strings without special chars
-    df = df.rename({col: col.strip().replace(" ", "_") for col in df.columns})
+    # Normalize and deduplicate column names safely
+    seen: Dict[str, int] = {}
+    new_names: List[str] = []
+    for col in df.columns:
+        base = re.sub(r"\s+", "_", str(col).strip()) or "column"
+        count = seen.get(base, 0) + 1
+        seen[base] = count
+        unique_name = base if count == 1 else f"{base}_{count}"
+        new_names.append(unique_name)
+    df.columns = new_names
     return df
 
 
@@ -88,16 +105,17 @@ def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
 
 def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
     """
-    Compute a complete DatasetProfile from a Polars DataFrame using DuckDB SQL.
+    Compute a complete DatasetProfile from a Polars DataFrame.
     Returns a JSON-serializable dictionary matching the AutoSage ProfileResponse schema.
     """
     n_rows, n_cols = df.shape
-
-    # Register the Polars DataFrame with DuckDB for SQL querying
-    conn = duckdb.connect()
-    conn.register("df", df)
-
     columns_profile = []
+
+    numeric_dtypes = (
+        pl.Int8, pl.Int16, pl.Int32, pl.Int64,
+        pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+        pl.Float32, pl.Float64,
+    )
 
     for col in df.columns:
         col_data = df[col]
@@ -108,13 +126,24 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
         unique_count = col_data.n_unique()
         unique_pct = unique_count / n_rows if n_rows > 0 else 0.0
         is_constant = unique_count <= 1
-        is_high_card = unique_count > min(0.9 * n_rows, 10000)
+        is_high_card = n_rows > 0 and unique_count > min(0.9 * n_rows, 10000)
         is_low_card = unique_count <= 20 and not is_constant
+
+        inferred_type = _infer_column_type(col_data, dtype, unique_count, n_rows)
+        is_float = col_data.dtype in (pl.Float32, pl.Float64)
+        name_lower = col.lower()
+        looks_like_id = name_lower == "id" or name_lower.endswith("_id") or "uuid" in name_lower
+        is_primary_key = bool(
+            null_count == 0
+            and unique_count == n_rows
+            and not is_float
+            and ((looks_like_id and n_rows >= 5) or (n_rows >= 20 and is_high_card))
+        )
 
         col_profile: Dict[str, Any] = {
             "name": col,
             "dtype": dtype,
-            "type": _infer_column_type(col_data, dtype, unique_count, n_rows),
+            "type": inferred_type,
             "role": "feature",
             "nonNull": int(non_null),
             "nullCount": int(null_count),
@@ -124,42 +153,77 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
             "isConstant": bool(is_constant),
             "isHighCardinality": bool(is_high_card),
             "isLowCardinality": bool(is_low_card),
-            "isPrimaryKey": bool(is_high_card and null_count == 0 and unique_count == n_rows),
+            "isPrimaryKey": is_primary_key,
             "isForeignKeyCandidate": False,
             "memoryBytes": col_data.estimated_size(),
             "issues": [],
             "sample": _safe_sample(col_data),
         }
 
-        # Numeric stats
-        if col_data.dtype in (pl.Int8, pl.Int16, pl.Int32, pl.Int64,
-                               pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
-                               pl.Float32, pl.Float64):
+        # Numeric stats & real 20-bin histogram
+        if col_data.dtype in numeric_dtypes:
             valid = col_data.drop_nulls()
             if len(valid) > 0:
+                min_v = _safe_float(valid.min())
+                max_v = _safe_float(valid.max())
                 col_profile.update({
-                    "min": _safe_float(valid.min()),
-                    "max": _safe_float(valid.max()),
+                    "min": min_v,
+                    "max": max_v,
                     "mean": _safe_float(valid.mean()),
                     "median": _safe_float(valid.median()),
                     "std": _safe_float(valid.std()),
                     "q25": _safe_float(valid.quantile(0.25)),
                     "q75": _safe_float(valid.quantile(0.75)),
                 })
+                try:
+                    arr = valid.to_numpy().astype(float)
+                    arr = arr[np.isfinite(arr)]
+                    if len(arr) > 0:
+                        if float(np.min(arr)) == float(np.max(arr)):
+                            col_profile["histogram"] = {
+                                "bins": [round(float(arr[0]), 4)],
+                                "counts": [int(len(arr))],
+                            }
+                        else:
+                            n_bins = min(20, max(2, int(unique_count)))
+                            counts, edges = np.histogram(arr, bins=n_bins)
+                            col_profile["histogram"] = {
+                                "bins": [round(float(b), 4) for b in edges[:-1]],
+                                "edges": [round(float(b), 4) for b in edges],
+                                "counts": [int(c) for c in counts],
+                            }
+                except Exception:
+                    pass
 
-        # Categorical stats — top value counts
-        elif col_data.dtype == pl.Utf8 or is_low_card:
+        # Categorical/low-cardinality value counts (independently of numeric branch!)
+        if inferred_type in ("categorical", "boolean", "text") or unique_count <= 25:
             try:
                 counts = (
-                    df.group_by(col)
+                    df.select(pl.col(col))
+                    .drop_nulls()
+                    .group_by(col)
                     .agg(pl.len().alias("count"))
                     .sort("count", descending=True)
-                    .head(10)
+                    .head(15)
                 )
-                col_profile["topValues"] = [
+                top_vals = [
                     {"value": str(r[col]), "count": int(r["count"])}
                     for r in counts.iter_rows(named=True)
                 ]
+                if top_vals:
+                    col_profile["topValues"] = top_vals
+                    col_profile["valueCounts"] = {v["value"]: v["count"] for v in top_vals}
+            except Exception:
+                pass
+
+        # Datetime bounds
+        if inferred_type == "datetime":
+            col_profile["role"] = "datetime"
+            try:
+                parsed_dt = _coerce_datetime_series(col_data).drop_nulls()
+                if len(parsed_dt) > 0:
+                    col_profile["minDate"] = str(parsed_dt.min())
+                    col_profile["maxDate"] = str(parsed_dt.max())
             except Exception:
                 pass
 
@@ -174,13 +238,24 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
 
         columns_profile.append(col_profile)
 
+    # Duplicate columns detection (identical exact sequences)
+    duplicate_col_count = 0
+    if n_cols > 1:
+        seen_signatures = set()
+        for col in df.columns:
+            sig = tuple(df[col].to_list())
+            if sig in seen_signatures:
+                duplicate_col_count += 1
+            else:
+                seen_signatures.add(sig)
+
     # Overall stats
     total_cells = n_rows * n_cols
     total_nulls = sum(c["nullCount"] for c in columns_profile)
     completeness = 1.0 - (total_nulls / total_cells) if total_cells > 0 else 1.0
     quality_score = _compute_quality_score(df, columns_profile, completeness)
 
-    # Correlations (numeric columns only, sampled for performance)
+    # Correlations (numeric columns only, pairwise without fake 0 fill)
     correlations = _compute_correlations(df, max_cols=20)
 
     # Detect target column and problem type
@@ -191,7 +266,7 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
         "colCount": int(n_cols),
         "memoryBytes": int(df.estimated_size()),
         "duplicateRowCount": int(df.is_duplicated().sum()),
-        "duplicateColumnCount": 0,
+        "duplicateColumnCount": int(duplicate_col_count),
         "totalNullCells": int(total_nulls),
         "totalCells": int(total_cells),
         "overallCompleteness": round(completeness, 4),
@@ -233,34 +308,68 @@ def apply_cleaning_steps(
                     df = df.drop(col)
                     log.append(f"Dropped column: {col}")
 
+            elif step_type == "drop_row":
+                if col and col in df.columns:
+                    before = len(df)
+                    condition = params.get("condition", "isnull")
+                    target_val = params.get("value")
+                    if condition == "isnull" or target_val is None:
+                        df = df.filter(pl.col(col).is_not_null())
+                    elif condition == "eq":
+                        df = df.filter(pl.col(col) != target_val)
+                    elif condition == "neq":
+                        df = df.filter(pl.col(col) == target_val)
+                    elif condition == "gt":
+                        df = df.filter(pl.col(col) <= target_val)
+                    elif condition == "lt":
+                        df = df.filter(pl.col(col) >= target_val)
+                    log.append(f"Dropped {before - len(df)} rows matching rule on '{col}'")
+
             elif step_type == "fill_missing":
                 strategy = params.get("strategy", "mean")
                 value = params.get("value")
                 if col and col in df.columns:
                     series = df[col]
-                    if strategy == "mean" and series.dtype in (pl.Float32, pl.Float64, pl.Int32, pl.Int64):
-                        fill_val = series.mean()
-                    elif strategy == "median" and series.dtype in (pl.Float32, pl.Float64, pl.Int32, pl.Int64):
-                        fill_val = series.median()
-                    elif strategy == "mode":
-                        mode_vals = series.drop_nulls().mode()
-                        fill_val = mode_vals[0] if len(mode_vals) > 0 else None
-                    elif strategy == "constant":
-                        fill_val = value
+                    numeric_types = (
+                        pl.Int8, pl.Int16, pl.Int32, pl.Int64,
+                        pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+                        pl.Float32, pl.Float64,
+                    )
+                    if strategy == "ffill":
+                        df = df.with_columns(pl.col(col).forward_fill().alias(col))
+                    elif strategy == "bfill":
+                        df = df.with_columns(pl.col(col).backward_fill().alias(col))
                     else:
-                        fill_val = series.mean() if series.dtype in (pl.Float32, pl.Float64) else None
+                        if strategy == "mean" and series.dtype in numeric_types:
+                            fill_val = series.mean()
+                        elif strategy == "median" and series.dtype in numeric_types:
+                            fill_val = series.median()
+                        elif strategy == "mode":
+                            mode_vals = series.drop_nulls().mode()
+                            fill_val = mode_vals[0] if len(mode_vals) > 0 else None
+                        elif strategy == "constant":
+                            fill_val = value
+                            if fill_val is None:
+                                fill_val = 0 if series.dtype in numeric_types else "missing"
+                        else:
+                            fill_val = series.mean() if series.dtype in numeric_types else None
 
-                    if fill_val is not None:
-                        df = df.with_columns(df[col].fill_null(fill_val).alias(col))
+                        if fill_val is not None:
+                            df = df.with_columns(df[col].fill_null(pl.lit(fill_val).cast(series.dtype, strict=False)).alias(col))
                     log.append(f"Filled missing in '{col}' with strategy: {strategy}")
 
             elif step_type == "drop_missing":
-                if col:
-                    threshold = params.get("threshold", 0.5)
-                    null_pct = df[col].null_count() / len(df) if len(df) > 0 else 0
-                    if null_pct > threshold:
-                        df = df.drop(col)
-                        log.append(f"Dropped column '{col}' ({null_pct:.1%} missing > {threshold:.0%} threshold)")
+                if col and col in df.columns:
+                    threshold = params.get("threshold")
+                    if threshold is not None:
+                        null_pct = df[col].null_count() / len(df) if len(df) > 0 else 0
+                        if null_pct > threshold:
+                            df = df.drop(col)
+                            log.append(f"Dropped column '{col}' ({null_pct:.1%} missing > {threshold:.0%} threshold)")
+                    else:
+                        before = len(df)
+                        df = df.filter(pl.col(col).is_not_null())
+                        log.append(f"Dropped {before - len(df)} rows with missing '{col}'")
                 else:
                     before = len(df)
                     df = df.drop_nulls()
@@ -268,25 +377,77 @@ def apply_cleaning_steps(
 
             elif step_type == "remove_duplicates":
                 before = len(df)
-                df = df.unique()
+                df = df.unique(maintain_order=True)
                 log.append(f"Removed {before - len(df)} duplicate rows")
+
+            elif step_type == "convert_type":
+                new_type = str(params.get("new_type", "float")).lower()
+                if col and col in df.columns:
+                    type_map = {
+                        "float": pl.Float64,
+                        "int": pl.Int64,
+                        "integer": pl.Int64,
+                        "str": pl.Utf8,
+                        "string": pl.Utf8,
+                        "bool": pl.Boolean,
+                        "boolean": pl.Boolean,
+                    }
+                    target_dtype = type_map.get(new_type, pl.Float64)
+                    df = df.with_columns(pl.col(col).cast(target_dtype, strict=False).alias(col))
+                    log.append(f"Converted '{col}' to {new_type}")
+
+            elif step_type == "parse_datetime":
+                if col and col in df.columns:
+                    parsed = _coerce_datetime_series(df[col])
+                    df = df.with_columns(parsed.alias(col))
+                    log.append(f"Parsed '{col}' as datetime")
+
+            elif step_type == "encode_categorical":
+                method = params.get("method", "label")
+                if col and col in df.columns:
+                    if method == "one_hot":
+                        df = df.to_dummies(columns=[col])
+                        log.append(f"One-hot encoded '{col}'")
+                    else:
+                        uniq = sorted([str(v) for v in df[col].drop_nulls().unique().to_list()])
+                        mapping = {val: idx for idx, val in enumerate(uniq)}
+                        df = df.with_columns(
+                            pl.col(col).cast(pl.Utf8).replace(mapping, default=None).cast(pl.Int64, strict=False).alias(col)
+                        )
+                        log.append(f"Label encoded '{col}' ({len(mapping)} categories)")
+
+            elif step_type == "scale_numeric":
+                method = params.get("method", "standard")
+                if col and col in df.columns:
+                    s = df[col].cast(pl.Float64, strict=False)
+                    if method == "minmax":
+                        mn, mx = s.min(), s.max()
+                        if mn is not None and mx is not None and mx > mn:
+                            df = df.with_columns(((s - mn) / (mx - mn)).alias(col))
+                            log.append(f"Min-Max scaled '{col}'")
+                    else:
+                        mu, sigma = s.mean(), s.std()
+                        if sigma is not None and sigma > 0:
+                            df = df.with_columns(((s - mu) / sigma).alias(col))
+                            log.append(f"Standardized '{col}'")
 
             elif step_type == "clip_outliers":
                 method = params.get("method", "iqr")
                 if col and col in df.columns:
                     series = df[col]
-                    if series.dtype in (pl.Float32, pl.Float64, pl.Int32, pl.Int64):
+                    if series.dtype in (pl.Int8, pl.Int16, pl.Int32, pl.Int64, pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64, pl.Float32, pl.Float64):
                         if method == "iqr":
                             q25 = series.quantile(0.25)
                             q75 = series.quantile(0.75)
-                            iqr = q75 - q25
-                            low, high = q25 - 1.5 * iqr, q75 + 1.5 * iqr
-                            df = df.with_columns(df[col].clip(low, high).alias(col))
-                            log.append(f"Clipped outliers in '{col}' using IQR method")
+                            if q25 is not None and q75 is not None:
+                                iqr = q75 - q25
+                                low, high = q25 - 1.5 * iqr, q75 + 1.5 * iqr
+                                df = df.with_columns(df[col].clip(low, high).alias(col))
+                                log.append(f"Clipped outliers in '{col}' using IQR method")
                         elif method == "zscore":
                             mean = series.mean()
                             std = series.std()
-                            if std and std > 0:
+                            if std and std > 0 and mean is not None:
                                 low = mean - 3 * std
                                 high = mean + 3 * std
                                 df = df.with_columns(df[col].clip(low, high).alias(col))
@@ -376,9 +537,48 @@ def get_preview(df: pl.DataFrame, max_rows: int = 50) -> Dict[str, Any]:
     }
 
 
+def compute_time_series(
+    df: pl.DataFrame,
+    date_column: str,
+    value_column: str,
+    max_points: int = 300,
+) -> Dict[str, Any]:
+    """Compute a chronologically sorted real time series from the full DataFrame."""
+    if date_column not in df.columns or value_column not in df.columns:
+        raise ValueError(f"Columns '{date_column}' or '{value_column}' not found in dataset")
+
+    dt_series = _coerce_datetime_series(df[date_column])
+    val_series = df[value_column].cast(pl.Float64, strict=False)
+    ts_df = pl.DataFrame({"_dt": dt_series, "_val": val_series}).drop_nulls().sort("_dt")
+
+    if len(ts_df) == 0:
+        return {"dates": [], "values": []}
+
+    # Aggregate duplicates on identical timestamps with mean, keeping chronological order
+    agg_df = ts_df.group_by("_dt", maintain_order=True).agg(pl.col("_val").mean().alias("_val")).sort("_dt")
+    if len(agg_df) > max_points:
+        step = max(1, len(agg_df) // max_points)
+        agg_df = agg_df.gather_every(step)
+
+    return {
+        "dates": [str(d) for d in agg_df["_dt"].to_list()],
+        "values": [_safe_float(v) for v in agg_df["_val"].to_list()],
+    }
+
+
 # ============================================================
 # HELPERS
 # ============================================================
+
+def _coerce_datetime_series(series: pl.Series) -> pl.Series:
+    """Convert Datetime/Date/Utf8 strings into a Polars Datetime series cleanly."""
+    if series.dtype in (pl.Datetime, pl.Date):
+        return series.cast(pl.Datetime)
+    if series.dtype in (pl.Utf8, pl.String):
+        parsed = pd.to_datetime(series.to_pandas(), errors="coerce", format="mixed")
+        return pl.Series(series.name, parsed).cast(pl.Datetime, strict=False)
+    return pl.Series(series.name, [None] * len(series), dtype=pl.Datetime)
+
 
 def _infer_column_type(series: pl.Series, dtype: str, unique_count: int, n_rows: int) -> str:
     dtype_str = dtype.lower()
@@ -393,10 +593,21 @@ def _infer_column_type(series: pl.Series, dtype: str, unique_count: int, n_rows:
     if "date" in dtype_str or "time" in dtype_str:
         return "datetime"
     if "str" in dtype_str or "utf" in dtype_str:
+        valid = series.drop_nulls().head(100)
+        if len(valid) > 0:
+            sample_vals = valid.to_list()
+            # Heuristic: check date-like characters before trying heavy datetime parser
+            date_like = sum(1 for v in sample_vals if isinstance(v, str) and ("-" in v or "/" in v) and any(ch.isdigit() for ch in v))
+            if date_like / len(sample_vals) >= 0.8:
+                parsed = pd.to_datetime(pd.Series(sample_vals), errors="coerce", format="mixed")
+                if parsed.notna().mean() >= 0.8:
+                    return "datetime"
+        name_lower = series.name.lower()
+        looks_like_id = name_lower == "id" or name_lower.endswith("_id") or "uuid" in name_lower
+        if unique_count == n_rows and (n_rows >= 20 or looks_like_id):
+            return "id"
         if unique_count <= 20:
             return "categorical"
-        if unique_count == n_rows:
-            return "id"
         return "text"
     return "unknown"
 
@@ -408,6 +619,8 @@ def _detect_target(columns: List[Dict], df: pl.DataFrame) -> Tuple[Optional[str]
     for col in reversed(columns):
         name = col["name"].lower()
         if any(h in name for h in target_hints):
+            if col["type"] == "float":
+                return col["name"], "regression"
             if col["uniqueCount"] <= 20 and col["type"] in ("integer", "categorical", "boolean"):
                 return col["name"], "classification"
             elif col["type"] in ("integer", "float") and col["uniqueCount"] > 20:
@@ -416,7 +629,7 @@ def _detect_target(columns: List[Dict], df: pl.DataFrame) -> Tuple[Optional[str]
     # Fallback: last numeric column
     for col in reversed(columns):
         if col["type"] in ("integer", "float") and not col.get("isPrimaryKey"):
-            problem = "classification" if col["uniqueCount"] <= 10 else "regression"
+            problem = "classification" if col["type"] != "float" and col["uniqueCount"] <= 10 else "regression"
             return col["name"], problem
 
     return None, None
@@ -456,25 +669,30 @@ def _compute_quality_score(
 
 
 def _compute_correlations(df: pl.DataFrame, max_cols: int = 20) -> List[Dict[str, Any]]:
-    """Compute pairwise Pearson correlations for numeric columns."""
+    """Compute pairwise Pearson correlations for numeric columns using pairwise complete observations."""
+    numeric_dtypes = (
+        pl.Int8, pl.Int16, pl.Int32, pl.Int64,
+        pl.UInt8, pl.UInt16, pl.UInt32, pl.UInt64,
+        pl.Float32, pl.Float64,
+    )
     numeric_cols = [
         c for c in df.columns
-        if df[c].dtype in (pl.Float32, pl.Float64, pl.Int32, pl.Int64, pl.UInt32)
+        if df[c].dtype in numeric_dtypes
     ][:max_cols]
 
     if len(numeric_cols) < 2:
         return []
 
     correlations = []
-    numeric_df = df.select(numeric_cols).fill_null(0)
-    pd_df = numeric_df.to_pandas()
+    # Do NOT fill nulls with 0 — pd.Series.corr natively ignores missing values pairwise
+    pd_df = df.select(numeric_cols).to_pandas()
 
     for i, col_x in enumerate(numeric_cols):
         for col_y in numeric_cols[i + 1:]:
             try:
                 val = pd_df[col_x].corr(pd_df[col_y])
-                if not math.isnan(val):
-                    correlations.append({"x": col_x, "y": col_y, "value": round(val, 4)})
+                if val is not None and not math.isnan(val):
+                    correlations.append({"x": col_x, "y": col_y, "value": round(float(val), 4)})
             except Exception:
                 pass
 

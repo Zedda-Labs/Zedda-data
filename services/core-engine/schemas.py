@@ -120,6 +120,33 @@ class CleaningResponse(BaseModel):
     after_quality: float
     log: List[str]
     clean_dataset_id: str
+    profile: Optional[Dict[str, Any]] = None
+
+
+# ============================================================
+# FEATURE ENGINEERING
+# ============================================================
+
+class FeatureStepRequest(BaseModel):
+    op: str
+    sourceColumns: List[str] = Field(default_factory=list)
+    outputColumn: str = ""
+    params: Dict[str, Any] = {}
+
+
+class FeatureEngineeringRequest(BaseModel):
+    steps: List[FeatureStepRequest]
+
+
+class FeatureEngineeringResponse(BaseModel):
+    success: bool
+    dataset_id: str
+    before_row_count: int
+    after_row_count: int
+    before_col_count: int
+    after_col_count: int
+    log: List[str]
+    profile: Optional[Dict[str, Any]] = None
 
 
 # ============================================================

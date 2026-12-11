@@ -19,7 +19,7 @@ def isolated_client(monkeypatch):
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
     monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
     # Force local storage fallback cleanly without waiting on MinIO
-    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "http://127.0.0.1:19999")
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
 
     import database
     import main as main_mod

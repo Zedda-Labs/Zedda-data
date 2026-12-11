@@ -177,6 +177,18 @@ export interface CleaningResponse {
   after_quality: number;
   log: string[];
   clean_dataset_id: string;
+  profile?: DatasetProfile | null;
+}
+
+export interface FeatureEngineeringResponse {
+  success: boolean;
+  dataset_id: string;
+  before_row_count: number;
+  after_row_count: number;
+  before_col_count: number;
+  after_col_count: number;
+  log: string[];
+  profile?: DatasetProfile | null;
 }
 
 export async function cleanDataset(
@@ -194,6 +206,32 @@ export async function getAutoCleanSteps(
   datasetId: string
 ): Promise<{ steps: Array<{ type: string; column?: string; params?: Record<string, any>; reason?: string }>; count: number }> {
   return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/auto-clean-steps`);
+}
+
+export async function applyFeatureSteps(
+  datasetId: string,
+  steps: Array<{ op: string; sourceColumns: string[]; outputColumn: string; params: Record<string, any> }>
+): Promise<FeatureEngineeringResponse> {
+  return requestJson<FeatureEngineeringResponse>(
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/features`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ steps }),
+    }
+  );
+}
+
+export async function getTimeSeries(
+  datasetId: string,
+  dateColumn: string,
+  valueColumn: string
+): Promise<{ dates: string[]; values: Array<number | null> }> {
+  const qs = new URLSearchParams({
+    date_column: dateColumn,
+    value_column: valueColumn,
+  });
+  return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/time-series?${qs.toString()}`);
 }
 
 export async function startTrainingRun(
