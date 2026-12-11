@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await training.wait_for_active_jobs()
     logger.info("AutoSage Core Engine shutting down.")
 
 

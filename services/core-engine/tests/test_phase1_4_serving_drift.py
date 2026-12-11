@@ -8,6 +8,7 @@ import tempfile
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from helpers import wait_for_training_run
 
 
 @pytest.fixture()
@@ -89,8 +90,10 @@ def test_cached_serving_label_decode_missing_feature_and_real_drift(isolated_cli
             "cv_folds": 5,
         },
     )
-    assert train_res.status_code == 200, train_res.text
-    best_id = next(m["id"] for m in train_res.json()["models"] if m["is_best"])
+    assert train_res.status_code in (200, 202), train_res.text
+    completed_run = wait_for_training_run(client, train_res.json()["id"])
+    assert completed_run["status"] == "completed", completed_run
+    best_id = next(m["id"] for m in completed_run["models"] if m["is_best"])
 
     # Deploy
     dep_res = client.post(

@@ -119,6 +119,7 @@ class TrainingRun(Base):
     status = Column(String, default="running")       # running, completed, failed
     leaderboard_json = Column(JSON, nullable=True)
     best_model_id = Column(String, nullable=True)
+    error_message = Column(Text, nullable=True)
     started_at = Column(DateTime, default=utc_now)
     completed_at = Column(DateTime, nullable=True)
 

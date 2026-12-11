@@ -1163,13 +1163,26 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
     let trainingRun: TrainingRun;
     try {
-      const result = await api.startTrainingRun(pid, {
+      let result = await api.startTrainingRun(pid, {
         dataset_id: datasetId,
         target_column: problemType === "clustering" ? null : targetColumn,
         problem_type: problemType,
         test_size: testSize,
         cv_folds: cvFolds,
       });
+
+      const pollDeadline = Date.now() + 10 * 60 * 1000;
+      while (result && (result.status === "queued" || result.status === "running")) {
+        if (Date.now() > pollDeadline) {
+          throw new Error("AutoML training timed out while waiting for completion.");
+        }
+        await new Promise(resolve => setTimeout(resolve, 800));
+        result = await api.getTrainingRun(result.id);
+      }
+
+      if (result?.status === "failed") {
+        throw new Error(result.error || "AutoML training failed on backend.");
+      }
 
       if (!result || !Array.isArray(result.models) || result.models.length === 0) {
         throw new Error("Backend training completed without returning any trained models.");

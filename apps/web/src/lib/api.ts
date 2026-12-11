@@ -252,6 +252,10 @@ export async function startTrainingRun(
   });
 }
 
+export async function getTrainingRun(runId: string): Promise<any> {
+  return requestJson(`/api/v1/training/runs/${encodeURIComponent(runId)}`);
+}
+
 export async function explainModel(
   runId: string,
   modelId: string

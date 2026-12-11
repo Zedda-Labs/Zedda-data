@@ -5,156 +5,39 @@ Handles AutoML training runs, experiment tracking, and model artifact storage.
 
 import uuid
 import asyncio
+import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from typing import Optional
+from typing import Optional, Set
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Depends, BackgroundTasks
+from fastapi import APIRouter, HTTPException, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+import database
 from database import get_db
 from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, utc_now
-from schemas import TrainingRequest, TrainingRunResponse, ModelResultResponse
+from schemas import TrainingRequest, ModelResultResponse
 from services import ml_service, explain_service
 from config import settings
 import storage as s3
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/training", tags=["Training"])
 
+_TRAIN_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="autosage_train")
+_ACTIVE_TASKS: Set[asyncio.Task] = set()
 
-@router.post("/{project_id}/run", response_model=dict)
-async def start_training_run(
-    project_id: str,
-    request: TrainingRequest,
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Start an AutoML training run across multiple algorithms.
-    Uses sklearn Pipelines with zero data leakage — preprocessor fitted on X_train only.
-    All runs are logged to MLflow with parameters, metrics, and serialized pipeline artifacts.
-    """
-    project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
 
-    if request.problem_type != "clustering" and not request.target_column:
-        raise HTTPException(status_code=422, detail="target_column is required for supervised learning")
+async def wait_for_active_jobs():
+    """Await pending background training tasks cleanly on shutdown."""
+    pending = [t for t in list(_ACTIVE_TASKS) if not t.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
 
-    # Load the dataset
-    dataset = await db.get(Dataset, request.dataset_id)
-    if not dataset or dataset.project_id != project_id:
-        raise HTTPException(status_code=404, detail="Dataset not found")
 
-    # Load DataFrame from storage
-    df_polars = await _load_df(dataset)
-    df = df_polars.to_pandas()
-
-    # Create training run record in DB (status: running)
-    run_id = str(uuid.uuid4())
-    run = TrainingRun(
-        id=run_id,
-        project_id=project_id,
-        dataset_id=dataset.id,
-        problem_type=request.problem_type,
-        target_column=request.target_column,
-        feature_columns=request.feature_columns,
-        test_size=request.test_size,
-        cv_folds=request.cv_folds,
-        status="running",
-        started_at=utc_now(),
-    )
-    db.add(run)
-    await db.flush()
-
-    # Run AutoML (this may take 10–60 seconds — runs in thread pool)
-    try:
-        result = await asyncio.to_thread(
-            ml_service.run_automl,
-            df,
-            request.target_column,
-            request.problem_type,
-            request.test_size,
-            request.cv_folds,
-            request.feature_columns,
-            project_id,
-        )
-    except Exception as e:
-        run.status = "failed"
-        await db.flush()
-        raise HTTPException(status_code=500, detail=f"AutoML training failed: {str(e)}")
-
-    # Persist evaluation split for real explainability computation
-    eval_split_bytes = result.pop("evalSplitBytes", None)
-    if eval_split_bytes:
-        eval_split_key = f"projects/{project_id}/models/{run_id}/eval_split.joblib"
-        try:
-            await asyncio.to_thread(
-                s3.upload_file,
-                eval_split_bytes,
-                settings.S3_BUCKET_MODELS,
-                eval_split_key,
-            )
-        except Exception:
-            pass
-
-    target_classes = result.get("targetClasses")
-
-    # Save model artifacts to storage and create ModelArtifact records
-    model_records = []
-    best_model_db_id = None
-
-    for model_result in result["models"]:
-        if model_result["status"] != "trained":
-            continue
-
-        artifact_id = model_result["id"]
-        storage_key = None
-
-        pipeline_bytes = model_result.pop("pipelineBytes", None)
-        if pipeline_bytes:
-            storage_key = f"projects/{project_id}/models/{run_id}/{artifact_id}.joblib"
-            await asyncio.to_thread(
-                s3.upload_file,
-                pipeline_bytes,
-                settings.S3_BUCKET_MODELS,
-                storage_key,
-            )
-
-        artifact = ModelArtifact(
-            id=artifact_id,
-            training_run_id=run_id,
-            name=model_result["name"],
-            algorithm=model_result["algorithm"],
-            problem_type=model_result["problemType"],
-            status=model_result["status"],
-            metrics_json=model_result["metrics"],
-            cv_score=model_result["cvScore"],
-            cv_std=model_result["cvStd"],
-            train_score=model_result["trainScore"],
-            test_score=model_result["testScore"],
-            fit_time_ms=model_result["fitTimeMs"],
-            is_best=model_result["isBest"],
-            is_overfit=model_result["isOverfit"],
-            storage_key=storage_key,
-            target_classes_json=target_classes,
-        )
-        db.add(artifact)
-        model_records.append(artifact)
-
-        if model_result["isBest"]:
-            best_model_db_id = artifact_id
-
-    # Update training run record
-    run.feature_columns = result["featureColumns"]
-    run.status = "completed"
-    run.completed_at = utc_now()
-    run.leaderboard_json = result["leaderboard"]
-    run.best_model_id = best_model_db_id
-    project.updated_at = utc_now()
-    await db.flush()
-
-    # Return response
+def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
     model_responses = [
         ModelResultResponse(
             id=a.id,
@@ -170,22 +53,212 @@ async def start_training_run(
             fit_time_ms=a.fit_time_ms,
             is_best=a.is_best,
             is_overfit=a.is_overfit,
-        )
-        for a in model_records
+        ).model_dump()
+        for a in artifacts
     ]
-
     return {
-        "id": run_id,
-        "projectId": project_id,
+        "id": run.id,
+        "projectId": run.project_id,
         "problemType": run.problem_type,
-        "targetColumn": run.target_column,
-        "featureColumns": result["featureColumns"],
-        "status": "completed",
-        "models": [m.model_dump() for m in model_responses],
-        "leaderboard": result["leaderboard"],
-        "startedAt": run.started_at.isoformat(),
-        "completedAt": run.completed_at.isoformat(),
+        "targetColumn": run.target_column or "",
+        "featureColumns": run.feature_columns or [],
+        "status": run.status,
+        "error": run.error_message,
+        "models": model_responses,
+        "leaderboard": run.leaderboard_json or [],
+        "startedAt": run.started_at.isoformat() if run.started_at else None,
+        "completedAt": run.completed_at.isoformat() if run.completed_at else None,
     }
+
+
+async def _execute_training_job(
+    run_id: str,
+    dataset_id: str,
+    project_id: str,
+    target_column: Optional[str],
+    problem_type: str,
+    test_size: float,
+    cv_folds: int,
+    feature_columns: Optional[list],
+):
+    """Run AutoML asynchronously without blocking the API event loop."""
+    async with database.AsyncSessionLocal() as db:
+        try:
+            run = await db.get(TrainingRun, run_id)
+            dataset = await db.get(Dataset, dataset_id)
+            project = await db.get(Project, project_id)
+            if not run or not dataset or not project:
+                return
+
+            run.status = "running"
+            await db.commit()
+
+            df_polars = await _load_df(dataset)
+            df = df_polars.to_pandas()
+
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(
+                _TRAIN_EXECUTOR,
+                ml_service.run_automl,
+                df,
+                target_column,
+                problem_type,
+                test_size,
+                cv_folds,
+                feature_columns,
+                project_id,
+            )
+
+            eval_split_bytes = result.pop("evalSplitBytes", None)
+            if eval_split_bytes:
+                eval_split_key = f"projects/{project_id}/models/{run_id}/eval_split.joblib"
+                try:
+                    await asyncio.to_thread(
+                        s3.upload_file,
+                        eval_split_bytes,
+                        settings.S3_BUCKET_MODELS,
+                        eval_split_key,
+                    )
+                except Exception:
+                    pass
+
+            target_classes = result.get("targetClasses")
+            best_model_db_id = None
+
+            for model_result in result["models"]:
+                if model_result["status"] != "trained":
+                    continue
+
+                artifact_id = model_result["id"]
+                storage_key = None
+                pipeline_bytes = model_result.pop("pipelineBytes", None)
+                if pipeline_bytes:
+                    storage_key = f"projects/{project_id}/models/{run_id}/{artifact_id}.joblib"
+                    await asyncio.to_thread(
+                        s3.upload_file,
+                        pipeline_bytes,
+                        settings.S3_BUCKET_MODELS,
+                        storage_key,
+                    )
+
+                artifact = ModelArtifact(
+                    id=artifact_id,
+                    training_run_id=run_id,
+                    name=model_result["name"],
+                    algorithm=model_result["algorithm"],
+                    problem_type=model_result["problemType"],
+                    status=model_result["status"],
+                    metrics_json=model_result["metrics"],
+                    cv_score=model_result["cvScore"],
+                    cv_std=model_result["cvStd"],
+                    train_score=model_result["trainScore"],
+                    test_score=model_result["testScore"],
+                    fit_time_ms=model_result["fitTimeMs"],
+                    is_best=model_result["isBest"],
+                    is_overfit=model_result["isOverfit"],
+                    storage_key=storage_key,
+                    target_classes_json=target_classes,
+                )
+                db.add(artifact)
+                if model_result["isBest"]:
+                    best_model_db_id = artifact_id
+
+            run.feature_columns = result["featureColumns"]
+            run.status = "completed"
+            run.completed_at = utc_now()
+            run.leaderboard_json = result["leaderboard"]
+            run.best_model_id = best_model_db_id
+            run.error_message = None
+            project.updated_at = utc_now()
+            await db.commit()
+        except Exception as e:
+            logger.exception(f"Async training job {run_id} failed: {e}")
+            await db.rollback()
+            run = await db.get(TrainingRun, run_id)
+            if run:
+                run.status = "failed"
+                run.error_message = str(e)
+                run.completed_at = utc_now()
+                await db.commit()
+
+
+@router.post("/{project_id}/run", response_model=dict, status_code=status.HTTP_202_ACCEPTED)
+async def start_training_run(
+    project_id: str,
+    request: TrainingRequest,
+    wait: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Queue a non-blocking AutoML training job (status: queued -> running -> completed | failed).
+    Returns immediately with run ID for polling via GET /api/v1/training/runs/{run_id}.
+    """
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if request.problem_type != "clustering" and not request.target_column:
+        raise HTTPException(status_code=422, detail="target_column is required for supervised learning")
+
+    dataset = await db.get(Dataset, request.dataset_id)
+    if not dataset or dataset.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    run_id = str(uuid.uuid4())
+    run = TrainingRun(
+        id=run_id,
+        project_id=project_id,
+        dataset_id=dataset.id,
+        problem_type=request.problem_type,
+        target_column=request.target_column,
+        feature_columns=request.feature_columns,
+        test_size=request.test_size,
+        cv_folds=request.cv_folds,
+        status="queued",
+        started_at=utc_now(),
+    )
+    db.add(run)
+    await db.commit()
+
+    task = asyncio.create_task(
+        _execute_training_job(
+            run_id=run_id,
+            dataset_id=dataset.id,
+            project_id=project_id,
+            target_column=request.target_column,
+            problem_type=request.problem_type,
+            test_size=request.test_size,
+            cv_folds=request.cv_folds,
+            feature_columns=request.feature_columns,
+        )
+    )
+    _ACTIVE_TASKS.add(task)
+    task.add_done_callback(_ACTIVE_TASKS.discard)
+
+    if wait:
+        await task
+        async with database.AsyncSessionLocal() as poll_db:
+            finished = await poll_db.get(TrainingRun, run_id)
+            if finished and finished.status == "failed":
+                raise HTTPException(status_code=500, detail=f"AutoML training failed: {finished.error_message}")
+            arts_res = await poll_db.execute(
+                select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
+            )
+            return _serialize_training_run(finished, arts_res.scalars().all())
+
+    return _serialize_training_run(run, [])
+
+
+@router.get("/runs/{run_id}", response_model=dict)
+async def get_training_run(run_id: str, db: AsyncSession = Depends(get_db)):
+    """Poll the status and trained models of an async training run."""
+    run = await db.get(TrainingRun, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Training run not found")
+    arts_res = await db.execute(
+        select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
+    )
+    return _serialize_training_run(run, arts_res.scalars().all())
 
 
 @router.get("/{project_id}/runs")

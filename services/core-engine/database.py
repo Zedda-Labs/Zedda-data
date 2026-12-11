@@ -80,3 +80,7 @@ async def create_tables():
                 await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN target_classes_json JSON"))
             if "explainability_json" not in existing_cols:
                 await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN explainability_json JSON"))
+            tr_res = await conn.execute(text("PRAGMA table_info(training_runs)"))
+            tr_cols = {row[1] for row in tr_res.fetchall()}
+            if "error_message" not in tr_cols:
+                await conn.execute(text("ALTER TABLE training_runs ADD COLUMN error_message TEXT"))

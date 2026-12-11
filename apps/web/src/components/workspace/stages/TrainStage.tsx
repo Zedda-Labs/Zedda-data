@@ -142,7 +142,7 @@ export function TrainStage() {
           className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-          {running ? "Training in progress…" : "Start AutoML"}
+          {running ? "Training asynchronously in background…" : "Start AutoML"}
         </button>
       </div>
 

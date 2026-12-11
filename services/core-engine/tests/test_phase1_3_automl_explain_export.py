@@ -8,6 +8,7 @@ import tempfile
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from helpers import wait_for_training_run
 
 
 @pytest.fixture()
@@ -116,8 +117,10 @@ def test_classification_cv_real_shap_and_runnable_export(isolated_client):
             "cv_folds": 5,
         },
     )
-    assert train_res.status_code == 200, train_res.text
-    run = train_res.json()
+    assert train_res.status_code in (200, 202), train_res.text
+    queued = train_res.json()
+    run = wait_for_training_run(client, queued["id"])
+    assert run["status"] == "completed", run
     assert len(run["models"]) >= 3
     best_model = next(m for m in run["models"] if m["is_best"])
 
@@ -179,8 +182,9 @@ def test_regression_no_categorical_export_and_clustering_unsupervised(isolated_c
             "cv_folds": 5,
         },
     )
-    assert reg_train.status_code == 200, reg_train.text
-    reg_run = reg_train.json()
+    assert reg_train.status_code in (200, 202), reg_train.text
+    reg_run = wait_for_training_run(client, reg_train.json()["id"])
+    assert reg_run["status"] == "completed", reg_run
     best_reg = next(m for m in reg_run["models"] if m["is_best"])
 
     exp_reg = client.post(f"/api/v1/training/runs/{reg_run['id']}/models/{best_reg['id']}/explain").json()
@@ -213,8 +217,9 @@ def test_regression_no_categorical_export_and_clustering_unsupervised(isolated_c
             "cv_folds": 3,
         },
     )
-    assert cl_train.status_code == 200, cl_train.text
-    cl_run = cl_train.json()
+    assert cl_train.status_code in (200, 202), cl_train.text
+    cl_run = wait_for_training_run(client, cl_train.json()["id"])
+    assert cl_run["status"] == "completed", cl_run
     assert len(cl_run["models"]) >= 5
     best_cl = next(m for m in cl_run["models"] if m["is_best"])
     assert "silhouette" in best_cl["metrics"]
