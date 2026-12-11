@@ -59,33 +59,33 @@ async def export_python_script(
     )
     raw_dataset = raw_dataset_result.scalars().first()
 
-    # Load cleaned dataset for cleaning steps
+    # Load latest processed datasets (cleaning / feature engineering)
     clean_dataset_result = await db.execute(
         select(Dataset)
         .where(Dataset.project_id == project_id)
-        .where(Dataset.stage == "clean")
+        .where(Dataset.stage.in_(["clean", "features"]))
         .order_by(Dataset.created_at.desc())
     )
-    clean_dataset = clean_dataset_result.scalars().first()
+    processed_datasets = clean_dataset_result.scalars().all()
+    latest_processed = processed_datasets[0] if processed_datasets else None
 
-    # Extract cleaning steps
     cleaning_steps = []
-    if clean_dataset and clean_dataset.cleaning_log_json:
-        cleaning_steps = clean_dataset.cleaning_log_json.get("steps", [])
+    feature_steps = []
+    if latest_processed and latest_processed.cleaning_log_json:
+        cleaning_steps = latest_processed.cleaning_log_json.get("steps", [])
+        feature_steps = latest_processed.cleaning_log_json.get("feature_steps", [])
 
-    # Extract feature steps (stored in project state JSON if applicable)
-    feature_steps = []  # Feature steps are optionally stored separately
-
-    # Detect numeric and categorical columns from profile
+    # Detect numeric and categorical columns from active profiled dataset
+    profile_source = latest_processed if (latest_processed and latest_processed.profile_json) else raw_dataset
     numeric_cols = []
     categorical_cols = []
-    if raw_dataset and raw_dataset.profile_json:
-        profile = raw_dataset.profile_json
+    if profile_source and profile_source.profile_json:
+        profile = profile_source.profile_json
         for col in profile.get("columns", []):
             if col.get("name") in (run.feature_columns or []):
                 if col.get("type") in ("integer", "float"):
                     numeric_cols.append(col["name"])
-                elif col.get("type") in ("categorical", "text"):
+                elif col.get("type") in ("categorical", "text", "boolean"):
                     categorical_cols.append(col["name"])
 
     # Generate the Python script
@@ -95,7 +95,7 @@ async def export_python_script(
         file_format=raw_dataset.format if raw_dataset else "csv",
         cleaning_steps=cleaning_steps,
         feature_steps=feature_steps,
-        target_column=run.target_column,
+        target_column=run.target_column or "",
         feature_columns=run.feature_columns or [],
         problem_type=run.problem_type,
         best_model_name=best_model.name,

@@ -112,7 +112,7 @@ class TrainingRun(Base):
     dataset_id = Column(String, ForeignKey("datasets.id"), nullable=True)
     mlflow_run_id = Column(String, nullable=True)
     problem_type = Column(String, nullable=False)    # classification, regression, clustering
-    target_column = Column(String, nullable=False)
+    target_column = Column(String, nullable=True)
     feature_columns = Column(JSON, nullable=True)
     test_size = Column(Float, default=0.2)
     cv_folds = Column(Integer, default=5)
@@ -144,6 +144,8 @@ class ModelArtifact(Base):
     is_best = Column(Boolean, default=False)
     is_overfit = Column(Boolean, default=False)
     storage_key = Column(String, nullable=True)      # S3/MinIO key for .joblib pipeline
+    target_classes_json = Column(JSON, nullable=True)
+    explainability_json = Column(JSON, nullable=True)
     mlflow_run_id = Column(String, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 

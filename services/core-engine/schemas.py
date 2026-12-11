@@ -155,7 +155,7 @@ class FeatureEngineeringResponse(BaseModel):
 
 class TrainingRequest(BaseModel):
     dataset_id: str
-    target_column: str
+    target_column: Optional[str] = None
     problem_type: str = Field(..., pattern="^(classification|regression|clustering)$")
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
     cv_folds: int = Field(default=5, ge=2, le=10)

@@ -134,6 +134,7 @@ async def get_project_detail(
                     "fitTimeMs": a.fit_time_ms,
                     "isBest": a.is_best,
                     "isOverfit": a.is_overfit,
+                    "explainability": a.explainability_json,
                 }
                 for a in artifacts
             ],

@@ -20,6 +20,7 @@ import numpy as np
 import pandas as pd
 import joblib
 
+from sklearn.base import clone
 from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import StandardScaler, LabelEncoder, OneHotEncoder
@@ -57,7 +58,7 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 def run_automl(
     df: pd.DataFrame,
-    target_column: str,
+    target_column: Optional[str],
     problem_type: str,
     test_size: float = 0.2,
     cv_folds: int = 5,
@@ -65,14 +66,12 @@ def run_automl(
     project_id: str = "",
 ) -> Dict[str, Any]:
     """
-    Run AutoML across multiple algorithms with cross-validation.
-    Returns a complete training run result matching the TrainingRunResponse schema.
-
-    Architecture:
-        - All preprocessing (imputation, scaling, encoding) is done inside the sklearn Pipeline
-        - Pipeline is fitted ONLY on X_train → zero data leakage
+    Run AutoML across multiple algorithms with leak-free cross-validation.
     """
-    # MLflow is optional — skip setup entirely if no server is running
+    is_clustering = problem_type == "clustering"
+
+    if not is_clustering and (not target_column or target_column not in df.columns):
+        raise ValueError(f"Target column '{target_column}' not found in dataset")
 
     # Prepare feature matrix
     if feature_columns:
@@ -80,71 +79,96 @@ def run_automl(
     else:
         feature_cols = [c for c in df.columns if c != target_column]
 
-    df_model = df[feature_cols + [target_column]].copy()
+    if not feature_cols:
+        raise ValueError("No valid feature columns available for training")
+
+    cols_to_select = feature_cols if is_clustering else feature_cols + [target_column]
+    df_model = df[cols_to_select].copy()
+
+    if not is_clustering:
+        df_model = df_model.dropna(subset=[target_column])
+        if len(df_model) < 5:
+            raise ValueError("Not enough non-null target rows for supervised training")
 
     # Detect numeric and categorical columns for ColumnTransformer
     numeric_cols = df_model[feature_cols].select_dtypes(include=[np.number]).columns.tolist()
     categorical_cols = [c for c in feature_cols if c not in numeric_cols]
 
     X = df_model[feature_cols]
-    y = df_model[target_column]
+    y = None if is_clustering else df_model[target_column]
 
-    # Encode target for classification
+    # Encode / coerce target properly BEFORE subsampling
     le_target = None
-    if problem_type == "classification":
+    target_classes: Optional[List[str]] = None
+    if problem_type == "classification" and y is not None:
         le_target = LabelEncoder()
-        y = le_target.fit_transform(y.astype(str))
-        y = pd.Series(y)
-    else:
-        y = pd.to_numeric(y, errors="coerce").fillna(y.median() if pd.to_numeric(y, errors="coerce").notna().any() else 0)
+        y_enc = le_target.fit_transform(y.astype(str))
+        target_classes = [str(c) for c in le_target.classes_.tolist()]
+        y = pd.Series(y_enc, index=df_model.index)
+    elif problem_type == "regression" and y is not None:
+        y_num = pd.to_numeric(y, errors="coerce")
+        valid_mask = y_num.notna()
+        df_model = df_model.loc[valid_mask].copy()
+        X = df_model[feature_cols]
+        y = y_num.loc[valid_mask].astype(float)
+        if len(df_model) < 5:
+            raise ValueError("Target column has fewer than 5 valid numeric values for regression")
 
-    # Subsample if dataset is large for fast & lightweight AutoML execution
+    # Subsample if dataset is large for memory-safe AutoML execution
     MAX_MODEL_ROWS = 10000
     if len(df_model) > MAX_MODEL_ROWS:
         logger.info(f"Dataset has {len(df_model)} rows — sampling {MAX_MODEL_ROWS} rows for memory-safe AutoML.")
-        if problem_type == "classification" and len(np.unique(y)) > 1:
-            df_model, _ = train_test_split(df_model, train_size=MAX_MODEL_ROWS, random_state=42, stratify=y)
-        else:
-            df_model = df_model.sample(n=MAX_MODEL_ROWS, random_state=42)
+        stratify_arr = None
+        if problem_type == "classification" and y is not None:
+            min_cnt = int(y.value_counts().min())
+            if len(np.unique(y)) > 1 and min_cnt >= 2:
+                stratify_arr = y
+        df_model, _ = train_test_split(
+            df_model, train_size=MAX_MODEL_ROWS, random_state=42, stratify=stratify_arr
+        )
         X = df_model[feature_cols]
-        y = df_model[target_column]
         if problem_type == "classification" and le_target is not None:
-            y = pd.Series(le_target.transform(y.astype(str)))
-        elif problem_type != "classification":
-            y = pd.to_numeric(y, errors="coerce").fillna(y.median() if pd.to_numeric(y, errors="coerce").notna().any() else 0)
+            y = pd.Series(le_target.transform(df_model[target_column].astype(str)), index=df_model.index)
+        elif problem_type == "regression":
+            y = pd.to_numeric(df_model[target_column], errors="coerce").astype(float)
 
     # Train / test split BEFORE any preprocessing
-    if problem_type == "classification" and len(np.unique(y)) > 1:
-        X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=test_size, random_state=42, stratify=y
-        )
+    if is_clustering:
+        X_train, X_test, y_train, y_test = X, X.iloc[:0], None, None
+        results = _train_clustering(X, numeric_cols, categorical_cols, project_id)
     else:
+        stratify_split = None
+        if problem_type == "classification" and y is not None:
+            min_cnt = int(y.value_counts().min())
+            n_test = max(1, int(round(len(y) * test_size)))
+            if len(np.unique(y)) > 1 and min_cnt >= 2 and n_test >= len(np.unique(y)):
+                stratify_split = y
+
         X_train, X_test, y_train, y_test = train_test_split(
-            X, y, test_size=test_size, random_state=42
+            X, y, test_size=test_size, random_state=42, stratify=stratify_split
         )
 
-    # Build preprocessing pipeline (fitted only on X_train)
-    preprocessor = _build_preprocessor(numeric_cols, categorical_cols)
-
-    # Run all algorithm candidates
-    results = []
-    if problem_type == "classification":
-        results = _train_classifiers(
-            X_train, X_test, y_train, y_test,
-            preprocessor, X, y, cv_folds, project_id
-        )
-    elif problem_type == "regression":
-        results = _train_regressors(
-            X_train, X_test, y_train, y_test,
-            preprocessor, X, y, cv_folds, project_id
-        )
-    elif problem_type == "clustering":
-        results = _train_clustering(X, preprocessor, project_id)
+        preprocessor = _build_preprocessor(numeric_cols, categorical_cols)
+        if problem_type == "classification":
+            results = _train_classifiers(
+                X_train, X_test, y_train, y_test,
+                preprocessor, cv_folds, project_id,
+            )
+        elif problem_type == "regression":
+            results = _train_regressors(
+                X_train, X_test, y_train, y_test,
+                preprocessor, cv_folds, project_id,
+            )
+        else:
+            results = []
 
     # Mark best model
+    primary_metric = (
+        "accuracy" if problem_type == "classification"
+        else "r2" if problem_type == "regression"
+        else "silhouette"
+    )
     if results:
-        primary_metric = "accuracy" if problem_type == "classification" else \
-                         "r2" if problem_type == "regression" else "silhouette"
         best = max(
             [r for r in results if r["status"] == "trained"],
             key=lambda r: r["metrics"].get(primary_metric, -999),
@@ -153,24 +177,31 @@ def run_automl(
         if best:
             best["isBest"] = True
 
-    # Build leaderboard
-    primary_metric = "accuracy" if problem_type == "classification" else \
-                     "r2" if problem_type == "regression" else "silhouette"
     leaderboard = sorted([
         {"name": r["name"], "score": r["metrics"].get(primary_metric, 0), "metric": primary_metric}
         for r in results if r["status"] == "trained"
     ], key=lambda x: x["score"], reverse=True)
 
+    eval_split_bytes = _serialize_pipeline({
+        "X_train": X_train.head(100),
+        "X_test": X_test.head(200) if is_clustering is False else X.head(200),
+        "y_test": y_test.iloc[:200].tolist() if y_test is not None else None,
+        "feature_columns": feature_cols,
+        "problem_type": problem_type,
+        "target_classes": target_classes,
+    })
+
     return {
         "id": str(uuid.uuid4()),
         "problemType": problem_type,
-        "targetColumn": target_column,
+        "targetColumn": target_column or "",
         "featureColumns": feature_cols,
         "testSize": test_size,
         "cvFolds": cv_folds,
         "models": results,
         "leaderboard": leaderboard,
-        "labelEncoder": le_target,
+        "targetClasses": target_classes,
+        "evalSplitBytes": eval_split_bytes,
         "featureNumericalCols": numeric_cols,
         "featureCategoricalCols": categorical_cols,
     }
@@ -218,7 +249,7 @@ def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) ->
 
 def _train_classifiers(
     X_train, X_test, y_train, y_test,
-    preprocessor, X_full, y_full, cv_folds, project_id,
+    preprocessor, cv_folds, project_id,
 ) -> List[Dict[str, Any]]:
 
     n_classes = len(np.unique(y_train))
@@ -242,12 +273,12 @@ def _train_classifiers(
     results = []
     for name, estimator in candidates.items():
         pipeline = Pipeline(steps=[
-            ("preprocessor", preprocessor),
+            ("preprocessor", clone(preprocessor)),
             ("model", estimator),
         ])
         result = _evaluate_classifier(
             name, pipeline, X_train, X_test, y_train, y_test,
-            X_full, y_full, cv_folds, is_binary, avg_strategy
+            cv_folds, is_binary, avg_strategy
         )
         results.append(result)
 
@@ -256,7 +287,7 @@ def _train_classifiers(
 
 def _evaluate_classifier(
     name, pipeline, X_train, X_test, y_train, y_test,
-    X_full, y_full, cv_folds, is_binary, avg_strategy,
+    cv_folds, is_binary, avg_strategy,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
     try:
@@ -277,7 +308,7 @@ def _evaluate_classifier(
             "f1": round(float(f1_score(y_test, y_pred_test, average=avg_strategy, zero_division=0)), 4),
         }
 
-        if is_binary and hasattr(pipeline, "predict_proba"):
+        if is_binary and hasattr(pipeline, "predict_proba") and len(np.unique(y_test)) > 1:
             try:
                 y_proba = pipeline.predict_proba(X_test)[:, 1]
                 metrics["roc_auc"] = round(float(roc_auc_score(y_test, y_proba)), 4)
@@ -285,13 +316,18 @@ def _evaluate_classifier(
             except Exception:
                 pass
 
-        # Cross-validation with StratifiedKFold
-        try:
-            skf = StratifiedKFold(n_splits=min(cv_folds, len(np.unique(y_full))), shuffle=True, random_state=42)
-            cv_scores = cross_val_score(pipeline, X_full, y_full, cv=skf, scoring="accuracy", n_jobs=1)
-            cv_mean = float(cv_scores.mean())
-            cv_std = float(cv_scores.std())
-        except Exception:
+        # Leak-free CV computed strictly on X_train / y_train with safe fold count
+        min_class_count = int(pd.Series(y_train).value_counts().min()) if len(y_train) > 0 else 0
+        n_splits = min(cv_folds, min_class_count, len(X_train))
+        if n_splits >= 2:
+            try:
+                skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+                cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
+                cv_mean = float(cv_scores.mean())
+                cv_std = float(cv_scores.std())
+            except Exception:
+                cv_mean, cv_std = float(test_acc), 0.0
+        else:
             cv_mean, cv_std = float(test_acc), 0.0
 
         is_overfit = (train_acc - test_acc) > 0.15
@@ -328,7 +364,7 @@ def _evaluate_classifier(
 
 def _train_regressors(
     X_train, X_test, y_train, y_test,
-    preprocessor, X_full, y_full, cv_folds, project_id,
+    preprocessor, cv_folds, project_id,
 ) -> List[Dict[str, Any]]:
 
     candidates = {
@@ -348,12 +384,11 @@ def _train_regressors(
     results = []
     for name, estimator in candidates.items():
         pipeline = Pipeline(steps=[
-            ("preprocessor", preprocessor),
+            ("preprocessor", clone(preprocessor)),
             ("model", estimator),
         ])
         result = _evaluate_regressor(
-            name, pipeline, X_train, X_test, y_train, y_test,
-            X_full, y_full, cv_folds
+            name, pipeline, X_train, X_test, y_train, y_test, cv_folds
         )
         results.append(result)
 
@@ -361,8 +396,7 @@ def _train_regressors(
 
 
 def _evaluate_regressor(
-    name, pipeline, X_train, X_test, y_train, y_test,
-    X_full, y_full, cv_folds,
+    name, pipeline, X_train, X_test, y_train, y_test, cv_folds,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
     try:
@@ -382,12 +416,16 @@ def _evaluate_regressor(
             "mae": round(float(mean_absolute_error(y_test, y_pred_test)), 4),
         }
 
-        try:
-            kf = KFold(n_splits=cv_folds, shuffle=True, random_state=42)
-            cv_scores = cross_val_score(pipeline, X_full, y_full, cv=kf, scoring="r2", n_jobs=1)
-            cv_mean = float(cv_scores.mean())
-            cv_std = float(cv_scores.std())
-        except Exception:
+        n_splits = min(cv_folds, len(X_train))
+        if n_splits >= 2:
+            try:
+                kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
+                cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=kf, scoring="r2", n_jobs=1)
+                cv_mean = float(cv_scores.mean())
+                cv_std = float(cv_scores.std())
+            except Exception:
+                cv_mean, cv_std = float(test_r2), 0.0
+        else:
             cv_mean, cv_std = float(test_r2), 0.0
 
         is_overfit = (train_r2 - test_r2) > 0.20
@@ -421,17 +459,32 @@ def _evaluate_regressor(
 # CLUSTERING
 # ============================================================
 
-def _train_clustering(X: pd.DataFrame, preprocessor: ColumnTransformer, project_id: str) -> List[Dict[str, Any]]:
+def _train_clustering(
+    X: pd.DataFrame,
+    numeric_cols: List[str],
+    categorical_cols: List[str],
+    project_id: str,
+) -> List[Dict[str, Any]]:
     results = []
-    X_proc = preprocessor.fit_transform(SimpleImputer(strategy="mean").fit_transform(X.select_dtypes(include=[np.number])))
+    if len(X) < 3:
+        return results
+
+    preprocessor = _build_preprocessor(numeric_cols, categorical_cols)
 
     for k in range(2, min(11, len(X))):
         model_id = str(uuid.uuid4())
         try:
-            km = KMeans(n_clusters=k, random_state=42, n_init=10)
-            labels = km.fit_predict(X_proc)
+            t0 = time.time()
+            pipeline = Pipeline(steps=[
+                ("preprocessor", clone(preprocessor)),
+                ("model", KMeans(n_clusters=k, random_state=42, n_init=10)),
+            ])
+            labels = pipeline.fit_predict(X)
+            fit_time_ms = (time.time() - t0) * 1000
+            X_proc = pipeline.named_steps["preprocessor"].transform(X)
             sil = float(silhouette_score(X_proc, labels)) if len(set(labels)) > 1 else 0.0
-            pipeline_bytes = _serialize_pipeline(km)
+            km = pipeline.named_steps["model"]
+            pipeline_bytes = _serialize_pipeline(pipeline)
             results.append({
                 "id": model_id,
                 "name": f"K-Means (k={k})",
@@ -443,13 +496,14 @@ def _train_clustering(X: pd.DataFrame, preprocessor: ColumnTransformer, project_
                 "cvStd": 0.0,
                 "trainScore": round(sil, 4),
                 "testScore": round(sil, 4),
-                "fitTimeMs": 0.0,
+                "fitTimeMs": round(fit_time_ms, 2),
                 "isBest": False,
                 "isOverfit": False,
                 "isUnderfit": False,
                 "pipelineBytes": pipeline_bytes,
             })
         except Exception as e:
+            logger.error(f"Clustering k={k} failed: {e}")
             results.append(_failed_result(model_id, f"K-Means (k={k})", "clustering"))
 
     return results

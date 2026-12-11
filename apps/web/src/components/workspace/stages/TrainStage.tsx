@@ -40,13 +40,18 @@ export function TrainStage() {
     problemTypeOverride || (profile.detectedProblemType as ProblemType) || "classification";
 
   const handleTrain = async () => {
-    if (!activeTargetCol) {
+    if (problemType !== "clustering" && !activeTargetCol) {
       toast.error("Select a target column");
       return;
     }
     setRunning(true);
     try {
-      await runAutoML(activeTargetCol, problemType as any, testSize, cvFolds);
+      await runAutoML(
+        problemType === "clustering" ? "" : activeTargetCol,
+        problemType as any,
+        testSize,
+        cvFolds
+      );
       toast.success("AutoML training complete");
     } catch (e: any) {
       toast.error(`Training failed: ${e?.message || e}`);
@@ -80,13 +85,18 @@ export function TrainStage() {
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
             <select
-              value={activeTargetCol}
+              value={problemType === "clustering" ? "" : activeTargetCol}
               onChange={e => setTargetCol(e.target.value)}
-              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+              disabled={problemType === "clustering"}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 disabled:bg-stone-100 disabled:text-stone-400"
             >
-              {targetCandidates.map((c: any) => (
-                <option key={c.name} value={c.name}>{c.name} ({c.type}, {c.uniqueCount} unique)</option>
-              ))}
+              {problemType === "clustering" ? (
+                <option value="">Not required (unsupervised)</option>
+              ) : (
+                targetCandidates.map((c: any) => (
+                  <option key={c.name} value={c.name}>{c.name} ({c.type}, {c.uniqueCount} unique)</option>
+                ))
+              )}
             </select>
           </div>
           <div>
@@ -128,7 +138,7 @@ export function TrainStage() {
 
         <button
           onClick={handleTrain}
-          disabled={running || !activeTargetCol}
+          disabled={running || (problemType !== "clustering" && !activeTargetCol)}
           className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}

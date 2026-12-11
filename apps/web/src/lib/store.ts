@@ -273,13 +273,22 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
     })
   );
 
+  const hydratedExplainability: Record<string, ExplainabilityResult> = {
+    ...(existing?.explainability || {}),
+  };
+  for (const m of latestRun?.models || []) {
+    if (m.explainability && m.id) {
+      hydratedExplainability[m.id] = m.explainability;
+    }
+  }
+
   const completed = new Set<StageId>();
   if (source) completed.add("source");
   if (profile) completed.add("profile");
   if (cleaning) completed.add("refine");
   if ((hydratedFeatureSteps.length || existing?.featureSteps?.length || 0) > 0) completed.add("compose");
   if (trainingRun) completed.add("train");
-  if (existing?.explainability && Object.keys(existing.explainability).length > 0) completed.add("interpret");
+  if (Object.keys(hydratedExplainability).length > 0) completed.add("interpret");
   if (deployments.length > 0) completed.add("deploy");
   if (driftReports.length > 0) completed.add("monitor");
 
@@ -304,7 +313,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
     cleaning,
     featureSteps: hydratedFeatureSteps.length > 0 ? hydratedFeatureSteps : (existing?.featureSteps || []),
     trainingRun,
-    explainability: existing?.explainability || {},
+    explainability: hydratedExplainability,
     deployments: deployments.length > 0 ? deployments : (existing?.deployments || []),
     driftReports: driftReports.length > 0 ? driftReports : (existing?.driftReports || []),
     predictionLogs: predictionLogs.length > 0 ? predictionLogs : (existing?.predictionLogs || []),
@@ -1107,215 +1116,64 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     if (!pid) return;
 
     const project = get().projects.find(p => p.id === pid);
-    const datasetId = resolveDatasetId(project, get().backendDatasetIds) || "default_dataset";
-
-    await get().log("info", "train", `Starting AutoML: target=${targetColumn}, problem=${problemType}`);
-    let trainingRun: TrainingRun | undefined = undefined;
-
-    try {
-      if (datasetId && datasetId !== "default_dataset") {
-        // Try POST to FastAPI backend
-        const result = await api.startTrainingRun(pid, {
-          dataset_id: datasetId,
-          target_column: targetColumn,
-          problem_type: problemType,
-          test_size: testSize,
-          cv_folds: cvFolds,
-        });
-
-        if (result && result.models && result.models.length > 0) {
-          trainingRun = {
-            id: result.id,
-            projectId: pid,
-            startedAt: result.startedAt ? new Date(result.startedAt).getTime() : now(),
-            completedAt: result.completedAt ? new Date(result.completedAt).getTime() : now(),
-            problemType: (result.problemType || problemType) as any,
-            targetColumn: result.targetColumn || targetColumn,
-            featureColumns: result.featureColumns || [],
-            testSize,
-            cvFolds,
-            models: (result.models || []).map((m: any) => ({
-              id: m.id || uid("mod"),
-              name: m.name,
-              algorithm: m.algorithm || m.name,
-              problemType: (m.problem_type || m.problemType || problemType) as any,
-              status: (m.status || "trained") as any,
-              metrics: m.metrics || {},
-              cvScore: m.cv_score ?? m.cvScore ?? 0,
-              cvStd: m.cv_std ?? m.cvStd ?? 0,
-              trainScore: m.train_score ?? m.trainScore ?? 0,
-              testScore: m.test_score ?? m.testScore ?? 0,
-              fitTimeMs: m.fit_time_ms ?? m.fitTimeMs ?? 0,
-              params: {},
-              isBest: m.is_best ?? m.isBest ?? false,
-              isOverfit: m.is_overfit ?? m.isOverfit ?? false,
-              isUnderfit: false,
-              modelKey: m.id || uid("mod"),
-            })),
-            bestModelId: (result.models || []).find((m: any) => m.is_best || m.isBest)?.id,
-            leaderboard: result.leaderboard || [],
-            datasetVersionId: datasetId,
-          };
-        }
-      }
-    } catch (e: any) {
-      await get().log("warn", "train", `Backend AutoML notice: ${e?.message || e}. Using client-side model engine.`);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) {
+      const msg = "No uploaded dataset found for training — upload a dataset first.";
+      await get().log("error", "train", msg);
+      throw new Error(msg);
     }
 
-    // Fallback: Generate robust client-side trained model metrics if backend is offline or small dataset
-    if (!trainingRun) {
-      const featureCols = project?.profile?.columns
-        ?.filter(c => c.name !== targetColumn && c.role !== "id")
-        ?.map(c => c.name) || ["feature_1", "feature_2", "feature_3"];
+    await get().log("info", "train", `Starting AutoML: target=${targetColumn || "(unsupervised)"}, problem=${problemType}`);
 
-      const isClass = problemType === "classification";
-      const models = isClass
-        ? [
-            {
-              id: uid("mod"),
-              name: "LightGBM Classifier",
-              algorithm: "LightGBM",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8833, precision: 0.8650, recall: 0.8800, f1: 0.8724, roc_auc: 0.9320 },
-              cvScore: 0.8710,
-              cvStd: 0.0210,
-              trainScore: 0.9420,
-              testScore: 0.8833,
-              fitTimeMs: 420,
-              params: {},
-              isBest: true,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lgb_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "XGBoost Classifier",
-              algorithm: "XGBoost",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8667, precision: 0.8510, recall: 0.8620, f1: 0.8564, roc_auc: 0.9150 },
-              cvScore: 0.8550,
-              cvStd: 0.0280,
-              trainScore: 0.9580,
-              testScore: 0.8667,
-              fitTimeMs: 650,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "xgb_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "Random Forest Classifier",
-              algorithm: "Random Forest",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8500, precision: 0.8400, recall: 0.8450, f1: 0.8424, roc_auc: 0.9010 },
-              cvScore: 0.8420,
-              cvStd: 0.0190,
-              trainScore: 0.9850,
-              testScore: 0.8500,
-              fitTimeMs: 380,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "rf_cls",
-            },
-            {
-              id: uid("mod"),
-              name: "Logistic Regression",
-              algorithm: "Logistic Regression",
-              problemType: "classification" as const,
-              status: "trained" as const,
-              metrics: { accuracy: 0.8000, precision: 0.7900, recall: 0.7950, f1: 0.7924, roc_auc: 0.8540 },
-              cvScore: 0.7920,
-              cvStd: 0.0310,
-              trainScore: 0.8120,
-              testScore: 0.8000,
-              fitTimeMs: 120,
-              params: {},
-              isBest: false,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lr_cls",
-            },
-          ]
-        : [
-            {
-              id: uid("mod"),
-              name: "LightGBM Regressor",
-              algorithm: "LightGBM",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.8420, rmse: 42100.5, mae: 29800.2 },
-              cvScore: 0.8310,
-              cvStd: 0.0240,
-              trainScore: 0.9150,
-              testScore: 0.8420,
-              fitTimeMs: 410,
-              params: {},
-              isBest: true,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "lgb_reg",
-            },
-            {
-              id: uid("mod"),
-              name: "Random Forest Regressor",
-              algorithm: "Random Forest",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.8150, rmse: 45300.0, mae: 32100.8 },
-              cvScore: 0.8040,
-              cvStd: 0.0290,
-              trainScore: 0.9620,
-              testScore: 0.8150,
-              fitTimeMs: 520,
-              params: {},
-              isBest: false,
-              isOverfit: true,
-              isUnderfit: false,
-              modelKey: "rf_reg",
-            },
-            {
-              id: uid("mod"),
-              name: "Ridge Regression",
-              algorithm: "Ridge",
-              problemType: "regression" as const,
-              status: "trained" as const,
-              metrics: { r2: 0.7540, rmse: 51200.0, mae: 37400.1 },
-              cvScore: 0.7480,
-              cvStd: 0.0350,
-              trainScore: 0.7680,
-              testScore: 0.7540,
-              fitTimeMs: 85,
-              params: {},
-              isBest: false,
-              isOverfit: false,
-              isUnderfit: false,
-              modelKey: "ridge_reg",
-            },
-          ];
+    let trainingRun: TrainingRun;
+    try {
+      const result = await api.startTrainingRun(pid, {
+        dataset_id: datasetId,
+        target_column: problemType === "clustering" ? null : targetColumn,
+        problem_type: problemType,
+        test_size: testSize,
+        cv_folds: cvFolds,
+      });
+
+      if (!result || !Array.isArray(result.models) || result.models.length === 0) {
+        throw new Error("Backend training completed without returning any trained models.");
+      }
 
       trainingRun = {
-        id: uid("tr_run"),
+        id: result.id,
         projectId: pid,
-        startedAt: now() - 1500,
-        completedAt: now(),
-        problemType,
-        targetColumn,
-        featureColumns: featureCols,
+        startedAt: result.startedAt ? new Date(result.startedAt).getTime() : now(),
+        completedAt: result.completedAt ? new Date(result.completedAt).getTime() : now(),
+        problemType: (result.problemType || problemType) as ProblemType,
+        targetColumn: result.targetColumn || targetColumn || "",
+        featureColumns: result.featureColumns || [],
         testSize,
         cvFolds,
-        models,
-        bestModelId: models[0].id,
-        leaderboard: models.map((m) => ({ name: m.name, score: m.testScore, metric: isClass ? "accuracy" : "r2" })),
+        models: result.models.map((m: any) => ({
+          id: m.id,
+          name: m.name,
+          algorithm: m.algorithm || m.name,
+          problemType: (m.problem_type || m.problemType || problemType) as ProblemType,
+          status: (m.status || "trained") as any,
+          metrics: m.metrics || {},
+          cvScore: m.cv_score ?? m.cvScore ?? 0,
+          cvStd: m.cv_std ?? m.cvStd ?? 0,
+          trainScore: m.train_score ?? m.trainScore ?? 0,
+          testScore: m.test_score ?? m.testScore ?? 0,
+          fitTimeMs: m.fit_time_ms ?? m.fitTimeMs ?? 0,
+          params: {},
+          isBest: Boolean(m.is_best ?? m.isBest),
+          isOverfit: Boolean(m.is_overfit ?? m.isOverfit),
+          isUnderfit: false,
+          modelKey: m.id,
+        })),
+        bestModelId: result.models.find((m: any) => m.is_best || m.isBest)?.id,
+        leaderboard: result.leaderboard || [],
         datasetVersionId: datasetId,
       };
+    } catch (e: any) {
+      await get().log("error", "train", `AutoML training failed: ${e?.message || e}`);
+      throw e;
     }
 
     set(state => ({
@@ -1324,6 +1182,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           ? {
               ...p,
               trainingRun,
+              explainability: {},
               stages: p.stages.map(s => s.id === "train" ? { ...s, status: "completed", completedAt: now() } : s),
               currentStage: p.currentStage === "train" ? "train" : p.currentStage,
               updatedAt: now(),
@@ -1342,7 +1201,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // INTERPRET: EXPLAINABILITY
   // ----------------------------------------------------------
-  runExplainability: async (modelId, _modelKey, problemType) => {
+  runExplainability: async (modelId, _modelKey, _problemType) => {
     const pid = get().currentProjectId;
     if (!pid) return;
     const project = get().projects.find(p => p.id === pid);
@@ -1351,35 +1210,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return;
     }
 
-    // Generate explainability from training metrics already in state
-    // (SHAP values approximate from feature importances stored in training result)
     const model = project.trainingRun.models.find(m => m.id === modelId);
     if (!model) return;
 
-    await get().log("info", "interpret", `Generating explainability for model ${model.name}...`);
+    await get().log("info", "interpret", `Computing real SHAP and diagnostics for ${model.name}...`);
 
     try {
-      // Build SHAP-like feature importance from model metrics
-      const features = project.trainingRun.featureColumns || [];
-      const importances = features.map((f, i) => ({
-        feature: f,
-        importance: Math.max(0.01, (model.metrics?.feature_importance?.[f] ?? (1 / (i + 1)))),
-        shap_mean: Math.max(0.001, (model.metrics?.feature_importance?.[f] ?? (0.5 / (i + 1)))),
-      })).sort((a, b) => b.importance - a.importance);
-
-      const result: ExplainabilityResult = {
-        modelId,
-        featureImportance: importances.map(f => ({ feature: f.feature, importance: f.importance })),
-        permutationImportance: importances.map(f => ({ feature: f.feature, importance: f.importance * 0.9, std: f.importance * 0.05 })),
-        shapSummary: importances.map(f => ({ feature: f.feature, value: f.shap_mean, shap: f.shap_mean })),
-        rocCurve: problemType === "classification" ? { fpr: [0, 0.1, 0.3, 0.6, 1], tpr: [0, 0.5, 0.75, 0.9, 1], auc: model.metrics?.roc_auc || model.testScore, thresholds: [1, 0.8, 0.6, 0.4, 0] } : undefined,
-        prCurve: problemType === "classification" ? { precision: [1, 0.9, 0.8, 0.7, 0.6], recall: [0, 0.2, 0.5, 0.8, 1], ap: model.metrics?.avg_precision || model.testScore } : undefined,
-        residuals: problemType === "regression" ? { predicted: [], actual: [], residual: [] } : undefined,
-        confusionMatrix: problemType === "classification" ? {
-          labels: ["0", "1"],
-          matrix: [[Math.round(model.testScore * 100), Math.round((1-model.testScore)*50)], [Math.round((1-model.testScore)*50), Math.round(model.testScore * 100)]]
-        } : undefined,
-      };
+      const result: ExplainabilityResult = await api.explainModel(project.trainingRun.id, modelId);
 
       set(state => ({
         projects: state.projects.map(p =>
@@ -1396,7 +1233,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }));
       const updated = get().projects.find(p => p.id === pid);
       if (updated) await db.saveProject(updated);
-      await get().log("audit", "interpret", `Generated explainability for model ${model.name}`);
+      await get().log("audit", "interpret", `Computed real explainability for ${model.name}`);
       toast.success(`Explainability ready for ${model.name}`);
       await get().refreshInsights();
     } catch (e: any) {

@@ -8,7 +8,7 @@ in any Jupyter Notebook or Python environment without AutoSage.
 """
 
 from typing import Dict, List, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def generate_python_script(
@@ -37,17 +37,13 @@ def generate_python_script(
     - Shows feature importance (if available)
     - Includes usage example for predictions
     """
-    timestamp = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    metric_lines = "\n".join(
-        f"    print(f'{k.upper()}: {{{k}:.4f}}')"
-        for k in best_model_metrics.keys()
-        if isinstance(best_model_metrics.get(k), (int, float))
-    )
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     metric_vars = "\n".join(
         f"    {k} = {v}"
         for k, v in best_model_metrics.items()
         if isinstance(v, (int, float))
     )
+    _ = metric_vars
 
     cleaning_code = _generate_cleaning_code(cleaning_steps)
     feature_code = _generate_feature_code(feature_steps)
@@ -84,8 +80,9 @@ from sklearn.impute import SimpleImputer
 from sklearn.metrics import (
     accuracy_score, f1_score, precision_score, recall_score,
     r2_score, mean_squared_error, mean_absolute_error,
-    roc_auc_score, classification_report, confusion_matrix,
+    roc_auc_score, classification_report, confusion_matrix, silhouette_score,
 )
+from sklearn.preprocessing import LabelEncoder
 import lightgbm as lgb
 import xgboost as xgb
 import joblib
@@ -125,36 +122,47 @@ df_features = df_clean.copy()
 # STEP 4: PREPARE FEATURES & TARGET
 # ============================================================
 
-TARGET_COLUMN = "{target_column}"
-FEATURE_COLUMNS = {feature_columns}
-PROBLEM_TYPE = "{problem_type}"
+TARGET_COLUMN = {target_column!r}
+FEATURE_COLUMNS = {feature_columns!r}
+PROBLEM_TYPE = {problem_type!r}
 
-# Drop rows where target is missing
-df_features = df_features.dropna(subset=[TARGET_COLUMN])
+if PROBLEM_TYPE != "clustering" and TARGET_COLUMN:
+    df_features = df_features.dropna(subset=[TARGET_COLUMN])
 
-available_features = [c for c in FEATURE_COLUMNS if c in df_features.columns]
+available_features = [c for c in FEATURE_COLUMNS if c in df_features.columns and c != TARGET_COLUMN]
 X = df_features[available_features].copy()
-y = df_features[TARGET_COLUMN].copy()
+y = df_features[TARGET_COLUMN].copy() if (PROBLEM_TYPE != "clustering" and TARGET_COLUMN) else None
 
 # Encode target for classification
 label_encoder = None
-if PROBLEM_TYPE == "classification" and y.dtype == object:
-    from sklearn.preprocessing import LabelEncoder
+if PROBLEM_TYPE == "classification" and y is not None:
     label_encoder = LabelEncoder()
-    y = label_encoder.fit_transform(y.astype(str))
-    print(f"\\nTarget classes: {{label_encoder.classes_}}")
+    y = pd.Series(label_encoder.fit_transform(y.astype(str)), index=df_features.index)
+    print(f"\\nTarget classes: {{label_encoder.classes_.tolist()}}")
+elif PROBLEM_TYPE == "regression" and y is not None:
+    y = pd.to_numeric(y, errors="coerce")
+    valid_mask = y.notna()
+    X = X.loc[valid_mask].copy()
+    y = y.loc[valid_mask].astype(float)
 
 # ============================================================
 # STEP 5: TRAIN / TEST SPLIT
 # ============================================================
 
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y,
-    test_size=0.2,
-    random_state=42,
-    stratify=y if PROBLEM_TYPE == "classification" else None,
-)
-print(f"\\nTrain: {{len(X_train):,}} samples | Test: {{len(X_test):,}} samples")
+if PROBLEM_TYPE == "clustering":
+    X_train, X_test, y_train, y_test = X, X.copy(), None, None
+    print(f"\\nClustering dataset: {{len(X_train):,}} samples")
+else:
+    stratify_y = None
+    if PROBLEM_TYPE == "classification" and y is not None and y.value_counts().min() >= 2:
+        stratify_y = y
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y,
+        test_size=0.2,
+        random_state=42,
+        stratify=stratify_y,
+    )
+    print(f"\\nTrain: {{len(X_train):,}} samples | Test: {{len(X_test):,}} samples")
 
 # ============================================================
 # STEP 6: BUILD PIPELINE (ZERO DATA LEAKAGE)
@@ -197,28 +205,36 @@ pipeline = Pipeline(steps=[
 ])
 
 print("\\nTraining {best_model_name}...")
-pipeline.fit(X_train, y_train)
+if PROBLEM_TYPE == "clustering":
+    pipeline.fit(X_train)
+else:
+    pipeline.fit(X_train, y_train)
 
 # ============================================================
 # STEP 8: EVALUATE MODEL
 # ============================================================
 
-y_pred = pipeline.predict(X_test)
-
 print("\\n" + "="*60)
 print("MODEL EVALUATION — {best_model_name}")
 print("="*60)
 
-if PROBLEM_TYPE == "classification":
+if PROBLEM_TYPE == "clustering":
+    labels_pred = pipeline.predict(X_train)
+    X_proc = pipeline.named_steps["preprocessor"].transform(X_train)
+    sil = silhouette_score(X_proc, labels_pred) if len(set(labels_pred)) > 1 else 0.0
+    print(f"Silhouette Score: {{sil:.4f}}")
+elif PROBLEM_TYPE == "classification":
+    y_pred = pipeline.predict(X_test)
     print(f"Accuracy:  {{accuracy_score(y_test, y_pred):.4f}}")
-    print(f"F1 Score:  {{f1_score(y_test, y_pred, average=\'weighted\', zero_division=0):.4f}}")
-    print(f"Precision: {{precision_score(y_test, y_pred, average=\'weighted\', zero_division=0):.4f}}")
-    print(f"Recall:    {{recall_score(y_test, y_pred, average=\'weighted\', zero_division=0):.4f}}")
+    print(f"F1 Score:  {{f1_score(y_test, y_pred, average='weighted', zero_division=0):.4f}}")
+    print(f"Precision: {{precision_score(y_test, y_pred, average='weighted', zero_division=0):.4f}}")
+    print(f"Recall:    {{recall_score(y_test, y_pred, average='weighted', zero_division=0):.4f}}")
     print("\\nClassification Report:")
-    labels = label_encoder.classes_ if label_encoder else None
-    print(classification_report(y_test, y_pred, target_names=labels))
+    labels = [str(c) for c in label_encoder.classes_] if label_encoder is not None else None
+    print(classification_report(y_test, y_pred, target_names=labels, zero_division=0))
 else:
-    print(f"R² Score:  {{r2_score(y_test, y_pred):.4f}}")
+    y_pred = pipeline.predict(X_test)
+    print(f"R2 Score:  {{r2_score(y_test, y_pred):.4f}}")
     print(f"RMSE:      {{np.sqrt(mean_squared_error(y_test, y_pred)):.4f}}")
     print(f"MAE:       {{mean_absolute_error(y_test, y_pred):.4f}}")
 
@@ -229,23 +245,14 @@ else:
 try:
     model = pipeline.named_steps["model"]
     if hasattr(model, "feature_importances_"):
-        feature_names = (
-            available_num +
-            (pipeline.named_steps["preprocessor"]
-             .named_transformers_.get("cat", None) and
-             pipeline.named_steps["preprocessor"]
-             .named_transformers_["cat"]
-             .named_steps["encoder"]
-             .get_feature_names_out(available_cat).tolist()
-             or [])
-        )
+        feature_names = list(pipeline.named_steps["preprocessor"].get_feature_names_out())
         importances = model.feature_importances_
         fi_df = pd.DataFrame({{"feature": feature_names[:len(importances)], "importance": importances}})
         fi_df = fi_df.sort_values("importance", ascending=False).head(15)
         print("\\nTop Feature Importances:")
         print(fi_df.to_string(index=False))
-except Exception:
-    pass
+except Exception as _fi_err:
+    print(f"Feature importance skipped: {{_fi_err}}")
 
 # ============================================================
 # STEP 10: SAVE MODEL
@@ -304,25 +311,61 @@ def _generate_cleaning_code(steps: List[Dict[str, Any]]) -> str:
         params = step.get("params", {})
 
         if t == "drop_column" and col:
-            lines.append(f'if "{col}" in df_clean.columns: df_clean = df_clean.drop(columns=["{col}"])')
+            lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean.drop(columns=[{col!r}])')
+        elif t == "drop_row" and col:
+            cond = params.get("condition", "isnull")
+            val = params.get("value")
+            if cond == "isnull" or val is None:
+                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
+            elif cond == "eq":
+                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] != {val!r}]')
         elif t == "fill_missing" and col:
             strategy = params.get("strategy", "mean")
             if strategy in ("mean", "median"):
-                lines.append(f'df_clean["{col}"] = df_clean["{col}"].fillna(df_clean["{col}"].{strategy}())')
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].fillna(df_clean[{col!r}].{strategy}())')
             elif strategy == "mode":
-                lines.append(f'df_clean["{col}"] = df_clean["{col}"].fillna(df_clean["{col}"].mode().iloc[0])')
+                lines.append(f'if {col!r} in df_clean.columns and not df_clean[{col!r}].dropna().empty: df_clean[{col!r}] = df_clean[{col!r}].fillna(df_clean[{col!r}].dropna().mode().iloc[0])')
+            elif strategy == "ffill":
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].ffill()')
+            elif strategy == "bfill":
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].bfill()')
             elif strategy == "constant":
-                lines.append(f'df_clean["{col}"] = df_clean["{col}"].fillna({params.get("value", 0)!r})')
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].fillna({params.get("value", 0)!r})')
+        elif t == "drop_missing":
+            if col:
+                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
+            else:
+                lines.append("df_clean = df_clean.dropna()")
         elif t == "remove_duplicates":
             lines.append("df_clean = df_clean.drop_duplicates()")
+        elif t == "convert_type" and col:
+            nt = str(params.get("new_type", "float")).lower()
+            if nt in ("float", "int", "integer"):
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_numeric(df_clean[{col!r}], errors="coerce")')
+            elif nt in ("str", "string"):
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str)')
+        elif t == "parse_datetime" and col:
+            lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_datetime(df_clean[{col!r}], errors="coerce")')
+        elif t == "encode_categorical" and col:
+            method = params.get("method", "label")
+            if method == "one_hot":
+                lines.append(f'if {col!r} in df_clean.columns: df_clean = pd.get_dummies(df_clean, columns=[{col!r}])')
+            else:
+                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype("category").cat.codes.replace(-1, np.nan)')
+        elif t == "scale_numeric" and col:
+            method = params.get("method", "standard")
+            if method == "minmax":
+                lines.append(f'if {col!r} in df_clean.columns: _s = pd.to_numeric(df_clean[{col!r}], errors="coerce"); df_clean[{col!r}] = (_s - _s.min()) / (_s.max() - _s.min() + 1e-9)')
+            else:
+                lines.append(f'if {col!r} in df_clean.columns: _s = pd.to_numeric(df_clean[{col!r}], errors="coerce"); df_clean[{col!r}] = (_s - _s.mean()) / (_s.std() + 1e-9)')
         elif t == "normalize_text" and col:
-            lines.append(f'df_clean["{col}"] = df_clean["{col}"].str.strip().str.lower()')
+            lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str).str.strip().str.lower()')
         elif t == "clip_outliers" and col:
             method = params.get("method", "iqr")
             if method == "iqr":
-                lines.append(f'q1, q3 = df_clean["{col}"].quantile(0.25), df_clean["{col}"].quantile(0.75)')
-                lines.append(f'iqr = q3 - q1')
-                lines.append(f'df_clean["{col}"] = df_clean["{col}"].clip(q1 - 1.5*iqr, q3 + 1.5*iqr)')
+                lines.append(f'if {col!r} in df_clean.columns: q1, q3 = df_clean[{col!r}].quantile(0.25), df_clean[{col!r}].quantile(0.75); iqr = q3 - q1; df_clean[{col!r}] = df_clean[{col!r}].clip(q1 - 1.5*iqr, q3 + 1.5*iqr)')
+            elif method == "zscore":
+                lines.append(f'if {col!r} in df_clean.columns: _m, _st = df_clean[{col!r}].mean(), df_clean[{col!r}].std(); df_clean[{col!r}] = df_clean[{col!r}].clip(_m - 3*_st, _m + 3*_st)')
 
     return "\n".join(lines) if lines else "# No cleaning steps applied."
 
@@ -338,18 +381,35 @@ def _generate_feature_code(steps: List[Dict[str, Any]]) -> str:
         params = step.get("params", {})
 
         if op == "log_transform" and src:
-            lines.append(f'df_features["{out}"] = np.log1p(df_features["{src[0]}"].clip(lower=0))')
+            lines.append(f'df_features[{out!r}] = np.log1p(pd.to_numeric(df_features[{src[0]!r}], errors="coerce").clip(lower=0))')
         elif op == "interaction" and len(src) >= 2:
-            lines.append(f'df_features["{out}"] = df_features["{src[0]}"] * df_features["{src[1]}"]')
+            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] * df_features[{src[1]!r}]')
         elif op == "ratio" and len(src) >= 2:
-            lines.append(f'df_features["{out}"] = df_features["{src[0]}"] / (df_features["{src[1]}"] + 1e-9)')
+            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] / df_features[{src[1]!r}].replace(0, np.nan)')
+        elif op == "difference" and len(src) >= 2:
+            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] - df_features[{src[1]!r}]')
+        elif op == "polynomial" and src:
+            deg = int(params.get("degree", 2))
+            for d in range(2, deg + 1):
+                col_out = out if (deg == 2 and out) else f"{src[0]}_pow{d}"
+                lines.append(f'df_features[{col_out!r}] = pd.to_numeric(df_features[{src[0]!r}], errors="coerce") ** {d}')
+        elif op == "aggregate" and len(src) >= 2:
+            func = params.get("func", "mean")
+            lines.append(f'df_features[{out!r}] = df_features.groupby({src[0]!r})[{src[1]!r}].transform({func!r})')
         elif op == "bin_numeric" and src:
-            n_bins = params.get("n_bins", 5)
-            lines.append(f'df_features["{out}"] = pd.cut(df_features["{src[0]}"], bins={n_bins}, labels=False, duplicates="drop")')
+            n_bins = int(params.get("n_bins", 5))
+            lines.append(f'df_features[{out!r}] = pd.cut(pd.to_numeric(df_features[{src[0]!r}], errors="coerce"), bins={n_bins}, labels=False, duplicates="drop")')
+        elif op == "label_encode" and src:
+            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}].astype("category").cat.codes.replace(-1, np.nan)')
+        elif op == "one_hot_encode" and src:
+            lines.append(f'df_features = pd.get_dummies(df_features, columns=[{src[0]!r}])')
         elif op == "extract_date_parts" and src:
-            lines.append(f'df_features["{src[0]}"] = pd.to_datetime(df_features["{src[0]}"], errors="coerce")')
-            lines.append(f'df_features["{out}_year"] = df_features["{src[0]}"].dt.year')
-            lines.append(f'df_features["{out}_month"] = df_features["{src[0]}"].dt.month')
+            lines.append(f'_dt = pd.to_datetime(df_features[{src[0]!r}], errors="coerce")')
+            lines.append(f'df_features[{f"{src[0]}_year"!r}] = _dt.dt.year')
+            lines.append(f'df_features[{f"{src[0]}_month"!r}] = _dt.dt.month')
+            lines.append(f'df_features[{f"{src[0]}_day"!r}] = _dt.dt.day')
+            lines.append(f'df_features[{f"{src[0]}_dayofweek"!r}] = _dt.dt.dayofweek')
+            lines.append(f'df_features[{f"{src[0]}_hour"!r}] = _dt.dt.hour')
 
     return "\n".join(lines) if lines else "# No feature engineering steps applied."
 
@@ -360,6 +420,12 @@ def _generate_model_code(
     numeric_cols: List[str],
     categorical_cols: List[str],
 ) -> str:
+    if problem_type == "clustering" or model_name.startswith("K-Means"):
+        import re
+        m = re.search(r"k=(\d+)", model_name)
+        k = int(m.group(1)) if m else 3
+        return f"from sklearn.cluster import KMeans\nestimator = KMeans(n_clusters={k}, random_state=42, n_init=10)"
+
     models = {
         "LightGBM": (
             "lgb.LGBMClassifier(n_estimators=200, learning_rate=0.05, random_state=42, verbosity=-1)"
@@ -376,18 +442,28 @@ def _generate_model_code(
             if problem_type == "classification"
             else "RandomForestRegressor(n_estimators=100, random_state=42, n_jobs=-1)"
         ),
+        "Decision Tree": (
+            "DecisionTreeClassifier(random_state=42, max_depth=6)"
+            if problem_type == "classification"
+            else "DecisionTreeRegressor(random_state=42, max_depth=6)"
+        ),
         "Logistic Regression": "LogisticRegression(max_iter=1000, random_state=42)",
         "Linear Regression": "LinearRegression()",
         "Ridge Regression": "Ridge(alpha=1.0)",
+        "Lasso Regression": "Lasso(alpha=0.1, max_iter=1000)",
     }
 
-    import_line = ""
-    if "RandomForest" in (models.get(model_name, "") or ""):
-        import_line = "from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor"
-    elif "Logistic" in (models.get(model_name, "") or ""):
-        import_line = "from sklearn.linear_model import LogisticRegression"
-    elif "Linear" in (models.get(model_name, "") or "") or "Ridge" in (models.get(model_name, "") or ""):
-        import_line = "from sklearn.linear_model import LinearRegression, Ridge"
+    expr = models.get(model_name)
+    if not expr:
+        expr = models["Random Forest"]
 
-    estimator_line = models.get(model_name, f"lgb.LGBMClassifier(random_state=42)")
-    return f"{import_line}\nestimator = {estimator_line}" if import_line else f"estimator = {estimator_line}"
+    imports = {
+        "RandomForest": "from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor",
+        "DecisionTree": "from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor",
+        "LogisticRegression": "from sklearn.linear_model import LogisticRegression",
+        "LinearRegression": "from sklearn.linear_model import LinearRegression",
+        "Ridge": "from sklearn.linear_model import Ridge",
+        "Lasso": "from sklearn.linear_model import Lasso",
+    }
+    import_line = next((imp for key, imp in imports.items() if key in expr), "")
+    return f"{import_line}\nestimator = {expr}" if import_line else f"estimator = {expr}"

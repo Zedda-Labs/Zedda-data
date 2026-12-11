@@ -69,6 +69,14 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def create_tables():
-    """Create all tables on startup (dev mode). Use Alembic for production migrations."""
+    """Create all tables on startup and ensure additive dev SQLite columns exist."""
+    from sqlalchemy import text
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        if _is_sqlite:
+            res = await conn.execute(text("PRAGMA table_info(model_artifacts)"))
+            existing_cols = {row[1] for row in res.fetchall()}
+            if "target_classes_json" not in existing_cols:
+                await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN target_classes_json JSON"))
+            if "explainability_json" not in existing_cols:
+                await conn.execute(text("ALTER TABLE model_artifacts ADD COLUMN explainability_json JSON"))

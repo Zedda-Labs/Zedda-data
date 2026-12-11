@@ -1,4 +1,4 @@
-import type { DatasetProfile } from "./types";
+import type { DatasetProfile, ExplainabilityResult } from "./types";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
@@ -238,7 +238,7 @@ export async function startTrainingRun(
   projectId: string,
   payload: {
     dataset_id: string;
-    target_column: string;
+    target_column?: string | null;
     problem_type: string;
     test_size: number;
     cv_folds: number;
@@ -250,6 +250,16 @@ export async function startTrainingRun(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export async function explainModel(
+  runId: string,
+  modelId: string
+): Promise<ExplainabilityResult> {
+  return requestJson<ExplainabilityResult>(
+    `/api/v1/training/runs/${encodeURIComponent(runId)}/models/${encodeURIComponent(modelId)}/explain`,
+    { method: "POST" }
+  );
 }
 
 export interface DeployModelResponse {

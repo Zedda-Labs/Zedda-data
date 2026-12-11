@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import { GitCompareArrows, Loader2, Brain, Zap, Eye, Activity } from "lucide-react";
 import { toast } from "sonner";
@@ -14,9 +14,14 @@ export function InterpretStage() {
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [loading, setLoading] = useState(false);
+  const attemptedRef = useRef<Set<string>>(new Set());
 
   const training = project?.trainingRun;
-  const trainedModels = training?.models.filter(m => m.status === "trained") || [];
+  const rawModels = training?.models;
+  const trainedModels = useMemo(
+    () => (rawModels || []).filter(m => m.status === "trained"),
+    [rawModels]
+  );
   const defaultModelId = (trainedModels.find(m => m.isBest) || trainedModels[0])?.id || "";
   const activeModelId =
     selectedModelId && trainedModels.some(m => m.id === selectedModelId)
@@ -27,9 +32,10 @@ export function InterpretStage() {
   useEffect(() => {
     if (!activeModelId || !training) return;
     const existing = project?.explainability?.[activeModelId];
-    if (existing) return;
+    if (existing || attemptedRef.current.has(activeModelId)) return;
     const model = trainedModels.find(m => m.id === activeModelId);
     if (!model) return;
+    attemptedRef.current.add(activeModelId);
     (async () => {
       setLoading(true);
       await runExplainability(model.id, model.modelKey, training.problemType);
@@ -103,6 +109,26 @@ function ExplainabilityView({ explainability, problemType }: any) {
               <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={140} />
               <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => v.toFixed(4)} />
               <Bar dataKey="importance" fill="#1f2937" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      {/* SHAP Mean |SHAP| Summary */}
+      {explainability.shapSummary && explainability.shapSummary.length > 0 && (
+        <div className="border border-stone-200 rounded-md p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Brain className="w-4 h-4 text-emerald-600" />
+            <h3 className="text-xs font-medium">SHAP Feature Impact (Mean |SHAP|)</h3>
+            <span className="text-[10px] text-stone-400 ml-auto">Held-out test set Shapley attributions</span>
+          </div>
+          <ResponsiveContainer width="100%" height={300}>
+            <BarChart data={explainability.shapSummary.slice(0, 15)} layout="vertical">
+              <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+              <XAxis type="number" tick={{ fontSize: 10 }} />
+              <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={140} />
+              <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => Number(v).toFixed(4)} />
+              <Bar dataKey="shap" fill="#059669" />
             </BarChart>
           </ResponsiveContainer>
         </div>
