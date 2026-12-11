@@ -1,0 +1,361 @@
+"use client";
+
+import { useState, useEffect, Fragment } from "react";
+import { useAutoSage } from "@/lib/store";
+import { Brain, Loader2, Play, Trophy, AlertTriangle, TrendingUp, TrendingDown, BarChart3, ChevronDown, ChevronUp } from "lucide-react";
+import type { ProblemType } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import {
+  ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell,
+} from "recharts";
+
+export function TrainStage() {
+  const { currentProjectId, projects, runAutoML, navigateStage } = useAutoSage();
+  const project = projects.find(p => p.id === currentProjectId);
+
+  const [targetCol, setTargetCol] = useState<string>("");
+  const [problemType, setProblemType] = useState<ProblemType>("classification");
+  const [testSize, setTestSize] = useState(0.2);
+  const [cvFolds, setCvFolds] = useState(5);
+  const [running, setRunning] = useState(false);
+  const [expandedModel, setExpandedModel] = useState<string | null>(null);
+
+  const profile = project?.profile;
+  useEffect(() => {
+    if (profile?.detectedTargetColumn && !targetCol) {
+      setTargetCol(profile.detectedTargetColumn);
+      if (profile.detectedProblemType) setProblemType(profile.detectedProblemType as ProblemType);
+    }
+  }, [profile]);
+
+  if (!project || !profile) {
+    return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
+  }
+
+  const targetCandidates = profile.columns.filter(c =>
+    (c.type === "integer" || c.type === "float" || c.type === "boolean" || c.type === "categorical") &&
+    c.role !== "id" && !c.isConstant
+  );
+
+  const handleTrain = async () => {
+    if (!targetCol) {
+      toast.error("Select a target column");
+      return;
+    }
+    setRunning(true);
+    try {
+      await runAutoML(targetCol, problemType as any, testSize, cvFolds);
+      toast.success("AutoML training complete");
+    } catch (e: any) {
+      toast.error(`Training failed: ${e?.message || e}`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const training = project.trainingRun;
+
+  return (
+    <div className="space-y-6 max-w-6xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold">Train Models with AutoML</h2>
+          <p className="text-sm text-stone-500 mt-0.5">AutoSage trains multiple algorithms, cross-validates, and picks the best.</p>
+        </div>
+        {training && (
+          <button
+            onClick={() => navigateStage("interpret")}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
+          >
+            Continue to Interpret →
+          </button>
+        )}
+      </div>
+
+      {/* Config */}
+      <div className="border border-stone-200 rounded-md p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
+            <select
+              value={targetCol}
+              onChange={e => setTargetCol(e.target.value)}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              {targetCandidates.map((c: any) => (
+                <option key={c.name} value={c.name}>{c.name} ({c.type}, {c.uniqueCount} unique)</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Problem type</label>
+            <select
+              value={problemType}
+              onChange={e => setProblemType(e.target.value as ProblemType)}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              <option value="classification">Classification</option>
+              <option value="regression">Regression</option>
+              <option value="clustering">Clustering (unsupervised)</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test size ({(testSize * 100).toFixed(0)}%)</label>
+            <input
+              type="range"
+              min={0.1}
+              max={0.4}
+              step={0.05}
+              value={testSize}
+              onChange={e => setTestSize(parseFloat(e.target.value))}
+              className="w-full mt-2"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">CV folds</label>
+            <input
+              type="number"
+              min={2}
+              max={10}
+              value={cvFolds}
+              onChange={e => setCvFolds(parseInt(e.target.value) || 5)}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            />
+          </div>
+        </div>
+
+        <button
+          onClick={handleTrain}
+          disabled={running || !targetCol}
+          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+        >
+          {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+          {running ? "Training in progress…" : "Start AutoML"}
+        </button>
+      </div>
+
+      {/* Results */}
+      {training && (
+        <TrainingResults training={training} expandedModel={expandedModel} setExpandedModel={setExpandedModel} />
+      )}
+    </div>
+  );
+}
+
+function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
+  const primaryMetric = training.problemType === "classification" ? "accuracy" :
+                         training.problemType === "regression" ? "r2" : "silhouette";
+
+  const modelsList = training.models || [];
+  const sortedModels = [...modelsList].sort((a, b) =>
+    ((b.metrics?.[primaryMetric]) || 0) - ((a.metrics?.[primaryMetric]) || 0)
+  );
+
+  const best = modelsList.find((m: any) => m.isBest || m.is_best) || sortedModels[0];
+
+  // bar chart data
+  const chartData = sortedModels.filter((m: any) => m.status === "trained").map((m: any) => ({
+    name: m.name.length > 20 ? m.name.substring(0, 18) + "…" : m.name,
+    fullName: m.name,
+    score: m.metrics[primaryMetric] || 0,
+    isBest: m.isBest,
+  }));
+
+  return (
+    <div className="space-y-4">
+      {/* Summary banner */}
+      <div className="border border-stone-200 rounded-md p-4 bg-stone-50 flex items-center gap-4">
+        <Trophy className="w-6 h-6 text-amber-500" />
+        <div>
+          <p className="text-xs text-stone-500">Best Model</p>
+          <p className="text-sm font-semibold">{best?.name || "—"}</p>
+        </div>
+        <div className="ml-auto flex gap-6 text-right">
+          <div>
+            <p className="text-[10px] text-stone-500 uppercase">{primaryMetric}</p>
+            <p className="text-sm font-semibold tabular-nums">{best?.metrics[primaryMetric]?.toFixed(4) || "—"}</p>
+          </div>
+          <div>
+            <p className="text-[10px] text-stone-500 uppercase">CV Score</p>
+            <p className="text-sm font-semibold tabular-nums">{best?.cvScore.toFixed(4)} ± {best?.cvStd.toFixed(4)}</p>
+          </div>
+          <div>
+            <p className="text-[10px] text-stone-500 uppercase">Fit Time</p>
+            <p className="text-sm font-semibold tabular-nums">{(best?.fitTimeMs / 1000).toFixed(2)}s</p>
+          </div>
+          <div>
+            <p className="text-[10px] text-stone-500 uppercase">Status</p>
+            <p className="text-sm font-semibold">
+              {best?.isOverfit ? <span className="text-amber-600">Overfit</span> :
+               best?.isUnderfit ? <span className="text-amber-600">Underfit</span> :
+               <span className="text-emerald-600">Well-fit</span>}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Leaderboard chart */}
+      <div className="border border-stone-200 rounded-md p-4">
+        <h3 className="text-xs font-medium mb-3">Model Comparison — {primaryMetric}</h3>
+        <ResponsiveContainer width="100%" height={300}>
+          <BarChart data={chartData} layout="vertical">
+            <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+            <XAxis type="number" domain={[0, 1]} tick={{ fontSize: 10 }} />
+            <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={140} />
+            <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => v.toFixed(4)} />
+            <Bar dataKey="score" fill="#1f2937">
+              {chartData.map((d: any, i: number) => (
+                <Cell key={i} fill={d.isBest ? "#059669" : "#9ca3af"} />
+              ))}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* Model table */}
+      <div className="border border-stone-200 rounded-md overflow-hidden">
+        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+          <Brain className="w-4 h-4 text-stone-500" />
+          <span className="text-xs font-medium">Leaderboard ({training.models.length} models)</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-stone-200 text-stone-500 text-left">
+                <th className="px-3 py-2 font-medium">Model</th>
+                <th className="px-3 py-2 font-medium text-right">{primaryMetric}</th>
+                {training.problemType === "classification" && (
+                  <>
+                    <th className="px-3 py-2 font-medium text-right">Precision</th>
+                    <th className="px-3 py-2 font-medium text-right">Recall</th>
+                    <th className="px-3 py-2 font-medium text-right">F1</th>
+                    {sortedModels.some((m: any) => m.metrics.roc_auc) && (
+                      <th className="px-3 py-2 font-medium text-right">ROC-AUC</th>
+                    )}
+                  </>
+                )}
+                {training.problemType === "regression" && (
+                  <>
+                    <th className="px-3 py-2 font-medium text-right">RMSE</th>
+                    <th className="px-3 py-2 font-medium text-right">MAE</th>
+                  </>
+                )}
+                {training.problemType === "clustering" && (
+                  <th className="px-3 py-2 font-medium text-right">Inertia</th>
+                )}
+                <th className="px-3 py-2 font-medium text-right">Train</th>
+                <th className="px-3 py-2 font-medium text-right">Test</th>
+                <th className="px-3 py-2 font-medium">CV</th>
+                <th className="px-3 py-2 font-medium">Status</th>
+                <th className="px-3 py-2 font-medium"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-stone-100">
+              {sortedModels.map((m: any) => (
+                <Fragment key={m.id}>
+                  <tr className={cn("hover:bg-stone-50", m.isBest && "bg-emerald-50/50")}>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        {m.isBest && <Trophy className="w-3 h-3 text-amber-500" />}
+                        <span className="font-medium">{m.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums font-medium">
+                      {m.metrics[primaryMetric]?.toFixed(4) ?? "—"}
+                    </td>
+                    {training.problemType === "classification" && (
+                      <>
+                        <td className="px-3 py-2 text-right tabular-nums">{m.metrics.precision?.toFixed(4) ?? "—"}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{m.metrics.recall?.toFixed(4) ?? "—"}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{m.metrics.f1?.toFixed(4) ?? "—"}</td>
+                        {sortedModels.some((mm: any) => mm.metrics.roc_auc) && (
+                          <td className="px-3 py-2 text-right tabular-nums">{m.metrics.roc_auc?.toFixed(4) ?? "—"}</td>
+                        )}
+                      </>
+                    )}
+                    {training.problemType === "regression" && (
+                      <>
+                        <td className="px-3 py-2 text-right tabular-nums">{m.metrics.rmse?.toFixed(4) ?? "—"}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{m.metrics.mae?.toFixed(4) ?? "—"}</td>
+                      </>
+                    )}
+                    {training.problemType === "clustering" && (
+                      <td className="px-3 py-2 text-right tabular-nums">{m.metrics.inertia?.toFixed(2) ?? "—"}</td>
+                    )}
+                    <td className="px-3 py-2 text-right tabular-nums">{m.trainScore?.toFixed(4) ?? "—"}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{m.testScore?.toFixed(4) ?? "—"}</td>
+                    <td className="px-3 py-2 text-right tabular-nums text-stone-500">{m.cvScore?.toFixed(4)} ± {m.cvStd?.toFixed(4)}</td>
+                    <td className="px-3 py-2">
+                      {m.status === "failed" ? (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-red-100 text-red-700 rounded">failed</span>
+                      ) : m.isOverfit ? (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded flex items-center gap-0.5 w-fit">
+                          <TrendingDown className="w-2.5 h-2.5" /> overfit
+                        </span>
+                      ) : m.isUnderfit ? (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded flex items-center gap-0.5 w-fit">
+                          <TrendingUp className="w-2.5 h-2.5" /> underfit
+                        </span>
+                      ) : (
+                        <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded">ok</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <button
+                        onClick={() => setExpandedModel(expandedModel === m.id ? null : m.id)}
+                        className="text-stone-400 hover:text-stone-700"
+                      >
+                        {expandedModel === m.id ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+                    </td>
+                  </tr>
+                  {expandedModel === m.id && (
+                    <tr>
+                      <td colSpan={12} className="px-4 py-3 bg-stone-50 border-t border-stone-100">
+                        <div className="space-y-2">
+                          <div>
+                            <p className="text-[10px] text-stone-500 uppercase mb-1">Algorithm Parameters</p>
+                            <pre className="text-[10px] font-mono bg-white p-2 border border-stone-200 rounded overflow-x-auto max-h-32">
+                              {JSON.stringify(m.params, null, 2)}
+                            </pre>
+                          </div>
+                          <div>
+                            <p className="text-[10px] text-stone-500 uppercase mb-1">All Metrics</p>
+                            <div className="flex flex-wrap gap-2">
+                              {Object.entries(m.metrics).map(([k, v]: any) => (
+                                <span key={k} className="text-[10px] font-mono px-2 py-0.5 bg-white border border-stone-200 rounded">
+                                  {k}: {typeof v === "number" ? v.toFixed(4) : v}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          {m.error && (
+                            <div className="text-[10px] text-red-600 font-mono bg-red-50 p-2 rounded">{m.error}</div>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Training config summary */}
+      <div className="border border-stone-200 rounded-md p-3">
+        <p className="text-[10px] text-stone-500 uppercase mb-1">Training Configuration</p>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
+          <div><span className="text-stone-500">Target:</span> <span className="font-mono">{training.targetColumn}</span></div>
+          <div><span className="text-stone-500">Problem:</span> <span className="font-mono">{training.problemType}</span></div>
+          <div><span className="text-stone-500">Features:</span> <span className="font-mono">{training.featureColumns.length}</span></div>
+          <div><span className="text-stone-500">Test size:</span> <span className="font-mono">{(training.testSize * 100).toFixed(0)}%</span></div>
+          <div><span className="text-stone-500">CV folds:</span> <span className="font-mono">{training.cvFolds}</span></div>
+          <div><span className="text-stone-500">Total time:</span> <span className="font-mono">{((training.completedAt - training.startedAt) / 1000).toFixed(2)}s</span></div>
+        </div>
+      </div>
+    </div>
+  );
+}

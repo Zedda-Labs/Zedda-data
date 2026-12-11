@@ -1,0 +1,392 @@
+"use client";
+
+import { useState } from "react";
+import { useAutoSage } from "@/lib/store";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Activity, Download, Key } from "lucide-react";
+import { toast } from "sonner";
+
+export function DeployStage() {
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
+  const project = projects.find(p => p.id === currentProjectId);
+  const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [deploying, setDeploying] = useState(false);
+  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "logs">("deployments");
+  const [testInput, setTestInput] = useState<string>("{}");
+  const [testResult, setTestResult] = useState<any>(null);
+  const [testing, setTesting] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  const backendDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
+
+  if (!project || !project.trainingRun) {
+    return <div className="text-sm text-stone-500">Train a model first.</div>;
+  }
+
+  const trainedModels = project.trainingRun.models.filter(m => m.status === "trained");
+  const best = trainedModels.find(m => m.isBest);
+  const defaultModelId = selectedModelId || best?.id || trainedModels[0]?.id || "";
+
+  const handleDeploy = async () => {
+    if (!defaultModelId) {
+      toast.error("Select a model to deploy");
+      return;
+    }
+    setDeploying(true);
+    let dep;
+    try {
+      dep = await deployModel(defaultModelId);
+    } catch (e: any) {
+      toast.error(`Deploy failed: ${e?.message || e}`);
+      setDeploying(false);
+      return;
+    }
+    setDeploying(false);
+    if (dep) {
+      toast.success(`Deployed as ${dep.version} — Real API endpoint generated ✓`);
+      setActiveTab("curl");
+      const sample: any = {};
+      dep.schema.input.forEach(f => sample[f.name] = 0);
+      setTestInput(JSON.stringify(sample, null, 2));
+    }
+  };
+
+  const handleTest = async () => {
+    const activeDep = project.deployments.find(d => d.status === "active");
+    if (!activeDep) {
+      toast.error("No active deployment to test");
+      return;
+    }
+    setTesting(true);
+    try {
+      const input = JSON.parse(testInput);
+      const result = await predict(activeDep.id, input);
+      setTestResult(result);
+    } catch (e: any) {
+      toast.error(`Invalid JSON: ${e.message}`);
+    }
+    setTesting(false);
+  };
+
+  return (
+    <div className="space-y-6 max-w-6xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold">Deploy Your Model</h2>
+          <p className="text-sm text-stone-500 mt-0.5">Generate a versioned REST endpoint. Test predictions inline. Rollback if needed.</p>
+        </div>
+        {project.deployments.length > 0 && (
+          <button
+            onClick={() => navigateStage("monitor")}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
+          >
+            Continue to Monitor →
+          </button>
+        )}
+      </div>
+
+      {/* Deploy new */}
+      <div className="border border-stone-200 rounded-md p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Model to deploy</label>
+            <select
+              value={defaultModelId}
+              onChange={e => setSelectedModelId(e.target.value)}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              {trainedModels.map(m => (
+                <option key={m.id} value={m.id}>{m.name}{m.isBest ? " (best)" : ""} — {m.testScore.toFixed(4)}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Version</label>
+            <div className="text-xs px-2 py-1 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono">
+              v{project.deployments.length + 1}.0.0
+            </div>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Endpoint path</label>
+            <div className="text-xs px-2 py-1 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono truncate">
+              /api/v1/predict/{project.id.slice(-8)}/v{project.deployments.length + 1}.0.0
+            </div>
+          </div>
+        </div>
+
+        <button
+          onClick={handleDeploy}
+          disabled={deploying}
+          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+        >
+          {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+          {deploying ? "Deploying…" : "Deploy Model"}
+        </button>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 border-b border-stone-200">
+        {[
+          { id: "deployments", label: "Deployments", icon: Rocket },
+          { id: "curl", label: "cURL / API Key", icon: Terminal },
+          { id: "test", label: "Test Endpoint", icon: Play },
+          { id: "logs", label: "Prediction Logs", icon: Clock },
+        ].map(t => {
+          const Icon = t.icon;
+          return (
+            <button
+              key={t.id}
+              onClick={() => setActiveTab(t.id as any)}
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition ${
+                activeTab === t.id
+                  ? "border-stone-900 text-stone-900 font-medium"
+                  : "border-transparent text-stone-500 hover:text-stone-700"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {t.label}
+            </button>
+          );
+        })}
+        {/* Export Python Script button */}
+        <button
+          onClick={async () => {
+            setExporting(true);
+            try { await exportPythonScript(); } finally { setExporting(false); }
+          }}
+          disabled={exporting}
+          className="ml-auto flex items-center gap-1.5 px-3 py-2 text-xs text-stone-500 hover:text-stone-700 disabled:opacity-50"
+        >
+          {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+          Export Python Script
+        </button>
+      </div>
+
+      {/* Tab content */}
+      {activeTab === "deployments" && (
+        <div className="space-y-2">
+          {project.deployments.length === 0 ? (
+            <div className="border border-dashed border-stone-300 rounded-md p-6 text-center">
+              <Rocket className="w-6 h-6 mx-auto text-stone-300 mb-2" />
+              <p className="text-sm text-stone-600">No deployments yet</p>
+              <p className="text-xs text-stone-400 mt-1">Deploy a model above to get a REST endpoint.</p>
+            </div>
+          ) : (
+            project.deployments.slice().reverse().map(d => (
+              <div key={d.id} className="border border-stone-200 rounded-md p-3">
+                <div className="flex items-center gap-3">
+                  <div className={`w-2 h-2 rounded-full ${d.status === "active" ? "bg-emerald-500" : "bg-stone-300"}`} />
+                  <span className="text-sm font-medium">{d.modelName}</span>
+                  <span className="text-xs font-mono text-stone-500">{d.version}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded ${
+                    d.status === "active" ? "bg-emerald-100 text-emerald-700" :
+                    d.status === "rolled_back" ? "bg-stone-100 text-stone-500" : "bg-red-100 text-red-700"
+                  }`}>{d.status}</span>
+                  <span className="text-[10px] text-stone-400 ml-auto">
+                    {new Date(d.createdAt).toLocaleString()}
+                  </span>
+                </div>
+                <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px]">
+                  <div>
+                    <span className="text-stone-500">Endpoint:</span>
+                    <code className="ml-1 text-stone-700">{d.endpoint}</code>
+                  </div>
+                  <div>
+                    <span className="text-stone-500">Predictions:</span>
+                    <span className="ml-1 font-mono">{d.predictionCount}</span>
+                  </div>
+                  <div>
+                    <span className="text-stone-500">Latency p50:</span>
+                    <span className="ml-1 font-mono">{d.latencyMsP50.toFixed(1)}ms</span>
+                  </div>
+                  <div>
+                    <span className="text-stone-500">Latency p95:</span>
+                    <span className="ml-1 font-mono">{d.latencyMsP95.toFixed(1)}ms</span>
+                  </div>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(d.endpoint);
+                      toast.success("Endpoint copied");
+                    }}
+                    className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
+                  >
+                    <Copy className="w-2.5 h-2.5" /> Copy endpoint
+                  </button>
+                  {d.status === "active" && (
+                    <button
+                      onClick={() => rollbackDeployment(d.id)}
+                      className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 text-amber-600"
+                    >
+                      <ArrowLeft className="w-2.5 h-2.5" /> Rollback
+                    </button>
+                  )}
+                </div>
+
+                {/* Schema */}
+                <details className="mt-2">
+                  <summary className="text-[10px] text-stone-500 cursor-pointer hover:text-stone-700">API Schema</summary>
+                  <div className="mt-1 grid grid-cols-2 gap-2 text-[10px]">
+                    <div>
+                      <p className="text-stone-500 mb-1">Input</p>
+                      <pre className="bg-stone-50 p-2 rounded font-mono overflow-x-auto">
+                        {JSON.stringify(d.schema.input, null, 2)}
+                      </pre>
+                    </div>
+                    <div>
+                      <p className="text-stone-500 mb-1">Output</p>
+                      <pre className="bg-stone-50 p-2 rounded font-mono overflow-x-auto">
+                        {JSON.stringify(d.schema.output, null, 2)}
+                      </pre>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* cURL / API Key Tab — The #1 investor demo moment */}
+      {activeTab === "curl" && (
+        <div className="space-y-4">
+          {backendDeps.length === 0 ? (
+            <div className="text-xs text-stone-400 p-4 text-center">Deploy a model first to get your API key and cURL command.</div>
+          ) : (
+            backendDeps.slice().reverse().map(dep => (
+              <div key={dep.id} className="border border-stone-200 rounded-md overflow-hidden">
+                <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+                  <Key className="w-3.5 h-3.5 text-stone-500" />
+                  <span className="text-xs font-medium">Deployment {dep.version}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded ml-auto">Live</span>
+                </div>
+                <div className="p-3 space-y-3">
+                  {/* API Key */}
+                  <div>
+                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">API Key</p>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 text-[11px] font-mono bg-stone-900 text-emerald-400 px-3 py-1.5 rounded truncate">
+                        {dep.apiKey}
+                      </code>
+                      <button
+                        onClick={() => { navigator.clipboard.writeText(dep.apiKey); toast.success("API key copied"); }}
+                        className="text-[10px] px-2 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 shrink-0"
+                      >
+                        <Copy className="w-2.5 h-2.5" /> Copy
+                      </button>
+                    </div>
+                  </div>
+                  {/* cURL Example */}
+                  <div>
+                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">cURL Command — Run this in your Terminal</p>
+                    <div className="relative">
+                      <pre className="text-[11px] font-mono bg-stone-900 text-green-300 p-3 rounded overflow-x-auto whitespace-pre-wrap">
+                        {dep.curlExample}
+                      </pre>
+                      <button
+                        onClick={() => { navigator.clipboard.writeText(dep.curlExample); toast.success("cURL command copied!"); }}
+                        className="absolute top-2 right-2 text-[10px] px-2 py-1 bg-stone-700 text-stone-200 rounded hover:bg-stone-600 flex items-center gap-1"
+                      >
+                        <Copy className="w-2.5 h-2.5" /> Copy
+                      </button>
+                    </div>
+                  </div>
+                  {/* Expected Response */}
+                  <div>
+                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">Expected Response</p>
+                    <pre className="text-[11px] font-mono bg-stone-50 text-stone-700 p-3 rounded">{JSON.stringify({
+                      deployment_id: dep.id,
+                      prediction: 1,
+                      probability: 0.87,
+                      latency_ms: 12.4,
+                      timestamp: new Date().toISOString()
+                    }, null, 2)}</pre>
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {activeTab === "test" && (
+        <div className="space-y-3">
+          {project.deployments.filter(d => d.status === "active").length === 0 ? (
+            <div className="text-xs text-stone-400">No active deployment to test.</div>
+          ) : (
+            <>
+              <div>
+                <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
+                <textarea
+                  value={testInput}
+                  onChange={e => setTestInput(e.target.value)}
+                  className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
+                  placeholder='{"feature1": 1.0, "feature2": 2.0}'
+                />
+              </div>
+              <button
+                onClick={handleTest}
+                disabled={testing}
+                className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                Send Prediction Request
+              </button>
+
+              {testResult && (
+                <div className="border border-stone-200 rounded-md p-3 space-y-2">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Clock className="w-3 h-3 text-stone-500" />
+                    <span>Latency: {testResult.latencyMs?.toFixed(2) ?? testResult.latency_ms?.toFixed(2)}ms</span>
+                    <span className="text-emerald-600">✓ success</span>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-stone-500 uppercase mb-1">Response</p>
+                    <pre className="text-xs font-mono bg-stone-50 p-2 rounded">
+                      {JSON.stringify({
+                        prediction: testResult.output ?? testResult.prediction,
+                        probability: testResult.probability,
+                      }, null, 2)}
+                    </pre>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {activeTab === "logs" && (
+        <div className="border border-stone-200 rounded-md overflow-hidden">
+          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+            <Terminal className="w-4 h-4 text-stone-500" />
+            <span className="text-xs font-medium">Prediction Logs ({project.predictionLogs.length})</span>
+          </div>
+          {project.predictionLogs.length === 0 ? (
+            <div className="p-6 text-center text-xs text-stone-400">
+              No prediction logs yet. Test your endpoint to generate logs.
+            </div>
+          ) : (
+            <div className="divide-y divide-stone-100 max-h-96 overflow-y-auto">
+              {project.predictionLogs.slice().reverse().map(log => (
+                <div key={log.id} className="px-4 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-stone-400">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                    <span className={log.status === "success" ? "text-emerald-600" : "text-red-600"}>
+                      {log.status}
+                    </span>
+                    <span className="font-mono text-stone-500">{log.latencyMs.toFixed(2)}ms</span>
+                    <span className="font-mono ml-auto">→ {String(log.output)}</span>
+                  </div>
+                  {log.errorMessage && (
+                    <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

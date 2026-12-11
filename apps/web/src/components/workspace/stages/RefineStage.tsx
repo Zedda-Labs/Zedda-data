@@ -1,0 +1,388 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { useAutoSage } from "@/lib/store";
+import * as api from "@/lib/api";
+import { Wand2, Loader2, Plus, Trash2, Play, History, FileText, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
+import type { CleaningStep, CleaningStepType } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+
+const STEP_LABELS: Record<CleaningStepType, string> = {
+  drop_column: "Drop Column",
+  drop_row: "Drop Rows",
+  fill_missing: "Fill Missing",
+  drop_missing: "Drop Missing",
+  remove_duplicates: "Remove Duplicates",
+  convert_type: "Convert Type",
+  parse_datetime: "Parse Datetime",
+  encode_categorical: "Encode Categorical",
+  scale_numeric: "Scale Numeric",
+  clip_outliers: "Clip Outliers",
+  normalize_text: "Normalize Text",
+  fix_invalid: "Fix Invalid Values",
+};
+
+export function RefineStage() {
+  const { currentProjectId, projects, autoClean, applyCleaning, backendDatasetIds } = useAutoSage();
+  const project = projects.find(p => p.id === currentProjectId);
+  const [preview, setPreview] = useState<{ rows: any[]; columns: string[] } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [showAddStep, setShowAddStep] = useState(false);
+
+  const datasetId = currentProjectId ? (backendDatasetIds[currentProjectId] || project?.source?.id) : undefined;
+
+  const loadPreview = useCallback(() => {
+    if (!datasetId) return;
+    setLoading(true);
+    api.getDatasetPreview(datasetId, 25)
+      .then(p => {
+        setPreview({ columns: p.columns, rows: p.rows });
+      })
+      .catch(console.error)
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [datasetId]);
+
+  useEffect(() => {
+    loadPreview();
+  }, [loadPreview]);
+
+  if (!project || !project.profile) {
+    return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
+  }
+
+  const handleAutoClean = async () => {
+    setRunning(true);
+    try {
+      await autoClean();
+      toast.success("Auto-cleaning applied");
+      setTimeout(loadPreview, 200);
+    } catch (e: any) {
+      toast.error(`Auto-clean failed: ${e?.message || e}`);
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 max-w-6xl">
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-lg font-semibold">Refine your dataset</h2>
+          <p className="text-sm text-stone-500 mt-0.5">Apply reversible cleaning transformations. Every step is logged and auditable.</p>
+        </div>
+        <div className="flex gap-2">
+          <button
+            onClick={() => setShowAddStep(s => !s)}
+            className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1.5"
+          >
+            <Plus className="w-3.5 h-3.5" /> Add Step
+          </button>
+          <button
+            onClick={handleAutoClean}
+            disabled={running}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+            {running ? "Running…" : "Run Auto-Clean"}
+          </button>
+        </div>
+      </div>
+
+      {showAddStep && (
+        <ManualStepBuilder
+          project={project}
+          onCancel={() => setShowAddStep(false)}
+          onApply={async (step) => {
+            setRunning(true);
+            try {
+              await applyCleaning([step]);
+              setShowAddStep(false);
+              setTimeout(loadPreview, 200);
+            } catch (e: any) {
+              toast.error(`Step failed: ${e?.message || e}`);
+            } finally {
+              setRunning(false);
+            }
+          }}
+        />
+      )}
+
+      {/* Cleaning summary */}
+      {project.cleaning ? (
+        <CleaningSummary cleaning={project.cleaning} />
+      ) : (
+        <div className="border border-dashed border-stone-300 rounded-md p-6 text-center">
+          <Wand2 className="w-6 h-6 mx-auto text-stone-300 mb-2" />
+          <p className="text-sm text-stone-600">No cleaning applied yet</p>
+          <p className="text-xs text-stone-400 mt-1">Click "Run Auto-Clean" to apply recommended steps automatically, or add a manual step.</p>
+        </div>
+      )}
+
+      {/* Cleaning steps log */}
+      {project.cleaning && project.cleaning.steps.length > 0 && (
+        <div className="border border-stone-200 rounded-md">
+          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+            <History className="w-4 h-4 text-stone-500" />
+            <span className="text-xs font-medium">Cleaning Pipeline ({project.cleaning.steps.length} steps)</span>
+          </div>
+          <div className="divide-y divide-stone-100">
+            {project.cleaning.steps.map((step, i) => (
+              <div key={step.id} className="px-4 py-2 flex items-start gap-3">
+                <span className="text-[10px] font-mono text-stone-400 mt-0.5">{String(i + 1).padStart(2, "0")}</span>
+                <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium">{STEP_LABELS[step.type]}</span>
+                    {step.column && <span className="text-xs font-mono text-stone-500">{step.column}</span>}
+                    {step.autoGenerated && <span className="text-[9px] px-1 py-0.5 bg-stone-100 text-stone-500 rounded">auto</span>}
+                  </div>
+                  <p className="text-[11px] text-stone-500 mt-0.5">{step.reason}</p>
+                </div>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Cleaning log */}
+      {project.cleaning && project.cleaning.log.length > 0 && (
+        <div className="border border-stone-200 rounded-md">
+          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+            <FileText className="w-4 h-4 text-stone-500" />
+            <span className="text-xs font-medium">Execution Log</span>
+          </div>
+          <pre className="text-[11px] font-mono p-3 max-h-48 overflow-y-auto text-stone-600">
+            {project.cleaning.log.join("\n")}
+          </pre>
+        </div>
+      )}
+
+      {/* Data preview */}
+      {loading ? (
+        <div className="text-xs text-stone-400 flex items-center gap-2">
+          <Loader2 className="w-3 h-3 animate-spin" /> Loading data…
+        </div>
+      ) : preview && preview.rows.length > 0 ? (
+        <div className="border border-stone-200 rounded-md overflow-hidden">
+          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+            <FileText className="w-4 h-4 text-stone-500" />
+            <span className="text-xs font-medium">
+              {project.cleaning ? "Cleaned" : "Raw"} Data Preview ({preview.rows.length} rows × {preview.columns.length} cols)
+            </span>
+          </div>
+          <div className="overflow-auto max-h-96">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 bg-stone-50">
+                <tr className="border-b border-stone-200 text-stone-500 text-left">
+                  {preview.columns.map(c => (
+                    <th key={c} className="px-3 py-1.5 font-medium whitespace-nowrap">{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100">
+                {preview.rows.map((row, i) => (
+                  <tr key={i} className="hover:bg-stone-50">
+                    {preview.columns.map(c => (
+                      <td key={c} className="px-3 py-1.5 font-mono text-stone-700 whitespace-nowrap max-w-[200px] truncate">
+                        {row[c] === null || row[c] === undefined ? <span className="text-stone-300">null</span> : String(row[c])}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CleaningSummary({ cleaning }: { cleaning: any }) {
+  const delta = cleaning.afterQuality - cleaning.beforeQuality;
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <SummaryStat label="Quality" value={`${cleaning.beforeQuality} → ${cleaning.afterQuality}`} delta={delta > 0 ? `+${delta}` : delta < 0 ? `${delta}` : "no change"} positive={delta >= 0} />
+      <SummaryStat label="Rows" value={`${cleaning.beforeRowCount} → ${cleaning.afterRowCount}`} delta={`${cleaning.afterRowCount - cleaning.beforeRowCount}`} positive={cleaning.afterRowCount >= cleaning.beforeRowCount * 0.5} />
+      <SummaryStat label="Columns" value={`${cleaning.beforeColCount} → ${cleaning.afterColCount}`} delta={`${cleaning.afterColCount - cleaning.beforeColCount}`} positive={cleaning.afterColCount >= cleaning.beforeColCount * 0.5} />
+      <SummaryStat label="Steps" value={`${cleaning.steps.length}`} delta="applied" positive={true} />
+    </div>
+  );
+}
+
+function SummaryStat({ label, value, delta, positive }: { label: string; value: string; delta: string; positive: boolean }) {
+  return (
+    <div className="border border-stone-200 rounded-md p-3">
+      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
+      <p className="text-sm font-semibold tabular-nums">{value}</p>
+      <p className={cn("text-[10px]", positive ? "text-emerald-600" : "text-amber-600")}>{delta}</p>
+    </div>
+  );
+}
+
+// ============================================================
+// MANUAL STEP BUILDER
+// ============================================================
+
+function ManualStepBuilder({
+  project,
+  onCancel,
+  onApply,
+}: {
+  project: any;
+  onCancel: () => void;
+  onApply: (step: CleaningStep) => void;
+}) {
+  const [type, setType] = useState<CleaningStepType>("drop_column");
+  const [column, setColumn] = useState<string>("");
+  const [strategy, setStrategy] = useState("median");
+  const [method, setMethod] = useState("label");
+  const [newType, setNewType] = useState("float");
+  const [reason, setReason] = useState("");
+
+  const columns = project.profile?.columns || [];
+  const numericCols = columns.filter((c: any) => c.type === "integer" || c.type === "float");
+  const catCols = columns.filter((c: any) => c.type === "categorical" || c.type === "text");
+
+  useEffect(() => {
+    if (columns.length > 0 && !column) setColumn(columns[0].name);
+  }, [columns]);
+
+  const buildStep = (): CleaningStep => {
+    const params: any = {};
+    if (type === "fill_missing") params.strategy = strategy;
+    if (type === "encode_categorical") params.method = method;
+    if (type === "convert_type") params.new_type = newType;
+    if (type === "scale_numeric") params.method = method;
+    if (type === "clip_outliers") params.method = method;
+    if (type === "fix_invalid") params.invalid_values = ["", "NA", "N/A", "null", "NULL", "None", "?"];
+
+    const description = `${STEP_LABELS[type]}${column ? ` on "${column}"` : ""}`;
+    return {
+      id: `manual_${Date.now()}`,
+      type,
+      column: ["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) ? column : undefined,
+      params,
+      description,
+      reason: reason || "Manual step",
+      appliedAt: 0,
+      autoGenerated: false,
+    };
+  };
+
+  return (
+    <div className="border border-stone-300 rounded-md p-4 space-y-3 bg-stone-50">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium">Add Manual Cleaning Step</span>
+        <button onClick={onCancel} className="text-xs text-stone-400 hover:text-stone-600">cancel</button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="text-[10px] text-stone-500 uppercase tracking-wider">Step type</label>
+          <select
+            value={type}
+            onChange={e => setType(e.target.value as CleaningStepType)}
+            className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+          >
+            {Object.entries(STEP_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+
+        {["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) && (
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Column</label>
+            <select
+              value={column}
+              onChange={e => setColumn(e.target.value)}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              {columns.map((c: any) => (
+                <option key={c.name} value={c.name}>{c.name} ({c.type})</option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {type === "fill_missing" && (
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Strategy</label>
+            <select value={strategy} onChange={e => setStrategy(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              <option value="mean">Mean (numeric only)</option>
+              <option value="median">Median (numeric only)</option>
+              <option value="mode">Mode</option>
+              <option value="constant">Constant</option>
+              <option value="ffill">Forward Fill</option>
+              <option value="bfill">Backward Fill</option>
+            </select>
+          </div>
+        )}
+
+        {(type === "encode_categorical" || type === "scale_numeric") && (
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Method</label>
+            <select value={method} onChange={e => setMethod(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              {type === "encode_categorical" ? (
+                <>
+                  <option value="label">Label Encoding</option>
+                  <option value="one_hot">One-Hot Encoding</option>
+                </>
+              ) : (
+                <>
+                  <option value="standard">Standard (z-score)</option>
+                  <option value="minmax">Min-Max</option>
+                </>
+              )}
+            </select>
+          </div>
+        )}
+
+        {type === "convert_type" && (
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target type</label>
+            <select value={newType} onChange={e => setNewType(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              <option value="float">Float</option>
+              <option value="int">Integer</option>
+              <option value="str">String</option>
+              <option value="bool">Boolean</option>
+            </select>
+          </div>
+        )}
+
+        {type === "clip_outliers" && (
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Method</label>
+            <select value={method} onChange={e => setMethod(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              <option value="iqr">IQR (1.5x)</option>
+              <option value="zscore">Z-score (&gt;3)</option>
+            </select>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <label className="text-[10px] text-stone-500 uppercase tracking-wider">Reason (optional)</label>
+        <input
+          type="text"
+          value={reason}
+          onChange={e => setReason(e.target.value)}
+          placeholder="Why this step?"
+          className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+        />
+      </div>
+
+      <button
+        onClick={() => onApply(buildStep())}
+        className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
+      >
+        <Play className="w-3 h-3" /> Apply Step
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,35 @@
+services:
+  core-engine:
+    build:
+      context: ./services/core-engine
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8000
+      - ENV=development
+      - DATABASE_URL=sqlite+aiosqlite:///./data/autosage.db
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - core_engine_data:/app/data
+      - core_engine_storage:/app/storage_data
+
+  web:
+    image: node:20-alpine
+    working_dir: /app
+    command: sh -c "corepack enable && pnpm install && pnpm dev"
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    volumes:
+      - ./apps/web:/app
+      - web_node_modules:/app/node_modules
+    depends_on:
+      - core-engine
+
+volumes:
+  core_engine_data:
+  core_engine_storage:
+  web_node_modules:

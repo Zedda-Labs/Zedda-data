@@ -1,0 +1,354 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useAutoSage, STAGE_NAMES } from "@/lib/store";
+import type { Project } from "@/lib/types";
+import { WorkflowRail } from "@/components/workspace/WorkflowRail";
+import { Cortex } from "@/components/workspace/Cortex";
+import { CortexChat } from "@/components/workspace/CortexChat";
+import { StageHeader } from "@/components/workspace/StageHeader";
+import { SourceStage } from "@/components/workspace/stages/SourceStage";
+import { ProfileStage } from "@/components/workspace/stages/ProfileStage";
+import { RefineStage } from "@/components/workspace/stages/RefineStage";
+import { ComposeStage } from "@/components/workspace/stages/ComposeStage";
+import { DiscoverStage } from "@/components/workspace/stages/DiscoverStage";
+import { TrainStage } from "@/components/workspace/stages/TrainStage";
+import { InterpretStage } from "@/components/workspace/stages/InterpretStage";
+import { DeployStage } from "@/components/workspace/stages/DeployStage";
+import { MonitorStage } from "@/components/workspace/stages/MonitorStage";
+import { EvolveStage } from "@/components/workspace/stages/EvolveStage";
+import { SystemLogPanel } from "@/components/workspace/SystemLogPanel";
+import { HomeDashboard } from "@/components/workspace/HomeDashboard";
+import {
+  Database,
+  Sparkles,
+  ChevronRight,
+  LayoutDashboard,
+  Terminal,
+  MessageSquare,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
+type WorkspaceTab = "home" | "mlops";
+
+export default function Home() {
+  const [mounted, setMounted] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("home");
+  const [cortexOpen, setCortexOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  const {
+    bootstrapped,
+    backendReady,
+    checkBackend,
+    bootstrap,
+    projects,
+    currentProjectId,
+    createProject,
+    selectProject,
+    navigateStage,
+    refreshInsights,
+  } = useAutoSage();
+
+  useEffect(() => {
+    setMounted(true);
+    bootstrap();
+  }, [bootstrap]);
+
+  // Retry backend connection every 3s until connected
+  useEffect(() => {
+    if (backendReady) return;
+    let attempts = 0;
+    const timer = setInterval(async () => {
+      attempts++;
+      await checkBackend();
+      if (attempts >= 20) clearInterval(timer);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [backendReady, checkBackend]);
+
+  const currentProject = projects.find(p => p.id === currentProjectId) || projects[0];
+
+  // Refresh insights when project or stage changes
+  useEffect(() => {
+    if (currentProject) {
+      refreshInsights();
+    }
+  }, [currentProjectId, currentProject?.currentStage, currentProject?.updatedAt, refreshInsights]);
+
+  const handleOpenMlOps = async () => {
+    let pid = currentProjectId;
+    if (!pid || projects.length === 0) {
+      pid = await createProject("ML Pipeline Project");
+    }
+    if (pid) selectProject(pid);
+    setActiveTab("mlops");
+  };
+
+  if (!mounted || !bootstrapped) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-white">
+        <div className="flex items-center gap-2 text-sm text-stone-500">
+          <Sparkles className="w-5 h-5 animate-spin text-stone-900" />
+          <span>Initializing AutoSage Data…</span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen overflow-hidden bg-white text-stone-900 flex flex-col relative">
+      {/* Top bar */}
+      <header className="h-14 border-b border-stone-200 flex items-center px-4 gap-3 shrink-0 bg-white z-20">
+        {/* Logo */}
+        <div className="flex items-center gap-2">
+          <div className="w-7 h-7 rounded-md bg-stone-900 flex items-center justify-center">
+            <Sparkles className="w-4 h-4 text-white" />
+          </div>
+          <span className="font-semibold text-sm tracking-tight">AutoSage Data</span>
+        </div>
+
+        {/* Workspace Nav Tabs */}
+        <nav className="flex items-center gap-1">
+          <button
+            onClick={() => setActiveTab("home")}
+            className={cn(
+              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              activeTab === "home"
+                ? "bg-stone-900 text-white shadow-sm"
+                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+            )}
+          >
+            <LayoutDashboard className="w-3.5 h-3.5" />
+            Home
+          </button>
+
+          <button
+            onClick={handleOpenMlOps}
+            className={cn(
+              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              activeTab === "mlops"
+                ? "bg-stone-900 text-white shadow-sm"
+                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+            )}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Data Intelligence & MLOps
+          </button>
+        </nav>
+
+        {/* Project switcher (only in MLOps tab) */}
+        {activeTab === "mlops" && projects.length > 0 && (
+          <>
+            <div className="h-5 w-px bg-stone-200 mx-1" />
+            <ProjectSwitcher
+              projects={projects}
+              currentId={currentProjectId}
+              onSelect={selectProject}
+              onNew={() => createProject(`Dataset Project ${projects.length + 1}`)}
+            />
+          </>
+        )}
+
+        {/* Right utilities */}
+        <div className="ml-auto flex items-center gap-2">
+          <Badge
+            variant="outline"
+            className={cn(
+              "text-[10px] font-mono",
+              backendReady
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                : "border-amber-200 bg-amber-50 text-amber-700"
+            )}
+          >
+            {backendReady ? "Core Engine Online" : "Core Engine Offline"}
+          </Badge>
+
+          {activeTab === "mlops" && currentProject && (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setLogsOpen(v => !v)}
+                className="text-xs gap-1.5 h-8"
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                Logs
+              </Button>
+              <Button
+                size="sm"
+                variant={chatOpen ? "default" : "outline"}
+                onClick={() => setChatOpen(v => !v)}
+                className="text-xs gap-1.5 h-8"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                Cortex Chat
+              </Button>
+            </>
+          )}
+        </div>
+      </header>
+
+      {/* Main Workspace Body */}
+      <div className="flex-1 flex overflow-hidden">
+        {activeTab === "home" ? (
+          <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
+            <HomeDashboard
+              projects={projects}
+              onNewDataset={async () => {
+                const pid = await createProject(`Dataset Project ${projects.length + 1}`);
+                selectProject(pid);
+                setActiveTab("mlops");
+              }}
+              onOpenProject={(pid) => {
+                selectProject(pid);
+                setActiveTab("mlops");
+              }}
+              onOpenMlOps={handleOpenMlOps}
+            />
+          </div>
+        ) : currentProject ? (
+          <>
+            {/* Left Stage Rail (MLOps) */}
+            <div
+              className={cn(
+                "border-r border-stone-200 bg-white transition-all duration-200 shrink-0",
+                railCollapsed ? "w-12" : "w-56"
+              )}
+            >
+              <WorkflowRail
+                project={currentProject}
+                collapsed={railCollapsed}
+                onToggleCollapse={() => setRailCollapsed(!railCollapsed)}
+                onNavigate={(stage) => navigateStage(stage)}
+              />
+            </div>
+
+            {/* Center Stage View */}
+            <main className="flex-1 flex flex-col min-w-0 bg-stone-50/50 overflow-hidden">
+              <StageHeader
+                project={currentProject}
+                cortexOpen={cortexOpen}
+                onToggleCortex={() => setCortexOpen(!cortexOpen)}
+              />
+
+              <div className="flex-1 overflow-y-auto p-6 max-w-6xl w-full mx-auto">
+                <StageContent project={currentProject} />
+              </div>
+            </main>
+
+            {/* Right Cortex AI Panel */}
+            {cortexOpen && (
+              <div className="w-80 border-l border-stone-200 bg-white shrink-0 overflow-y-auto">
+                <Cortex project={currentProject} />
+              </div>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {/* Slide-over System Logs Panel */}
+      {logsOpen && <SystemLogPanel onClose={() => setLogsOpen(false)} />}
+
+      {/* Cortex Chat Panel */}
+      {chatOpen && <CortexChat onClose={() => setChatOpen(false)} />}
+    </div>
+  );
+}
+
+function ProjectSwitcher({
+  projects,
+  currentId,
+  onSelect,
+  onNew,
+}: {
+  projects: Project[];
+  currentId: string | null;
+  onSelect: (id: string) => void;
+  onNew: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const current = projects.find(p => p.id === currentId);
+
+  return (
+    <div className="relative">
+      <button
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 px-2.5 py-1 rounded transition max-w-xs truncate"
+      >
+        <span className="truncate">{current?.name || "Select Project"}</span>
+        <ChevronRight className={cn("w-3 h-3 transition-transform shrink-0", open && "rotate-90")} />
+      </button>
+
+      {open && (
+        <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-stone-200 rounded-md shadow-lg py-1 z-30">
+          <div className="px-3 py-1 text-[10px] uppercase font-mono text-stone-400 border-b border-stone-100">
+            Active Projects
+          </div>
+          <div className="max-h-48 overflow-y-auto py-1">
+            {projects.map((p) => (
+              <button
+                key={p.id}
+                onClick={() => {
+                  onSelect(p.id);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "w-full text-left px-3 py-1.5 text-xs hover:bg-stone-100 transition truncate flex items-center justify-between",
+                  p.id === currentId && "bg-stone-50 text-stone-900 font-semibold"
+                )}
+              >
+                <span className="truncate">{p.name}</span>
+                <span className="text-[10px] text-stone-400 font-mono ml-2">
+                  {STAGE_NAMES[p.currentStage]}
+                </span>
+              </button>
+            ))}
+          </div>
+          <div className="border-t border-stone-100 pt-1 px-1">
+            <button
+              onClick={() => {
+                onNew();
+                setOpen(false);
+              }}
+              className="w-full text-left px-2 py-1.5 text-xs text-stone-600 hover:bg-stone-100 rounded transition flex items-center gap-1.5 font-medium"
+            >
+              <span>+ New Project</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StageContent({ project }: { project: Project }) {
+  switch (project.currentStage) {
+    case "source":
+      return <SourceStage />;
+    case "profile":
+      return <ProfileStage />;
+    case "refine":
+      return <RefineStage />;
+    case "compose":
+      return <ComposeStage />;
+    case "discover":
+      return <DiscoverStage />;
+    case "train":
+      return <TrainStage />;
+    case "interpret":
+      return <InterpretStage />;
+    case "deploy":
+      return <DeployStage />;
+    case "monitor":
+      return <MonitorStage />;
+    case "evolve":
+      return <EvolveStage />;
+    default:
+      return null;
+  }
+}

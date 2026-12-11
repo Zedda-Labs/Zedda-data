@@ -1,0 +1,351 @@
+"""
+AutoSage Core Engine — Dataset Router
+Handles multipart file uploads, profiling, cleaning, and data preview via DuckDB + Polars.
+"""
+
+import uuid
+import io
+import asyncio
+import os
+import tempfile
+from typing import List, Optional
+
+from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, BackgroundTasks, Form
+from fastapi.responses import StreamingResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import get_db
+from models.orm_models import Dataset, Project
+from schemas import (
+    DatasetResponse, ProfileResponse, DataPreviewResponse,
+    CleaningRequest, CleaningResponse,
+)
+from services import data_service
+from config import settings
+import storage as s3
+
+router = APIRouter(prefix="/api/v1/datasets", tags=["Datasets"])
+
+SUPPORTED_EXTENSIONS = {".csv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"}
+MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024  # 500MB
+
+# Local temp file store (key=dataset_id, value=local parquet path)
+# Used as fallback when MinIO/S3 is not available in local dev
+LOCAL_FILE_STORE: dict = {}
+LOCAL_STORE_DIR = os.path.join(tempfile.gettempdir(), "autosage_datasets")
+os.makedirs(LOCAL_STORE_DIR, exist_ok=True)
+
+
+@router.post("/upload", response_model=DatasetResponse)
+async def upload_dataset(
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Upload a dataset file (CSV, Excel, Parquet, or JSON) for a project.
+    The file is:
+    1. Parsed into a Polars DataFrame for validation
+    2. Stored as Parquet in S3/MinIO for efficient retrieval
+    3. A Dataset record is created in PostgreSQL
+    """
+    # Validate extension
+    filename = file.filename or "upload"
+    ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in SUPPORTED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file format: '{ext}'. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
+        )
+
+    # Read file bytes
+    file_bytes = await file.read()
+    file_size = len(file_bytes)
+    if file_size > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File too large: {file_size / 1024 / 1024:.1f}MB (max 500MB)"
+        )
+
+    # Parse to Polars DataFrame
+    try:
+        df = await asyncio.to_thread(data_service.load_to_polars, file_bytes, filename)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Failed to parse file: {str(e)}")
+
+    n_rows, n_cols = df.shape
+    fmt = data_service.detect_format(filename)
+
+    # Store as Parquet in S3/MinIO (more efficient than storing the original)
+    dataset_id = str(uuid.uuid4())
+    storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
+
+    try:
+        parquet_bytes = io.BytesIO()
+        df.write_parquet(parquet_bytes)
+        parquet_bytes.seek(0)
+        parquet_data = parquet_bytes.read()
+        await asyncio.to_thread(
+            s3.upload_file,
+            parquet_data,
+            settings.S3_BUCKET_DATASETS,
+            storage_key,
+            "application/octet-stream",
+        )
+    except Exception as e:
+        # Extra Fallback: save locally when MinIO is not running
+        local_path = os.path.join(LOCAL_STORE_DIR, f"{dataset_id}.parquet")
+        parquet_bytes2 = io.BytesIO()
+        df.write_parquet(parquet_bytes2)
+        with open(local_path, "wb") as f_local:
+            f_local.write(parquet_bytes2.getvalue())
+        LOCAL_FILE_STORE[dataset_id] = local_path
+
+    # Persist Dataset record in PostgreSQL
+    dataset = Dataset(
+        id=dataset_id,
+        project_id=project_id,
+        name=filename.rsplit(".", 1)[0],
+        original_filename=filename,
+        format=fmt,
+        stage="raw",
+        file_size_bytes=file_size,
+        row_count=n_rows,
+        col_count=n_cols,
+        storage_key=storage_key,
+    )
+    db.add(dataset)
+    await db.flush()
+
+    return DatasetResponse(
+        id=dataset.id,
+        project_id=dataset.project_id,
+        name=dataset.name,
+        original_filename=dataset.original_filename,
+        format=dataset.format,
+        stage=dataset.stage,
+        file_size_bytes=dataset.file_size_bytes,
+        row_count=dataset.row_count,
+        col_count=dataset.col_count,
+        created_at=dataset.created_at,
+    )
+
+
+@router.get("/{dataset_id}/profile", response_model=dict)
+@router.post("/{dataset_id}/profile", response_model=dict)
+async def profile_dataset(
+    dataset_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Compute a full dataset profile using DuckDB.
+    Returns schema, types, quality score, missing rates, correlations, and target detection.
+    """
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    # Load DataFrame from S3
+    df = await _load_dataset_df(dataset)
+
+    # Compute profile (sub-second via DuckDB / Polars)
+    profile = await asyncio.to_thread(data_service.profile_dataframe, df)
+
+    # Cache profile JSON in the database
+    dataset.profile_json = profile
+    await db.flush()
+
+    return profile
+
+
+@router.get("/{dataset_id}/preview", response_model=DataPreviewResponse)
+async def preview_dataset(
+    dataset_id: str,
+    stage: str = "raw",
+    max_rows: int = 50,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return a paginated preview of the dataset (first N rows)."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    df = await _load_dataset_df(dataset)
+    preview = data_service.get_preview(df, max_rows=min(max_rows, 500))
+
+    return DataPreviewResponse(
+        columns=preview["columns"],
+        rows=preview["rows"],
+        total_rows=preview["total_rows"],
+    )
+
+
+@router.post("/{dataset_id}/clean", response_model=CleaningResponse)
+async def clean_dataset(
+    dataset_id: str,
+    request: CleaningRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Apply a list of cleaning operations to a dataset and save the cleaned version.
+    This is called by Cortex APPLY buttons and the manual cleaning UI.
+    """
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    df = await _load_dataset_df(dataset)
+    profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
+
+    steps_dicts = [s.dict() for s in request.steps]
+    cleaned_df, log = await asyncio.to_thread(
+        data_service.apply_cleaning_steps, df, steps_dicts
+    )
+    profile_after = await asyncio.to_thread(data_service.profile_dataframe, cleaned_df)
+
+    # Save cleaned Parquet to S3
+    clean_id = str(uuid.uuid4())
+    clean_key = f"projects/{dataset.project_id}/datasets/{clean_id}/clean.parquet"
+
+    try:
+        buf = io.BytesIO()
+        cleaned_df.write_parquet(buf)
+        buf.seek(0)
+        clean_data = buf.read()
+        await asyncio.to_thread(
+            s3.upload_file, clean_data,
+            settings.S3_BUCKET_DATASETS, clean_key,
+        )
+    except Exception:
+        # Save cleaned dataset locally as fallback
+        local_clean_path = os.path.join(LOCAL_STORE_DIR, f"{clean_id}.parquet")
+        buf2 = io.BytesIO()
+        cleaned_df.write_parquet(buf2)
+        with open(local_clean_path, "wb") as f_local:
+            f_local.write(buf2.getvalue())
+        LOCAL_FILE_STORE[clean_id] = local_clean_path
+
+    # Create a new Dataset record for the cleaned version
+    clean_dataset = Dataset(
+        id=clean_id,
+        project_id=dataset.project_id,
+        name=f"{dataset.name} (cleaned)",
+        original_filename=dataset.original_filename,
+        format="parquet",
+        stage="clean",
+        file_size_bytes=cleaned_df.estimated_size(),
+        row_count=cleaned_df.shape[0],
+        col_count=cleaned_df.shape[1],
+        storage_key=clean_key,
+        profile_json=profile_after,
+        cleaning_log_json={"steps": steps_dicts, "log": log},
+    )
+    db.add(clean_dataset)
+    await db.flush()
+
+    return CleaningResponse(
+        success=True,
+        before_row_count=profile_before.get("rowCount", 0),
+        after_row_count=profile_after.get("rowCount", 0),
+        before_col_count=profile_before.get("colCount", 0),
+        after_col_count=profile_after.get("colCount", 0),
+        before_quality=profile_before.get("qualityScore", 0.0),
+        after_quality=profile_after.get("qualityScore", 0.0),
+        log=log,
+        clean_dataset_id=clean_id,
+    )
+
+
+@router.get("/{dataset_id}/auto-clean-steps")
+async def get_auto_clean_steps(
+    dataset_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Return Cortex-recommended cleaning steps based on the dataset profile.
+    Used by the one-click 'Auto Clean' button in the Cortex panel.
+    """
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    profile = dataset.profile_json
+    if not profile:
+        df = await _load_dataset_df(dataset)
+        profile = await asyncio.to_thread(data_service.profile_dataframe, df)
+
+    steps = data_service.generate_auto_cleaning_steps(profile)
+    return {"steps": steps, "count": len(steps)}
+
+
+@router.get("/{dataset_id}/download")
+async def download_cleaned_dataset(
+    dataset_id: str,
+    format: str = "csv",
+    db: AsyncSession = Depends(get_db),
+):
+    """Download the cleaned dataset as CSV or Parquet."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    df = await _load_dataset_df(dataset)
+
+    if format == "parquet":
+        buf = io.BytesIO()
+        df.write_parquet(buf)
+        buf.seek(0)
+        media_type = "application/octet-stream"
+        filename = f"{dataset.name}.parquet"
+    else:
+        buf = io.BytesIO()
+        df.write_csv(buf)
+        buf.seek(0)
+        media_type = "text/csv"
+        filename = f"{dataset.name}.csv"
+
+    return StreamingResponse(
+        buf,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ============================================================
+# HELPER
+# ============================================================
+
+async def _load_dataset_df(dataset: Dataset):
+    """Load a Dataset from S3/MinIO or local fallback into a Polars DataFrame."""
+    import polars as pl
+
+    # Try local store first (populated when S3/MinIO is not available)
+    local_path = LOCAL_FILE_STORE.get(dataset.id)
+    if not local_path:
+        # Also check if file exists on disk by convention
+        candidate = os.path.join(LOCAL_STORE_DIR, f"{dataset.id}.parquet")
+        if os.path.exists(candidate):
+            local_path = candidate
+
+    if local_path and os.path.exists(local_path):
+        return pl.read_parquet(local_path)
+
+    if dataset.storage_key:
+        try:
+            raw_bytes = await asyncio.to_thread(
+                s3.download_file,
+                settings.S3_BUCKET_DATASETS,
+                dataset.storage_key,
+            )
+            buf = io.BytesIO(raw_bytes)
+            if dataset.storage_key.endswith(".parquet"):
+                return pl.read_parquet(buf)
+            else:
+                return data_service.load_to_polars(raw_bytes, dataset.original_filename)
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to load dataset from storage: {e}")
+    else:
+        raise HTTPException(
+            status_code=404,
+            detail="Dataset file not found in storage. Please re-upload the dataset."
+        )
