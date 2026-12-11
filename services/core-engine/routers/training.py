@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from database import get_db
-from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact
+from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, utc_now
 from schemas import TrainingRequest, TrainingRunResponse, ModelResultResponse
 from services import ml_service
 from config import settings
@@ -34,9 +34,13 @@ async def start_training_run(
     Uses sklearn Pipelines with zero data leakage — preprocessor fitted on X_train only.
     All runs are logged to MLflow with parameters, metrics, and serialized pipeline artifacts.
     """
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
     # Load the dataset
     dataset = await db.get(Dataset, request.dataset_id)
-    if not dataset:
+    if not dataset or dataset.project_id != project_id:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
     # Load DataFrame from storage
@@ -55,7 +59,7 @@ async def start_training_run(
         test_size=request.test_size,
         cv_folds=request.cv_folds,
         status="running",
-        started_at=datetime.utcnow(),
+        started_at=utc_now(),
     )
     db.add(run)
     await db.flush()
@@ -128,9 +132,10 @@ async def start_training_run(
 
     # Update training run record
     run.status = "completed"
-    run.completed_at = datetime.utcnow()
+    run.completed_at = utc_now()
     run.leaderboard_json = result["leaderboard"]
     run.best_model_id = best_model_db_id
+    project.updated_at = utc_now()
     await db.flush()
 
     # Return response
@@ -160,7 +165,7 @@ async def start_training_run(
         "targetColumn": run.target_column,
         "featureColumns": result["featureColumns"],
         "status": "completed",
-        "models": [m.dict() for m in model_responses],
+        "models": [m.model_dump() for m in model_responses],
         "leaderboard": result["leaderboard"],
         "startedAt": run.started_at.isoformat(),
         "completedAt": run.completed_at.isoformat(),

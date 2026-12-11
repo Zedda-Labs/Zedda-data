@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from database import create_tables
 from storage import ensure_buckets_exist
-from routers import datasets, training, inference, export
+from routers import projects, datasets, training, inference, export
 
 # ============================================================
 # LOGGING
@@ -103,6 +103,7 @@ app.add_middleware(
 # ROUTERS
 # ============================================================
 
+app.include_router(projects.router)
 app.include_router(datasets.router)
 app.include_router(training.router)
 app.include_router(inference.router)

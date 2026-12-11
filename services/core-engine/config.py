@@ -3,6 +3,7 @@ AutoSage Core Engine — Configuration
 Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
+import pathlib
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 
@@ -25,6 +26,7 @@ class Settings(BaseSettings):
     S3_BUCKET_DATASETS: str = "autosage-datasets"
     S3_BUCKET_MODELS: str = "autosage-models"
     S3_REGION: str = "us-east-1"
+    LOCAL_STORAGE_DIR: str = str(pathlib.Path(__file__).resolve().parent / "storage_data")
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5000"

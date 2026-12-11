@@ -32,7 +32,9 @@ export function RefineStage() {
   const [running, setRunning] = useState(false);
   const [showAddStep, setShowAddStep] = useState(false);
 
-  const datasetId = currentProjectId ? (backendDatasetIds[currentProjectId] || project?.source?.id) : undefined;
+  const datasetId = currentProjectId
+    ? (project?.activeDatasetId || backendDatasetIds[currentProjectId] || project?.source?.id)
+    : undefined;
   const preview = previewState && previewState.datasetId === datasetId ? previewState : null;
   const currentKey = datasetId ? `${datasetId}:${refreshSeq}` : null;
   const loading = Boolean(datasetId) &&

@@ -13,7 +13,9 @@ export function ProfileStage() {
   const [failedDatasetId, setFailedDatasetId] = useState<string | null>(null);
   const profilingStartedRef = useRef(false);
 
-  const datasetId = currentProjectId ? (backendDatasetIds[currentProjectId] || project?.source?.id) : undefined;
+  const datasetId = currentProjectId
+    ? (project?.activeDatasetId || backendDatasetIds[currentProjectId] || project?.source?.id)
+    : undefined;
   const preview = previewState && previewState.datasetId === datasetId ? previewState : null;
   const loadingPreview = Boolean(datasetId) && previewState?.datasetId !== datasetId && failedDatasetId !== datasetId;
 

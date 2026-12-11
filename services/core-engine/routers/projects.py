@@ -1,0 +1,307 @@
+"""
+AutoSage Core Engine — Projects Router
+Handles project CRUD and full state hydration from the database.
+"""
+
+import json
+import uuid
+import asyncio
+from typing import List, Optional
+
+from fastapi import APIRouter, HTTPException, Depends, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+from database import get_db
+from models.orm_models import (
+    Project,
+    Dataset,
+    TrainingRun,
+    ModelArtifact,
+    Deployment,
+    PredictionLog,
+    DriftReport,
+    utc_now,
+)
+from schemas import ProjectCreateRequest, ProjectUpdateRequest, ProjectResponse
+from config import settings
+import storage as s3
+
+router = APIRouter(prefix="/api/v1/projects", tags=["Projects"])
+
+
+def build_curl_example(
+    endpoint_path: str,
+    api_key: str,
+    feature_columns: Optional[List[str]] = None,
+) -> str:
+    """Build a valid JSON cURL command for a deployment."""
+    base_url = settings.PUBLIC_API_URL.rstrip("/")
+    cols = (feature_columns or [])[:3] or ["feature1", "feature2"]
+    payload = json.dumps({"features": {col: 0 for col in cols}})
+    return (
+        f"curl -X POST {base_url}{endpoint_path} \\\n"
+        f'  -H "Authorization: Bearer {api_key}" \\\n'
+        f'  -H "Content-Type: application/json" \\\n'
+        f"  -d '{payload}'"
+    )
+
+
+@router.get("", response_model=List[ProjectResponse])
+async def list_projects(db: AsyncSession = Depends(get_db)):
+    """List all projects ordered by most recently updated."""
+    result = await db.execute(select(Project).order_by(Project.updated_at.desc()))
+    return result.scalars().all()
+
+
+@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+async def create_project(
+    request: ProjectCreateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new project in the database."""
+    project_id = (request.id or "").strip() or str(uuid.uuid4())
+    existing = await db.get(Project, project_id)
+    if existing:
+        raise HTTPException(status_code=409, detail=f"Project '{project_id}' already exists")
+
+    now_ts = utc_now()
+    project = Project(
+        id=project_id,
+        name=request.name.strip(),
+        description=request.description,
+        current_stage="source",
+        created_at=now_ts,
+        updated_at=now_ts,
+    )
+    db.add(project)
+    await db.flush()
+    return project
+
+
+@router.get("/{project_id}", response_model=dict)
+async def get_project_detail(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return a project with all hydrated datasets, runs, models, deployments, drift reports, and logs."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    ds_result = await db.execute(
+        select(Dataset).where(Dataset.project_id == project_id).order_by(Dataset.created_at.asc())
+    )
+    datasets = ds_result.scalars().all()
+
+    runs_result = await db.execute(
+        select(TrainingRun).where(TrainingRun.project_id == project_id).order_by(TrainingRun.started_at.desc())
+    )
+    runs = runs_result.scalars().all()
+
+    hydrated_runs = []
+    for run in runs:
+        models_result = await db.execute(
+            select(ModelArtifact).where(ModelArtifact.training_run_id == run.id)
+        )
+        artifacts = models_result.scalars().all()
+        hydrated_runs.append({
+            "id": run.id,
+            "projectId": run.project_id,
+            "datasetId": run.dataset_id,
+            "problemType": run.problem_type,
+            "targetColumn": run.target_column,
+            "featureColumns": run.feature_columns or [],
+            "testSize": run.test_size,
+            "cvFolds": run.cv_folds,
+            "status": run.status,
+            "bestModelId": run.best_model_id,
+            "leaderboard": run.leaderboard_json or [],
+            "startedAt": run.started_at.isoformat() if run.started_at else None,
+            "completedAt": run.completed_at.isoformat() if run.completed_at else None,
+            "models": [
+                {
+                    "id": a.id,
+                    "name": a.name,
+                    "algorithm": a.algorithm,
+                    "problemType": a.problem_type,
+                    "status": a.status,
+                    "metrics": a.metrics_json or {},
+                    "cvScore": a.cv_score,
+                    "cvStd": a.cv_std,
+                    "trainScore": a.train_score,
+                    "testScore": a.test_score,
+                    "fitTimeMs": a.fit_time_ms,
+                    "isBest": a.is_best,
+                    "isOverfit": a.is_overfit,
+                }
+                for a in artifacts
+            ],
+        })
+
+    deps_result = await db.execute(
+        select(Deployment).where(Deployment.project_id == project_id).order_by(Deployment.created_at.desc())
+    )
+    deps = deps_result.scalars().all()
+    dep_ids = [d.id for d in deps]
+
+    drift_reports = []
+    prediction_logs = []
+    if dep_ids:
+        drift_result = await db.execute(
+            select(DriftReport).where(DriftReport.deployment_id.in_(dep_ids)).order_by(DriftReport.created_at.desc())
+        )
+        for rep in drift_result.scalars().all():
+            drift_reports.append({
+                "id": rep.id,
+                "deploymentId": rep.deployment_id,
+                "overallDriftScore": rep.overall_drift_score,
+                "driftLevel": rep.drift_level,
+                "featurePsi": rep.feature_psi_json or {},
+                "recommendation": rep.recommendation,
+                "createdAt": rep.created_at.isoformat() if rep.created_at else None,
+            })
+
+        pred_result = await db.execute(
+            select(PredictionLog)
+            .where(PredictionLog.deployment_id.in_(dep_ids))
+            .order_by(PredictionLog.created_at.desc())
+            .limit(200)
+        )
+        for plog in pred_result.scalars().all():
+            prediction_logs.append({
+                "id": plog.id,
+                "deploymentId": plog.deployment_id,
+                "input": plog.input_json,
+                "output": plog.output_json,
+                "latencyMs": plog.latency_ms,
+                "createdAt": plog.created_at.isoformat() if plog.created_at else None,
+            })
+
+    return {
+        "project": {
+            "id": project.id,
+            "name": project.name,
+            "description": project.description,
+            "current_stage": project.current_stage,
+            "created_at": project.created_at.isoformat() if project.created_at else None,
+            "updated_at": project.updated_at.isoformat() if project.updated_at else None,
+        },
+        "datasets": [
+            {
+                "id": d.id,
+                "project_id": d.project_id,
+                "name": d.name,
+                "original_filename": d.original_filename,
+                "format": d.format,
+                "stage": d.stage,
+                "file_size_bytes": d.file_size_bytes,
+                "row_count": d.row_count,
+                "col_count": d.col_count,
+                "profile": d.profile_json,
+                "cleaning_log": d.cleaning_log_json,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            }
+            for d in datasets
+        ],
+        "training_runs": hydrated_runs,
+        "deployments": [
+            {
+                "id": d.id,
+                "project_id": d.project_id,
+                "model_artifact_id": d.model_artifact_id,
+                "version": d.version,
+                "status": d.status,
+                "api_key": d.api_key,
+                "endpoint_path": d.endpoint_path,
+                "feature_columns": d.feature_columns or [],
+                "target_column": d.target_column,
+                "problem_type": d.problem_type,
+                "total_predictions": d.total_predictions or 0,
+                "avg_latency_ms": d.avg_latency_ms or 0.0,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+                "curl_example": build_curl_example(d.endpoint_path, d.api_key, d.feature_columns),
+            }
+            for d in deps
+        ],
+        "drift_reports": drift_reports,
+        "prediction_logs": prediction_logs,
+    }
+
+
+@router.patch("/{project_id}", response_model=ProjectResponse)
+async def update_project(
+    project_id: str,
+    request: ProjectUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Update project metadata or current workflow stage."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if request.name is not None:
+        project.name = request.name.strip()
+    if request.description is not None:
+        project.description = request.description
+    if request.current_stage is not None:
+        project.current_stage = request.current_stage
+    project.updated_at = utc_now()
+    await db.flush()
+    return project
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_200_OK)
+async def delete_project(
+    project_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a project along with all its datasets, runs, deployments, and stored artifacts."""
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    ds_result = await db.execute(select(Dataset).where(Dataset.project_id == project_id))
+    datasets = ds_result.scalars().all()
+
+    runs_result = await db.execute(select(TrainingRun).where(TrainingRun.project_id == project_id))
+    runs = runs_result.scalars().all()
+    run_ids = [r.id for r in runs]
+
+    artifacts = []
+    if run_ids:
+        art_result = await db.execute(select(ModelArtifact).where(ModelArtifact.training_run_id.in_(run_ids)))
+        artifacts = art_result.scalars().all()
+
+    deps_result = await db.execute(select(Deployment).where(Deployment.project_id == project_id))
+    deps = deps_result.scalars().all()
+    dep_ids = [d.id for d in deps]
+
+    # Delete stored blobs best-effort before/during DB deletion
+    for d in datasets:
+        if d.storage_key:
+            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_DATASETS, d.storage_key)
+    for a in artifacts:
+        if a.storage_key:
+            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_MODELS, a.storage_key)
+
+    if dep_ids:
+        pred_result = await db.execute(select(PredictionLog).where(PredictionLog.deployment_id.in_(dep_ids)))
+        for item in pred_result.scalars().all():
+            await db.delete(item)
+        drift_result = await db.execute(select(DriftReport).where(DriftReport.deployment_id.in_(dep_ids)))
+        for item in drift_result.scalars().all():
+            await db.delete(item)
+
+    for dep in deps:
+        await db.delete(dep)
+    for art in artifacts:
+        await db.delete(art)
+    for run in runs:
+        await db.delete(run)
+    for ds in datasets:
+        await db.delete(ds)
+
+    await db.delete(project)
+    await db.flush()
+    return {"deleted": True, "id": project_id}

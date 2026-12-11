@@ -18,9 +18,11 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Local storage directory fallback for local dev when MinIO is not running
-LOCAL_STORAGE_DIR = pathlib.Path("./storage_data")
-LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+def _get_local_storage_dir() -> pathlib.Path:
+    """Resolve and ensure local fallback storage directory from current settings."""
+    local_dir = pathlib.Path(settings.LOCAL_STORAGE_DIR)
+    local_dir.mkdir(parents=True, exist_ok=True)
+    return local_dir
 
 # Boto3 config with 0.5s connection timeout to avoid blocking server startup
 FAST_BOTO_CONFIG = Config(
@@ -84,7 +86,7 @@ def upload_file(
         return object_key
     except (EndpointConnectionError, BotoCoreError, Exception):
         # Fallback to local disk storage
-        local_path = LOCAL_STORAGE_DIR / bucket / object_key
+        local_path = _get_local_storage_dir() / bucket / object_key
         local_path.parent.mkdir(parents=True, exist_ok=True)
         with open(local_path, "wb") as f:
             f.write(file_bytes)
@@ -102,7 +104,7 @@ def download_file(bucket: str, object_key: str) -> bytes:
         return response["Body"].read()
     except (EndpointConnectionError, BotoCoreError, Exception):
         # Fallback to local disk storage
-        local_path = LOCAL_STORAGE_DIR / bucket / object_key
+        local_path = _get_local_storage_dir() / bucket / object_key
         if local_path.exists():
             with open(local_path, "rb") as f:
                 return f.read()
@@ -115,6 +117,6 @@ def delete_file(bucket: str, object_key: str) -> None:
         client = _get_s3_client()
         client.delete_object(Bucket=bucket, Key=object_key)
     except Exception:
-        local_path = LOCAL_STORAGE_DIR / bucket / object_key
+        local_path = _get_local_storage_dir() / bucket / object_key
         if local_path.exists():
             local_path.unlink()

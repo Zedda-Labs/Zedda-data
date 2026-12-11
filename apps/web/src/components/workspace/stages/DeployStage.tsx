@@ -16,7 +16,17 @@ export function DeployStage() {
   const [testing, setTesting] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  const backendDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
+  const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
+  const backendDeps = trackedDeps.length > 0
+    ? trackedDeps
+    : (project?.deployments || [])
+        .filter(d => d.apiKey || d.curlExample)
+        .map(d => ({
+          id: d.id,
+          apiKey: d.apiKey || "",
+          version: d.version,
+          curlExample: d.curlExample || "",
+        }));
 
   if (!project || !project.trainingRun) {
     return <div className="text-sm text-stone-500">Train a model first.</div>;

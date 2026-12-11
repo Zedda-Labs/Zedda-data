@@ -35,8 +35,15 @@ class TokenResponse(BaseModel):
 # ============================================================
 
 class ProjectCreateRequest(BaseModel):
+    id: Optional[str] = Field(default=None, max_length=128)
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
+
+
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    description: Optional[str] = None
+    current_stage: Optional[str] = Field(default=None, max_length=50)
 
 
 class ProjectResponse(BaseModel):

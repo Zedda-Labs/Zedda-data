@@ -285,7 +285,7 @@ export function generateProfileInsights(profile: DatasetProfile): Omit<AgentInsi
   }
 
   // High correlations (potential multicollinearity / leakage)
-  const highCorr = profile.correlations.filter(c => Math.abs(c.value) > 0.85);
+  const highCorr = (profile.correlations || []).filter(c => Math.abs(c.value) > 0.85);
   if (highCorr.length > 0) {
     insights.push(
       makeInsight(
@@ -302,7 +302,7 @@ export function generateProfileInsights(profile: DatasetProfile): Omit<AgentInsi
 
   // Target leakage (any feature correlated > 0.95 with target)
   if (profile.detectedTargetColumn) {
-    const leakage = profile.correlations.filter(
+    const leakage = (profile.correlations || []).filter(
       c => (c.x === profile.detectedTargetColumn || c.y === profile.detectedTargetColumn) && Math.abs(c.value) > 0.95
     );
     if (leakage.length > 0) {
@@ -504,7 +504,7 @@ export function generateComposeInsights(
 
   // Suggest interactions for highly correlated features
   if (profile.detectedTargetColumn) {
-    const targetCorrs = profile.correlations.filter(
+    const targetCorrs = (profile.correlations || []).filter(
       c => (c.x === profile.detectedTargetColumn || c.y === profile.detectedTargetColumn) && Math.abs(c.value) > 0.3
     );
     if (targetCorrs.length >= 2) {
@@ -560,7 +560,7 @@ export function generateDiscoverInsights(profile: DatasetProfile): Omit<AgentIns
   const insights: Omit<AgentInsight, "id" | "createdAt" | "status">[] = [];
 
   // Strongest correlations
-  const strong = profile.correlations
+  const strong = (profile.correlations || [])
     .filter(c => Math.abs(c.value) > 0.5 && c.x !== profile.detectedTargetColumn && c.y !== profile.detectedTargetColumn)
     .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
     .slice(0, 3);
@@ -581,7 +581,7 @@ export function generateDiscoverInsights(profile: DatasetProfile): Omit<AgentIns
 
   // Target correlations
   if (profile.detectedTargetColumn) {
-    const targetCorrs = profile.correlations
+    const targetCorrs = (profile.correlations || [])
       .filter(c => c.x === profile.detectedTargetColumn || c.y === profile.detectedTargetColumn)
       .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
       .slice(0, 5);
@@ -964,8 +964,8 @@ export function generateAllInsights(project: Project): Omit<AgentInsight, "id" |
       all.push(...generateInterpretInsights(first, project.trainingRun));
     }
   }
-  if (project.deployments.length > 0 || (project.trainingRun?.bestModelId)) {
-    all.push(...generateDeployInsights(project.deployments, project.trainingRun!));
+  if (project.trainingRun && (project.deployments.length > 0 || project.trainingRun.bestModelId)) {
+    all.push(...generateDeployInsights(project.deployments, project.trainingRun));
   }
   if (project.driftReports.length > 0 || project.deployments.length > 0) {
     all.push(...generateMonitorInsights(project.driftReports, project.deployments));

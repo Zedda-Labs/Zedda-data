@@ -23,12 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from database import get_db
-from models.orm_models import Deployment, ModelArtifact, TrainingRun, PredictionLog, DriftReport
+from models.orm_models import Project, Deployment, ModelArtifact, TrainingRun, PredictionLog, DriftReport, utc_now
 from schemas import (
     DeploymentRequest, DeploymentResponse,
     PredictRequest, PredictResponse,
     DriftReportResponse,
 )
+from routers.projects import build_curl_example
 from services import ml_service, drift_service
 from config import settings
 import storage as s3
@@ -52,6 +53,10 @@ async def deploy_model(
     Deploy a trained model artifact as a production REST endpoint.
     Generates a unique API key and returns the endpoint URL + cURL example.
     """
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
     # Load the model artifact
     artifact = await db.get(ModelArtifact, request.model_artifact_id)
     if not artifact:
@@ -61,6 +66,8 @@ async def deploy_model(
 
     # Get training run for metadata
     run = await db.get(TrainingRun, artifact.training_run_id)
+    if run and run.project_id != project_id:
+        raise HTTPException(status_code=404, detail="Model artifact does not belong to this project")
 
     # Retire any existing active deployments for this project
     existing = await db.execute(
@@ -117,16 +124,13 @@ async def deploy_model(
         baseline_distributions_json=baseline_distributions,
     )
     db.add(deployment)
+    project.updated_at = utc_now()
     await db.flush()
 
-    # Build demo-friendly cURL command
-    feature_cols = run.feature_columns[:3] if run and run.feature_columns else ["feature1", "feature2"]
-    sample_input = {col: 0 for col in feature_cols}
-    curl_example = (
-        f"curl -X POST {BASE_URL}{endpoint_path} \\\n"
-        f'  -H "Authorization: Bearer {api_key}" \\\n'
-        f'  -H "Content-Type: application/json" \\\n'
-        f'  -d \'{{"features": {sample_input}}}\''
+    curl_example = build_curl_example(
+        endpoint_path,
+        api_key,
+        run.feature_columns if run else None,
     )
 
     return DeploymentResponse(
@@ -286,7 +290,7 @@ async def predict(
         probability=round(probability, 4) if probability else None,
         probabilities=probabilities,
         latency_ms=round(latency_ms, 2),
-        timestamp=datetime.utcnow(),
+        timestamp=utc_now(),
     )
 
 
