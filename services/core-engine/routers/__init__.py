@@ -6,6 +6,7 @@ from routers.export import router as export_router
 from routers.governance import router as governance_router
 from routers.bi import router as bi_router
 from routers.vision import router as vision_router
+from routers.sdk import router as sdk_router
 
 __all__ = [
     "projects_router",
@@ -16,4 +17,5 @@ __all__ = [
     "governance_router",
     "bi_router",
     "vision_router",
+    "sdk_router",
 ]

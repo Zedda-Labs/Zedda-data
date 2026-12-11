@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle } from "lucide-react";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2 } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
@@ -11,7 +11,7 @@ export function DeployStage() {
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
-  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "logs">("deployments");
+  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "sdk" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
   const [testImageFile, setTestImageFile] = useState<File | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
@@ -174,6 +174,7 @@ export function DeployStage() {
         {[
           { id: "deployments", label: "Deployments", icon: Rocket },
           { id: "curl", label: "cURL / API Key", icon: Terminal },
+          { id: "sdk", label: "Python SDK", icon: Code2 },
           { id: "test", label: "Test Endpoint", icon: Play },
           { id: "logs", label: "Prediction Logs", icon: Clock },
         ].map(t => {
@@ -357,6 +358,84 @@ export function DeployStage() {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {activeTab === "sdk" && (
+        <div className="bi-card p-4 space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-xs font-semibold flex items-center gap-1.5 text-slate-900">
+                <Code2 className="w-4 h-4 text-indigo-600" />
+                AutoSage Python Developer SDK (`autosage`)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Install locally with <code className="bg-slate-100 px-1 py-0.5 rounded">pip install -e packages/sdk-python</code> and integrate in 5 lines.
+              </p>
+            </div>
+          </div>
+
+          {(() => {
+            const latestDep = backendDeps[backendDeps.length - 1];
+            const regName = project.registeredModels?.[0]?.name || "ChurnChampion";
+            const featSample = (project.trainingRun?.featureColumns || []).slice(0, 4).reduce((acc, col) => {
+              acc[col] = 0;
+              return acc;
+            }, {} as Record<string, any>);
+            const sdkSnippet = isVisionModel
+              ? `from autosage import AutoSageClient
+
+client = AutoSageClient(
+    base_url="http://localhost:8000",
+    api_key="${latestDep?.apiKey || "sec_live_your_key"}",
+    project_id="${project.id}",
+)
+
+result = client.predict_image(
+    deployment_id="${latestDep?.id || "deployment-id"}",
+    image="sample_inspection.png",
+)
+print(result.prediction, result.probability, result.probabilities)
+
+client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=result.prediction_id)`
+              : `from autosage import AutoSageClient
+
+client = AutoSageClient(
+    base_url="http://localhost:8000",
+    api_key="${latestDep?.apiKey || "sec_live_your_key"}",
+    project_id="${project.id}",
+)
+
+# Predict via Deployment ID or dynamically via stage ("production" / "staging")
+result = client.predict(
+    ${latestDep?.id ? `deployment_id="${latestDep.id}",` : `model="${regName}", stage="production",`}
+    inputs=${JSON.stringify(featSample)},
+)
+print("Prediction:", result.prediction, "Confidence:", result.probability)
+
+# Close production monitoring loop with ground-truth feedback
+client.log_feedback(
+    deployment_id=result.deployment_id,
+    prediction_id=result.prediction_id,
+    actual=result.prediction,
+)`;
+            return (
+              <div className="relative">
+                <pre className="text-[11px] font-mono bg-slate-900 text-sky-300 p-4 rounded-md overflow-x-auto leading-relaxed">
+                  {sdkSnippet}
+                </pre>
+                <button
+                  onClick={() => {
+                    navigator.clipboard.writeText(sdkSnippet);
+                    toast.success("Python SDK snippet copied!");
+                  }}
+                  className="absolute top-2.5 right-2.5 text-[10px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
+                >
+                  <Copy className="w-2.5 h-2.5" /> Copy
+                </button>
+              </div>
+            );
+          })()}
         </div>
       )}
 

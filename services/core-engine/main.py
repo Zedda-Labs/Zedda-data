@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from database import create_tables
 from storage import ensure_buckets_exist
-from routers import projects, datasets, training, inference, export, governance, bi, vision
+from routers import projects, datasets, training, inference, export, governance, bi, vision, sdk
 
 # ============================================================
 # LOGGING
@@ -112,6 +112,7 @@ app.include_router(export.router)
 app.include_router(governance.router)
 app.include_router(bi.router)
 app.include_router(vision.router)
+app.include_router(sdk.router)
 
 
 # ============================================================

@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autosage"
+version = "0.3.0"
+description = "Official Python Developer SDK for AutoSage Data (Tabular AutoML, PyTorch DL/CV, Registry Governance & Inference)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = [
+    "httpx>=0.27.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["autosage*"]
