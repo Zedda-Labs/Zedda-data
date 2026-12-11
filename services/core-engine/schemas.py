@@ -202,12 +202,14 @@ class TrainingRunResponse(BaseModel):
 
 class DeploymentRequest(BaseModel):
     model_artifact_id: str
+    stage: str = Field(default="production", pattern="^(staging|production)$")
 
 
 class DeploymentResponse(BaseModel):
     id: str
     project_id: str
     version: str
+    stage: str = "production"
     status: str
     api_key: str
     endpoint_path: str
@@ -223,6 +225,9 @@ class PredictRequest(BaseModel):
 
 class PredictResponse(BaseModel):
     deployment_id: str
+    prediction_id: Optional[str] = None
+    model_version: Optional[str] = None
+    stage: Optional[str] = None
     prediction: Any
     probability: Optional[float] = None
     probabilities: Optional[Dict[str, float]] = None

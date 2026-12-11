@@ -2,19 +2,22 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Activity, Download, Key } from "lucide-react";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
-  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, submitFeedback, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
+  const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
   const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
   const [testResult, setTestResult] = useState<any>(null);
   const [testing, setTesting] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
+  const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -44,7 +47,7 @@ export function DeployStage() {
     setDeploying(true);
     let dep;
     try {
-      dep = await deployModel(defaultModelId);
+      dep = await deployModel(defaultModelId, deployStage);
     } catch (e: any) {
       toast.error(`Deploy failed: ${e?.message || e}`);
       setDeploying(false);
@@ -95,8 +98,8 @@ export function DeployStage() {
       </div>
 
       {/* Deploy new */}
-      <div className="border border-stone-200 rounded-md p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      <div className="bi-card p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Model to deploy</label>
             <select
@@ -107,6 +110,17 @@ export function DeployStage() {
               {trainedModels.map(m => (
                 <option key={m.id} value={m.id}>{m.name}{m.isBest ? " (best)" : ""} — {m.testScore.toFixed(4)}</option>
               ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Environment stage</label>
+            <select
+              value={deployStage}
+              onChange={e => setDeployStage(e.target.value as "production" | "staging")}
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            >
+              <option value="production">Production</option>
+              <option value="staging">Staging</option>
             </select>
           </div>
           <div>
@@ -123,14 +137,23 @@ export function DeployStage() {
           </div>
         </div>
 
-        <button
-          onClick={handleDeploy}
-          disabled={deploying}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
-        >
-          {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
-          {deploying ? "Deploying…" : "Deploy Model"}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={handleDeploy}
+            disabled={deploying}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          >
+            {deploying ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
+            {deploying ? "Deploying…" : `Deploy to ${deployStage}`}
+          </button>
+          <button
+            onClick={() => navigateStage("evolve")}
+            className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1.5 text-stone-700"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+            Governance Registry
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}
@@ -187,6 +210,11 @@ export function DeployStage() {
                   <div className={`w-2 h-2 rounded-full ${d.status === "active" ? "bg-emerald-500" : "bg-stone-300"}`} />
                   <span className="text-sm font-medium">{d.modelName}</span>
                   <span className="text-xs font-mono text-stone-500">{d.version}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-medium ${
+                    (d.stage || "production") === "production"
+                      ? "bg-indigo-100 text-indigo-700"
+                      : "bg-amber-100 text-amber-700"
+                  }`}>{d.stage || "production"}</span>
                   <span className={`text-[10px] px-1.5 py-0.5 rounded ${
                     d.status === "active" ? "bg-emerald-100 text-emerald-700" :
                     d.status === "rolled_back" ? "bg-stone-100 text-stone-500" : "bg-red-100 text-red-700"
@@ -367,10 +395,21 @@ export function DeployStage() {
       )}
 
       {activeTab === "logs" && (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
+        <div className="bi-card overflow-hidden">
           <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
             <Terminal className="w-4 h-4 text-stone-500" />
-            <span className="text-xs font-medium">Prediction Logs ({project.predictionLogs.length})</span>
+            <span className="text-xs font-medium">Prediction Logs & Ground-Truth Feedback ({project.predictionLogs.length})</span>
+            {project.feedbacks && project.feedbacks.length > 0 && (
+              <span className="ml-auto text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                Live Feedback Accuracy:{" "}
+                {(() => {
+                  const evaluated = project.feedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
+                  if (!evaluated.length) return "N/A";
+                  const corr = evaluated.filter(f => f.isCorrect).length;
+                  return `${((corr / evaluated.length) * 100).toFixed(1)}% (${corr}/${evaluated.length})`;
+                })()}
+              </span>
+            )}
           </div>
           {project.predictionLogs.length === 0 ? (
             <div className="p-6 text-center text-xs text-stone-400">
@@ -378,21 +417,61 @@ export function DeployStage() {
             </div>
           ) : (
             <div className="divide-y divide-stone-100 max-h-96 overflow-y-auto">
-              {project.predictionLogs.slice().reverse().map(log => (
-                <div key={log.id} className="px-4 py-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-stone-400">{new Date(log.timestamp).toLocaleTimeString()}</span>
-                    <span className={log.status === "success" ? "text-emerald-600" : "text-red-600"}>
-                      {log.status}
-                    </span>
-                    <span className="font-mono text-stone-500">{log.latencyMs.toFixed(2)}ms</span>
-                    <span className="font-mono ml-auto">→ {String(log.output)}</span>
+              {project.predictionLogs.slice().reverse().map(log => {
+                const existingFb = (project.feedbacks || []).find(f => f.predictionLogId === log.id);
+                return (
+                  <div key={log.id} className="px-4 py-2.5 text-xs space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-stone-400">{new Date(log.timestamp).toLocaleTimeString()}</span>
+                      <span className={log.status === "success" ? "text-emerald-600" : "text-red-600"}>
+                        {log.status}
+                      </span>
+                      <span className="font-mono text-stone-500">{log.latencyMs.toFixed(2)}ms</span>
+                      <span className="font-mono ml-auto">Predicted: <strong>{String(log.output)}</strong></span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {existingFb ? (
+                        <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-medium ${
+                          existingFb.isCorrect ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"
+                        }`}>
+                          {existingFb.isCorrect ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                          Actual: {String(existingFb.actualValue)} ({existingFb.isCorrect ? "Match" : "Mismatch"})
+                        </span>
+                      ) : (
+                        <>
+                          <input
+                            type="text"
+                            value={feedbackDrafts[log.id] ?? ""}
+                            onChange={e => setFeedbackDrafts(prev => ({ ...prev, [log.id]: e.target.value }))}
+                            placeholder="Enter actual value..."
+                            className="text-[11px] px-2 py-0.5 border border-stone-300 rounded w-40"
+                          />
+                          <button
+                            disabled={submittingFbId === log.id || !(feedbackDrafts[log.id] ?? "").trim()}
+                            onClick={async () => {
+                              setSubmittingFbId(log.id);
+                              try {
+                                await submitFeedback(log.deploymentId, log.id, feedbackDrafts[log.id].trim());
+                                toast.success("Ground-truth feedback recorded");
+                              } catch (err: any) {
+                                toast.error(`Feedback failed: ${err?.message || err}`);
+                              } finally {
+                                setSubmittingFbId(null);
+                              }
+                            }}
+                            className="text-[10px] px-2 py-0.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-40"
+                          >
+                            {submittingFbId === log.id ? "Saving…" : "Log Feedback"}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    {log.errorMessage && (
+                      <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
+                    )}
                   </div>
-                  {log.errorMessage && (
-                    <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

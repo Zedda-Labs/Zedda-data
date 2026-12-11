@@ -26,10 +26,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from database import get_db
-from models.orm_models import Project, Deployment, ModelArtifact, TrainingRun, PredictionLog, DriftReport, utc_now
+from models.orm_models import (
+    Project,
+    Deployment,
+    ModelArtifact,
+    TrainingRun,
+    PredictionLog,
+    PredictionFeedback,
+    DriftReport,
+    utc_now,
+)
 from schemas import (
     DeploymentRequest, DeploymentResponse,
     PredictRequest, PredictResponse,
+    StagePredictRequest,
+    FeedbackCreateRequest,
     DriftReportResponse,
 )
 from routers.projects import build_curl_example
@@ -77,53 +88,37 @@ def _compute_latency_percentiles(latencies: List[float]) -> Dict[str, float]:
 # DEPLOYMENT MANAGEMENT
 # ============================================================
 
-@router.post("/projects/{project_id}/deploy", response_model=DeploymentResponse)
-async def deploy_model(
-    project_id: str,
-    request: DeploymentRequest,
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Deploy a trained model artifact as a production REST endpoint.
-    Generates a unique API key and returns the endpoint URL + cURL example.
-    """
-    project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    # Load the model artifact
-    artifact = await db.get(ModelArtifact, request.model_artifact_id)
-    if not artifact:
-        raise HTTPException(status_code=404, detail="Model artifact not found")
-    if not artifact.storage_key:
-        raise HTTPException(status_code=400, detail="Model artifact has no serialized pipeline — re-train first")
-
-    # Get training run for metadata
+async def activate_deployment_for_artifact(
+    project: Project,
+    artifact: ModelArtifact,
+    db: AsyncSession,
+    stage: str = "production",
+    model_version_id: Optional[str] = None,
+) -> Deployment:
+    """Create and activate a Deployment for an artifact within (project, stage)."""
     run = await db.get(TrainingRun, artifact.training_run_id)
-    if run and run.project_id != project_id:
+    if run and run.project_id != project.id:
         raise HTTPException(status_code=404, detail="Model artifact does not belong to this project")
 
-    # Retire any existing active deployments for this project
+    # Retire prior active deployments in the same (project, stage) only
     existing = await db.execute(
         select(Deployment)
-        .where(Deployment.project_id == project_id)
+        .where(Deployment.project_id == project.id)
         .where(Deployment.status == "active")
+        .where(Deployment.stage == stage)
     )
     for dep in existing.scalars().all():
         dep.status = "retired"
 
-    # Determine version number
     all_deps = await db.execute(
-        select(func.count(Deployment.id)).where(Deployment.project_id == project_id)
+        select(func.count(Deployment.id)).where(Deployment.project_id == project.id)
     )
     version_num = (all_deps.scalar() or 0) + 1
 
-    # Generate API key and deployment ID
     deployment_id = str(uuid.uuid4())
     api_key = f"sec_live_{secrets.token_urlsafe(32)}"
     endpoint_path = f"/api/v1/predict/{deployment_id}"
 
-    # Load baseline distributions from training data (numeric + categorical + target)
     baseline_distributions = {}
     if run and run.feature_columns:
         try:
@@ -153,9 +148,11 @@ async def deploy_model(
 
     deployment = Deployment(
         id=deployment_id,
-        project_id=project_id,
+        project_id=project.id,
         model_artifact_id=artifact.id,
         version=f"v{version_num}",
+        stage=stage,
+        model_version_id=model_version_id,
         status="active",
         api_key=api_key,
         endpoint_path=endpoint_path,
@@ -167,20 +164,50 @@ async def deploy_model(
     db.add(deployment)
     project.updated_at = utc_now()
     await db.flush()
+    return deployment
+
+
+@router.post("/projects/{project_id}/deploy", response_model=DeploymentResponse)
+async def deploy_model(
+    project_id: str,
+    request: DeploymentRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Deploy a trained model artifact as a production (or staging) REST endpoint.
+    Generates a unique API key and returns the endpoint URL + cURL example.
+    """
+    project = await db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    artifact = await db.get(ModelArtifact, request.model_artifact_id)
+    if not artifact:
+        raise HTTPException(status_code=404, detail="Model artifact not found")
+    if not artifact.storage_key:
+        raise HTTPException(status_code=400, detail="Model artifact has no serialized pipeline — re-train first")
+
+    deployment = await activate_deployment_for_artifact(
+        project=project,
+        artifact=artifact,
+        db=db,
+        stage=request.stage,
+    )
 
     curl_example = build_curl_example(
-        endpoint_path,
-        api_key,
-        run.feature_columns if run else None,
+        deployment.endpoint_path,
+        deployment.api_key,
+        deployment.feature_columns or None,
     )
 
     return DeploymentResponse(
         id=deployment.id,
         project_id=project_id,
         version=deployment.version,
+        stage=deployment.stage or "production",
         status=deployment.status,
-        api_key=api_key,
-        endpoint_path=endpoint_path,
+        api_key=deployment.api_key,
+        endpoint_path=deployment.endpoint_path,
         created_at=deployment.created_at,
         curl_example=curl_example,
     )
@@ -228,36 +255,15 @@ async def rollback_deployment(
 # PREDICTION — The core investor demo endpoint
 # ============================================================
 
-@router.post("/predict/{deployment_id}", response_model=PredictResponse)
-async def predict(
-    deployment_id: str,
-    request: PredictRequest,
-    authorization: str = Header(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Run a prediction against a deployed model.
-
-    Authentication:
-        Authorization: Bearer <api_key>
-
-    This is the endpoint that can be hit directly from curl, Postman, or any HTTP client.
-    The deployed sklearn Pipeline handles all preprocessing — raw JSON in, prediction out.
-    """
-    # Authenticate via API key
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Invalid Authorization header format")
-
-    provided_key = authorization.replace("Bearer ", "").strip()
-    deployment = await db.get(Deployment, deployment_id)
-    if not deployment:
-        raise HTTPException(status_code=404, detail="Deployment not found")
-    if deployment.api_key != provided_key:
-        raise HTTPException(status_code=403, detail="Invalid API key")
+async def execute_deployment_prediction(
+    deployment: Deployment,
+    features: Dict[str, Any],
+    db: AsyncSession,
+) -> PredictResponse:
+    """Shared prediction runner with LRU pipeline caching, label decoding, and PredictionLog persistence."""
     if deployment.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {deployment.status} — not accepting predictions")
 
-    # Load the serialized sklearn Pipeline via thread-safe LRU cache
     artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
     if not artifact or not artifact.storage_key:
         raise HTTPException(status_code=500, detail="Model artifact not found in storage")
@@ -267,9 +273,8 @@ async def predict(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 
-    # Align input DataFrame with expected training feature columns (missing fields -> NaN for imputer)
     try:
-        input_df = pd.DataFrame([request.features])
+        input_df = pd.DataFrame([features])
         expected_cols = deployment.feature_columns or []
         if expected_cols:
             for col in expected_cols:
@@ -281,7 +286,6 @@ async def predict(
 
     target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
 
-    # Run prediction and measure latency
     t0 = time.perf_counter()
     try:
         raw_prediction = pipeline.predict(input_df)[0]
@@ -305,7 +309,7 @@ async def predict(
             probability = float(max(proba_arr))
             try:
                 classes = pipeline.classes_
-                if hasattr(pipeline.named_steps.get("model", None), "classes_"):
+                if hasattr(pipeline, "named_steps") and hasattr(pipeline.named_steps.get("model", None), "classes_"):
                     classes = pipeline.named_steps["model"].classes_
                 decoded_probs: Dict[str, float] = {}
                 for c, p in zip(classes, proba_arr):
@@ -321,18 +325,17 @@ async def predict(
                 probabilities = decoded_probs
             except Exception:
                 pass
-
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction failed: {e}")
 
     latency_ms = (time.perf_counter() - t0) * 1000
     rounded_prob = round(probability, 4) if probability is not None else None
 
-    # Log prediction to database
+    pred_log_id = str(uuid.uuid4())
     pred_log = PredictionLog(
-        id=str(uuid.uuid4()),
-        deployment_id=deployment_id,
-        input_json=request.features,
+        id=pred_log_id,
+        deployment_id=deployment.id,
+        input_json=features,
         output_json={
             "prediction": prediction,
             "probability": rounded_prob,
@@ -341,7 +344,6 @@ async def predict(
     )
     db.add(pred_log)
 
-    # Update deployment stats
     deployment.total_predictions = (deployment.total_predictions or 0) + 1
     n = deployment.total_predictions
     prev_avg = deployment.avg_latency_ms or 0.0
@@ -349,13 +351,226 @@ async def predict(
     await db.flush()
 
     return PredictResponse(
-        deployment_id=deployment_id,
+        deployment_id=deployment.id,
+        prediction_id=pred_log_id,
+        model_version=deployment.version,
+        stage=deployment.stage or "production",
         prediction=prediction,
         probability=rounded_prob,
         probabilities=probabilities,
         latency_ms=round(latency_ms, 2),
         timestamp=utc_now(),
     )
+
+
+@router.post("/predict/{deployment_id}", response_model=PredictResponse)
+async def predict(
+    deployment_id: str,
+    request: PredictRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Run a prediction against a deployed model authenticated via Bearer API key.
+    """
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+
+    provided_key = authorization.replace("Bearer ", "").strip()
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    if deployment.api_key != provided_key:
+        raise HTTPException(status_code=403, detail="Invalid API key")
+
+    return await execute_deployment_prediction(deployment, request.features, db)
+
+
+@router.post("/inference/predict", response_model=PredictResponse)
+async def stage_predict(
+    request: StagePredictRequest,
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Stage-resolved inference endpoint (primarily for the AutoSage SDK & promoted Registry models).
+    Resolves active deployment for (project_id, stage[, model_name]).
+    """
+    from models.orm_models import RegisteredModel, ModelVersion
+    from services.governance_service import record_audit_log
+
+    deployment: Optional[Deployment] = None
+    if request.model_name:
+        rm_res = await db.execute(
+            select(RegisteredModel)
+            .where(RegisteredModel.project_id == request.project_id)
+            .where(RegisteredModel.name == request.model_name)
+        )
+        rm = rm_res.scalar_one_or_none()
+        if not rm:
+            raise HTTPException(status_code=404, detail=f"Registered model '{request.model_name}' not found")
+        mv_res = await db.execute(
+            select(ModelVersion)
+            .where(ModelVersion.registered_model_id == rm.id)
+            .where(ModelVersion.stage == request.stage)
+            .order_by(ModelVersion.version.desc())
+        )
+        mv = mv_res.scalars().first()
+        if mv and mv.deployment_id:
+            dep = await db.get(Deployment, mv.deployment_id)
+            if dep and dep.status == "active":
+                deployment = dep
+
+    if deployment is None and not request.model_name:
+        dep_res = await db.execute(
+            select(Deployment)
+            .where(Deployment.project_id == request.project_id)
+            .where(Deployment.stage == request.stage)
+            .where(Deployment.status == "active")
+            .order_by(Deployment.created_at.desc())
+        )
+        deployment = dep_res.scalars().first()
+
+    if deployment is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No active {request.stage} deployment found for project '{request.project_id}'"
+            + (f" and model '{request.model_name}'" if request.model_name else ""),
+        )
+
+    if authorization is not None:
+        if not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+        provided_key = authorization.replace("Bearer ", "").strip()
+        if provided_key != deployment.api_key:
+            # Also permit any valid API key owned by the same project for multi-stage SDK clients
+            proj_keys_res = await db.execute(
+                select(Deployment.id).where(
+                    Deployment.project_id == request.project_id,
+                    Deployment.api_key == provided_key,
+                )
+            )
+            if proj_keys_res.first() is None:
+                record_audit_log(
+                    db,
+                    request.project_id,
+                    "deployment",
+                    deployment.id,
+                    "auth_rejected",
+                    actor="sdk",
+                    details={"stage": request.stage},
+                )
+                raise HTTPException(status_code=403, detail="Invalid API key for stage inference")
+
+    return await execute_deployment_prediction(deployment, request.features, db)
+
+
+def _feedback_matches(predicted: Any, actual: Any) -> Optional[bool]:
+    if predicted is None:
+        return None
+    try:
+        if isinstance(predicted, (int, float)) and isinstance(actual, (int, float)):
+            return abs(float(predicted) - float(actual)) < 1e-6
+        return str(predicted).strip().lower() == str(actual).strip().lower()
+    except Exception:
+        return str(predicted) == str(actual)
+
+
+@router.post("/deployments/{deployment_id}/feedback", response_model=dict)
+async def submit_feedback(
+    deployment_id: str,
+    request: FeedbackCreateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Record real ground-truth feedback for a prediction or deployment."""
+    from services.governance_service import record_audit_log
+
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    pred_log: Optional[PredictionLog] = None
+    if request.prediction_log_id:
+        pred_log = await db.get(PredictionLog, request.prediction_log_id)
+        if not pred_log or pred_log.deployment_id != deployment_id:
+            raise HTTPException(status_code=404, detail="Prediction log not found for this deployment")
+
+    predicted_val = (pred_log.output_json or {}).get("prediction") if pred_log else None
+    is_correct = _feedback_matches(predicted_val, request.actual_value) if pred_log else None
+
+    fb = PredictionFeedback(
+        id=str(uuid.uuid4()),
+        deployment_id=deployment_id,
+        prediction_log_id=pred_log.id if pred_log else None,
+        actual_json={"value": request.actual_value},
+        is_correct=is_correct,
+        source=request.source,
+        metadata_json=request.metadata,
+        created_at=utc_now(),
+    )
+    db.add(fb)
+    record_audit_log(
+        db,
+        deployment.project_id,
+        "deployment",
+        deployment_id,
+        "feedback_logged",
+        actor=request.source,
+        details={"predictionLogId": fb.prediction_log_id, "isCorrect": is_correct},
+    )
+    await db.flush()
+
+    return {
+        "id": fb.id,
+        "deploymentId": deployment_id,
+        "predictionLogId": fb.prediction_log_id,
+        "actualValue": request.actual_value,
+        "isCorrect": is_correct,
+        "source": fb.source,
+        "createdAt": fb.created_at.isoformat(),
+    }
+
+
+@router.get("/deployments/{deployment_id}/feedback", response_model=dict)
+async def get_feedback_summary(
+    deployment_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Return recorded feedback items and measured ground-truth accuracy for a deployment."""
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+
+    res = await db.execute(
+        select(PredictionFeedback)
+        .where(PredictionFeedback.deployment_id == deployment_id)
+        .order_by(PredictionFeedback.created_at.desc())
+        .limit(200)
+    )
+    items = res.scalars().all()
+    evaluated = [x for x in items if x.is_correct is not None]
+    correct = sum(1 for x in evaluated if x.is_correct)
+    accuracy = round(correct / len(evaluated), 4) if evaluated else None
+
+    return {
+        "deploymentId": deployment_id,
+        "totalFeedback": len(items),
+        "evaluatedCount": len(evaluated),
+        "correctCount": correct,
+        "accuracy": accuracy,
+        "items": [
+            {
+                "id": f.id,
+                "deploymentId": f.deployment_id,
+                "predictionLogId": f.prediction_log_id,
+                "actualValue": (f.actual_json or {}).get("value"),
+                "isCorrect": f.is_correct,
+                "source": f.source,
+                "createdAt": f.created_at.isoformat() if f.created_at else None,
+            }
+            for f in items
+        ],
+    }
 
 
 # ============================================================

@@ -51,6 +51,8 @@ export interface BackendProjectDetail {
     original_filename: string;
     format: string;
     stage: string;
+    modality?: string;
+    metadata?: Record<string, any> | null;
     file_size_bytes: number;
     row_count: number;
     col_count: number;
@@ -79,6 +81,8 @@ export interface BackendProjectDetail {
     project_id: string;
     model_artifact_id: string;
     version: string;
+    stage?: string;
+    model_version_id?: string | null;
     status: string;
     api_key: string;
     endpoint_path: string;
@@ -92,6 +96,10 @@ export interface BackendProjectDetail {
   }>;
   drift_reports: any[];
   prediction_logs: any[];
+  registered_models?: any[];
+  audit_logs?: any[];
+  feedbacks?: any[];
+  bi_dashboards?: any[];
 }
 
 export async function listProjects(): Promise<BackendProject[]> {
@@ -270,6 +278,7 @@ export interface DeployModelResponse {
   id: string;
   project_id: string;
   version: string;
+  stage?: "staging" | "production";
   status: string;
   api_key: string;
   endpoint_path: string;
@@ -277,11 +286,15 @@ export interface DeployModelResponse {
   curl_example: string;
 }
 
-export async function deployModel(projectId: string, modelArtifactId: string): Promise<DeployModelResponse> {
+export async function deployModel(
+  projectId: string,
+  modelArtifactId: string,
+  stage: "staging" | "production" = "production"
+): Promise<DeployModelResponse> {
   return requestJson<DeployModelResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/deploy`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model_artifact_id: modelArtifactId }),
+    body: JSON.stringify({ model_artifact_id: modelArtifactId, stage }),
   });
 }
 
@@ -298,6 +311,9 @@ export async function predict(
   features: Record<string, any>
 ): Promise<{
   deployment_id: string;
+  prediction_id?: string;
+  model_version?: string;
+  stage?: string;
   prediction: any;
   probability?: number;
   probabilities?: Record<string, number>;
@@ -311,6 +327,72 @@ export async function predict(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify({ features }),
+  });
+}
+
+export async function submitPredictionFeedback(
+  deploymentId: string,
+  payload: { prediction_log_id?: string | null; actual_value: any; source?: "ui" | "sdk" | "api" }
+): Promise<any> {
+  return requestJson(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getProjectRegistry(projectId: string): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/registry`);
+}
+
+export async function registerModelVersion(
+  projectId: string,
+  payload: {
+    model_artifact_id: string;
+    registered_model_name?: string;
+    description?: string;
+    initial_stage?: "draft" | "staging";
+    actor?: string;
+    notes?: string;
+  }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/registry/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function approveModelVersion(
+  versionId: string,
+  payload: { approved: boolean; actor?: string; notes?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/approve`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function promoteModelVersion(
+  versionId: string,
+  payload: { target_stage: "draft" | "staging" | "production" | "archived"; actor?: string; force?: boolean; reason?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/promote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function rollbackModelVersion(
+  versionId: string,
+  payload?: { target_stage?: "production"; actor?: string; reason?: string }
+): Promise<any> {
+  return requestJson(`/api/v1/registry/versions/${encodeURIComponent(versionId)}/rollback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target_stage: "production", ...payload }),
   });
 }
 

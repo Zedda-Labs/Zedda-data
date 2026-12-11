@@ -2,26 +2,124 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
-import { RefreshCw, Loader2, TrendingUp, GitCompareArrows, History, Zap, CheckCircle2 } from "lucide-react";
+import type { ModelVersionRecord } from "@/lib/types";
+import {
+  RefreshCw, Loader2, GitCompareArrows, History, Zap,
+  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers,
+} from "lucide-react";
 import { toast } from "sonner";
 
+const STAGE_BADGE: Record<string, string> = {
+  production: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  staging: "bg-amber-100 text-amber-800 border-amber-200",
+  draft: "bg-slate-100 text-slate-700 border-slate-200",
+  archived: "bg-stone-100 text-stone-500 border-stone-200",
+};
+
 export function EvolveStage() {
-  const { currentProjectId, projects, triggerRetrain } = useAutoSage();
+  const {
+    currentProjectId,
+    projects,
+    triggerRetrain,
+    registerModelVersion,
+    approveModelVersion,
+    promoteModelVersion,
+    rollbackModelVersion,
+  } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
+
   const [retraining, setRetraining] = useState(false);
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string>("");
+  const [modelNameInput, setModelNameInput] = useState<string>("");
+  const [initialStage, setInitialStage] = useState<"staging" | "draft">("staging");
+  const [registering, setRegistering] = useState(false);
+  const [busyVersionId, setBusyVersionId] = useState<string | null>(null);
+  const [overrideTargetId, setOverrideTargetId] = useState<string | null>(null);
+  const [overrideReason, setOverrideReason] = useState<string>("");
 
   if (!project || !project.trainingRun) {
-    return <div className="text-sm text-stone-500">Train a model first.</div>;
+    return <div className="text-sm text-stone-500">Train a model first to manage registry versions and governance gates.</div>;
   }
+
+  const trainedModels = project.trainingRun.models.filter(m => m.status === "trained");
+  const bestModel = trainedModels.find(m => m.isBest) || trainedModels[0];
+  const activeArtifactId = selectedArtifactId || bestModel?.id || "";
+
+  const registeredModels = project.registeredModels || [];
+  const auditLogs = project.auditLogs || [];
+  const feedbacks = project.feedbacks || [];
+
+  const evaluatedFeedback = feedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
+  const feedbackAccuracy = evaluatedFeedback.length > 0
+    ? (evaluatedFeedback.filter(f => f.isCorrect).length / evaluatedFeedback.length)
+    : null;
 
   const latestDrift = project.driftReports[project.driftReports.length - 1];
   const needsRetrain = latestDrift?.retrainingRecommended;
+
+  const handleRegister = async () => {
+    if (!activeArtifactId) return;
+    setRegistering(true);
+    try {
+      const targetName = modelNameInput.trim() || `${project.name} Classifier`;
+      await registerModelVersion(activeArtifactId, targetName, initialStage);
+      toast.success(`Model registered in ${initialStage.toUpperCase()}`);
+    } catch (e: any) {
+      toast.error(`Registration failed: ${e?.message || e}`);
+    } finally {
+      setRegistering(false);
+    }
+  };
+
+  const handleApprove = async (v: ModelVersionRecord) => {
+    setBusyVersionId(v.id);
+    try {
+      await approveModelVersion(v.id, !v.isApproved, !v.isApproved ? "Approved via Governance UI" : "Approval revoked");
+      toast.success(!v.isApproved ? `v${v.version} approved for Production` : `v${v.version} approval revoked`);
+    } catch (e: any) {
+      toast.error(`Approval update failed: ${e?.message || e}`);
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
+
+  const handlePromote = async (v: ModelVersionRecord, targetStage: "draft" | "staging" | "production" | "archived", force = false) => {
+    setBusyVersionId(v.id);
+    try {
+      await promoteModelVersion(v.id, targetStage, force, force ? overrideReason.trim() : undefined);
+      setOverrideTargetId(null);
+      setOverrideReason("");
+      toast.success(`Version v${v.version} moved to ${targetStage.toUpperCase()}`);
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      if (targetStage === "production" && !force && (msg.includes("approvalGate") || msg.includes("overfitGate") || msg.includes("blocked"))) {
+        setOverrideTargetId(v.id);
+        toast.warning("Governance gate blocked promotion — approve first or enter an audited override reason.");
+      } else {
+        toast.error(`Promotion failed: ${msg}`);
+      }
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
+
+  const handleRollback = async (v: ModelVersionRecord) => {
+    setBusyVersionId(v.id);
+    try {
+      await rollbackModelVersion(v.id, `Rolled back Production to verified version v${v.version}`);
+      toast.success(`Production rolled back to v${v.version}`);
+    } catch (e: any) {
+      toast.error(`Rollback failed: ${e?.message || e}`);
+    } finally {
+      setBusyVersionId(null);
+    }
+  };
 
   const handleRetrain = async () => {
     setRetraining(true);
     try {
       await triggerRetrain();
-      toast.success("Retraining complete — new model version ready");
+      toast.success("Retraining complete — register the challenger version below to compare against Production.");
     } catch (e: any) {
       toast.error(`Retrain failed: ${e?.message || e}`);
     } finally {
@@ -29,172 +127,342 @@ export function EvolveStage() {
     }
   };
 
+  // Compute Production vs Staging Champions for top comparison cards
+  const prodVersions = registeredModels
+    .flatMap(rm => rm.versions.map(v => ({ rm, v })))
+    .filter(x => x.v.stage === "production");
+  const stagingVersions = registeredModels
+    .flatMap(rm => rm.versions.map(v => ({ rm, v })))
+    .filter(x => x.v.stage === "staging");
+
   return (
     <div className="space-y-6 max-w-6xl">
-      <div>
-        <h2 className="text-lg font-semibold">Continuous Evolution</h2>
-        <p className="text-sm text-stone-500 mt-0.5">Retrain models when drift is detected. Track improvements over time.</p>
-      </div>
-
-      {/* Status banner */}
-      <div className={`border rounded-md p-4 flex items-center gap-4 ${
-        needsRetrain ? "border-red-200 bg-red-50" : "border-emerald-200 bg-emerald-50"
-      }`}>
-        {needsRetrain ? <Zap className="w-6 h-6 text-red-500" /> : <CheckCircle2 className="w-6 h-6 text-emerald-500" />}
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <p className="text-sm font-medium">
-            {needsRetrain ? "Retraining recommended based on drift analysis" : "Models are up-to-date"}
-          </p>
-          <p className="text-xs text-stone-600 mt-0.5">
-            {needsRetrain
-              ? `Drift score ${latestDrift.overallDriftScore.toFixed(2)} exceeded threshold. Retrain to maintain performance.`
-              : "Continue monitoring. AutoSage will alert you when drift requires retraining."}
+          <h2 className="text-lg font-semibold flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-indigo-600" />
+            Model Governance, Registry & Evolution
+          </h2>
+          <p className="text-sm text-stone-500 mt-0.5">
+            Promote verified models from Draft → Staging → Production with explicit reviewer gates, feedback telemetry, and rollback.
           </p>
         </div>
         <button
           onClick={handleRetrain}
           disabled={retraining}
-          className="ml-auto text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
         >
           {retraining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-          {retraining ? "Retraining…" : "Trigger Retrain"}
+          {retraining ? "Retraining…" : "Retrain Candidate"}
         </button>
       </div>
 
-      {/* Retraining impact */}
-      <div className="border border-stone-200 rounded-md p-4">
-        <h3 className="text-xs font-medium mb-3 flex items-center gap-2">
-          <TrendingUp className="w-4 h-4 text-stone-500" />
-          Continuous Learning Pipeline
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-          <Step number={1} title="Detect" desc="AutoSage continuously monitors production data for drift using PSI and KS tests." />
-          <Step number={2} title="Validate" desc="When drift exceeds threshold, the system validates the new training data quality." />
-          <Step number={3} title="Retrain" desc="A new model version is trained using the same AutoML pipeline and configuration." />
-          <Step number={4} title="Compare" desc="The new version is compared against the deployed version on key metrics." />
-        </div>
-        <div className="mt-4 border-t border-stone-100 pt-3 text-[11px] text-stone-500">
-          <p className="font-medium text-stone-600">Auto-promotion policy:</p>
-          <p className="mt-1">If the new model outperforms the current one by more than 2% on the primary metric and is not overfit, AutoSage auto-deploys the new version (with rollback available). Otherwise, the current version is preserved and the retraining attempt is logged.</p>
-        </div>
-      </div>
-
-      {/* Model version history */}
-      <div className="border border-stone-200 rounded-md">
-        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-          <History className="w-4 h-4 text-stone-500" />
-          <span className="text-xs font-medium">Model Versions</span>
-        </div>
-        <div className="divide-y divide-stone-100">
-          <ModelVersionRow
-            version="Current"
-            modelName={project.trainingRun.models.find(m => m.isBest)?.name || ""}
-            score={project.trainingRun.models.find(m => m.isBest)?.testScore || 0}
-            timestamp={project.trainingRun.completedAt}
-            isCurrent={true}
-          />
-          {project.driftReports.map((r, i) => (
-            <ModelVersionRow
-              key={r.id}
-              version={`After drift #${i + 1}`}
-              modelName="(post-retrain check)"
-              score={r.overallDriftScore}
-              timestamp={r.generatedAt}
-              driftDetected={r.driftDetected}
-              retrainingRecommended={r.retrainingRecommended}
-            />
-          ))}
+      {/* Drift / Retrain Health Banner */}
+      <div className={`border rounded-md p-3.5 flex items-center gap-3 ${
+        needsRetrain ? "border-red-200 bg-red-50" : "border-emerald-200 bg-emerald-50"
+      }`}>
+        {needsRetrain ? <Zap className="w-5 h-5 text-red-500 shrink-0" /> : <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />}
+        <div className="text-xs">
+          <p className="font-medium">
+            {needsRetrain ? "Drift threshold exceeded — challenger retrain recommended" : "Production health healthy"}
+          </p>
+          <p className="text-stone-600 mt-0.5">
+            {latestDrift
+              ? `Latest drift score: ${latestDrift.overallDriftScore.toFixed(4)} (${latestDrift.driftDetected ? "drift detected" : "stable"}). `
+              : "No drift alerts recorded. "}
+            {feedbackAccuracy !== null
+              ? `Live ground-truth accuracy: ${(feedbackAccuracy * 100).toFixed(1)}% across ${evaluatedFeedback.length} evaluated predictions.`
+              : "Record ground-truth actuals in Deploy → Prediction Logs or via Python SDK to track live production accuracy."}
+          </p>
         </div>
       </div>
 
-      {/* Comparison view */}
-      {project.deployments.length > 1 && (
-        <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3 flex items-center gap-2">
-            <GitCompareArrows className="w-4 h-4 text-stone-500" />
-            Version Comparison
-          </h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead>
-                <tr className="border-b border-stone-200 text-stone-500 text-left">
-                  <th className="px-3 py-2 font-medium">Version</th>
-                  <th className="px-3 py-2 font-medium">Model</th>
-                  <th className="px-3 py-2 font-medium text-right">Predictions</th>
-                  <th className="px-3 py-2 font-medium text-right">Latency p50</th>
-                  <th className="px-3 py-2 font-medium text-right">Latency p95</th>
-                  <th className="px-3 py-2 font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100">
-                {project.deployments.map(d => (
-                  <tr key={d.id} className="hover:bg-stone-50">
-                    <td className="px-3 py-2 font-mono">{d.version}</td>
-                    <td className="px-3 py-2">{d.modelName}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{d.predictionCount}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{d.latencyMsP50.toFixed(1)}ms</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{d.latencyMsP95.toFixed(1)}ms</td>
-                    <td className="px-3 py-2">
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded ${
-                        d.status === "active" ? "bg-emerald-100 text-emerald-700" :
-                        d.status === "rolled_back" ? "bg-stone-100 text-stone-500" : "bg-red-100 text-red-700"
-                      }`}>{d.status}</span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+      {/* Environment Summary: Production vs Staging Champion/Challenger */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="bi-card p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Production Champion</span>
+            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">stage=production</span>
           </div>
+          {prodVersions.length === 0 ? (
+            <p className="text-xs text-stone-400 py-2">No model promoted to Production yet.</p>
+          ) : (
+            prodVersions.map(({ rm, v }) => {
+              const metric = v.modelCard?.primaryMetric || "accuracy";
+              const score = v.metrics?.[metric] ?? v.modelCard?.testScore ?? 0;
+              return (
+                <div key={v.id} className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
+                    <span className="font-mono text-sm font-bold text-emerald-700">{metric}: {Number(score).toFixed(4)}</span>
+                  </div>
+                  <p className="text-[11px] text-stone-500">
+                    {v.algorithm} ({v.framework}) · Approved by {v.approvedBy || "override"}
+                  </p>
+                </div>
+              );
+            })
+          )}
         </div>
-      )}
 
-      {/* Workflow completion */}
-      <div className="border border-stone-300 rounded-md p-4 bg-stone-50 text-center">
-        <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500 mb-2" />
-        <p className="text-sm font-medium">Workflow complete</p>
-        <p className="text-xs text-stone-500 mt-1">
-          You&apos;ve reached the end of AutoSage&apos;s automated workflow. Your model is deployed and being monitored.
-          The system will continue to learn and recommend improvements over time.
-        </p>
-        <div className="mt-3 flex justify-center gap-2">
+        <div className="bi-card p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-700">Staging Challenger</span>
+            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono">stage=staging</span>
+          </div>
+          {stagingVersions.length === 0 ? (
+            <p className="text-xs text-stone-400 py-2">No challenger currently in Staging.</p>
+          ) : (
+            stagingVersions.map(({ rm, v }) => {
+              const metric = v.modelCard?.primaryMetric || "accuracy";
+              const score = v.metrics?.[metric] ?? v.modelCard?.testScore ?? 0;
+              return (
+                <div key={v.id} className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
+                    <span className="font-mono text-sm font-bold text-amber-700">{metric}: {Number(score).toFixed(4)}</span>
+                  </div>
+                  <p className="text-[11px] text-stone-500">
+                    {v.algorithm} ({v.framework}) · {v.isApproved ? "Approved for Prod" : "Awaiting reviewer approval"}
+                  </p>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Register Trained Model into Registry */}
+      <div className="bi-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <Layers className="w-4 h-4 text-indigo-600" />
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Register Model Version</h3>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Trained artifact</label>
+            <select
+              value={activeArtifactId}
+              onChange={e => setSelectedArtifactId(e.target.value)}
+              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+            >
+              {trainedModels.map(m => (
+                <option key={m.id} value={m.id}>
+                  {m.name} {m.isBest ? "(best)" : ""} — {m.testScore.toFixed(4)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Registered model name</label>
+            <input
+              type="text"
+              value={modelNameInput}
+              onChange={e => setModelNameInput(e.target.value)}
+              placeholder={`${project.name} Classifier`}
+              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Initial stage</label>
+            <select
+              value={initialStage}
+              onChange={e => setInitialStage(e.target.value as "staging" | "draft")}
+              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+            >
+              <option value="staging">Staging (activates Staging endpoint)</option>
+              <option value="draft">Draft (card & review only)</option>
+            </select>
+          </div>
           <button
-            onClick={() => useAutoSage.getState().navigateStage("source")}
-            className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-white"
+            onClick={handleRegister}
+            disabled={registering || !activeArtifactId}
+            className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center justify-center gap-1.5 disabled:opacity-50 h-8"
           >
-            Start a new project →
+            {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileCheck2 className="w-3.5 h-3.5" />}
+            Register Version
           </button>
         </div>
       </div>
-    </div>
-  );
-}
 
-function Step({ number, title, desc }: { number: number; title: string; desc: string }) {
-  return (
-    <div className="flex items-start gap-2">
-      <div className="w-6 h-6 rounded-full bg-stone-900 text-white text-xs flex items-center justify-center shrink-0">
-        {number}
-      </div>
-      <div>
-        <p className="text-xs font-medium">{title}</p>
-        <p className="text-[11px] text-stone-500 leading-snug">{desc}</p>
-      </div>
-    </div>
-  );
-}
+      {/* Registered Models & Promotion Gates */}
+      <div className="space-y-4">
+        {registeredModels.length === 0 ? (
+          <div className="bi-card p-6 text-center text-xs text-stone-500">
+            No registered models yet. Register your best trained model above to enforce Staging → Production gates.
+          </div>
+        ) : (
+          registeredModels.map(rm => (
+            <div key={rm.id} className="bi-card overflow-hidden">
+              <div className="bg-stone-50 px-4 py-2.5 border-b border-stone-200 flex items-center gap-2">
+                <GitCompareArrows className="w-4 h-4 text-stone-600" />
+                <span className="text-xs font-semibold">{rm.name}</span>
+                <span className="text-[10px] px-1.5 py-0.5 bg-white border border-stone-200 rounded font-mono text-stone-600">
+                  {rm.modelType}
+                </span>
+                <span className="text-[11px] text-stone-400 ml-auto">{rm.versions.length} version(s)</span>
+              </div>
+              <div className="divide-y divide-stone-100">
+                {rm.versions.map(v => {
+                  const metric = v.modelCard?.primaryMetric || "accuracy";
+                  const primaryVal = v.metrics?.[metric] ?? v.modelCard?.testScore ?? 0;
+                  const isOverfit = Boolean(v.modelCard?.isOverfit);
+                  const isBusy = busyVersionId === v.id;
+                  return (
+                    <div key={v.id} className="p-4 space-y-2.5">
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <span className="font-mono text-xs font-semibold">v{v.version}</span>
+                        <span className={`text-[10px] px-2 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
+                          {v.stage}
+                        </span>
+                        <span className="text-xs font-medium">{v.algorithm}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-600 rounded font-mono">{v.framework}</span>
+                        <span className="text-xs font-mono text-stone-700 ml-auto">
+                          {metric}: <strong>{Number(primaryVal).toFixed(4)}</strong>
+                        </span>
+                      </div>
 
-function ModelVersionRow({
-  version, modelName, score, timestamp, isCurrent, driftDetected, retrainingRecommended,
-}: any) {
-  return (
-    <div className="px-4 py-2 flex items-center gap-3 text-xs">
-      <span className="font-mono font-medium">{version}</span>
-      <span className="text-stone-500">{modelName}</span>
-      <span className="font-mono ml-auto">{typeof score === "number" ? score.toFixed(4) : score}</span>
-      <span className="text-stone-400">{new Date(timestamp).toLocaleString()}</span>
-      {isCurrent && <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded">current</span>}
-      {driftDetected && <span className="text-[10px] px-1.5 py-0.5 bg-amber-100 text-amber-700 rounded">drift</span>}
-      {retrainingRecommended && <span className="text-[10px] px-1.5 py-0.5 bg-red-100 text-red-700 rounded">retrain</span>}
+                      {/* Governance Gate Status Chips */}
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                          v.isApproved ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
+                        }`}>
+                          {v.isApproved ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {v.isApproved ? `Approved by ${v.approvedBy || "reviewer"}` : "Approval gate pending"}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
+                          !isOverfit ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
+                        }`}>
+                          {!isOverfit ? "Healthy fit check" : "Overfit flag warning"}
+                        </span>
+                        {v.modelCard?.cvScore != null && (
+                          <span className="text-stone-500 font-mono">
+                            CV: {Number(v.modelCard.cvScore).toFixed(4)} · Features: {v.modelCard.featureCount ?? 0}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Action Buttons */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => handleApprove(v)}
+                          disabled={isBusy}
+                          className="text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-50"
+                        >
+                          {v.isApproved ? "Revoke Approval" : "Approve Version"}
+                        </button>
+
+                        {v.stage !== "staging" && v.stage !== "production" && (
+                          <button
+                            onClick={() => handlePromote(v, "staging")}
+                            disabled={isBusy}
+                            className="text-[11px] px-2.5 py-1 border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <ArrowUpRight className="w-3 h-3" /> Promote → Staging
+                          </button>
+                        )}
+
+                        {v.stage !== "production" && (
+                          <button
+                            onClick={() => handlePromote(v, "production", false)}
+                            disabled={isBusy}
+                            className="text-[11px] px-2.5 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <ArrowUpRight className="w-3 h-3" /> Promote → Production
+                          </button>
+                        )}
+
+                        {v.stage === "archived" && (
+                          <button
+                            onClick={() => handleRollback(v)}
+                            disabled={isBusy}
+                            className="text-[11px] px-2.5 py-1 border border-indigo-300 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Rollback to Prod
+                          </button>
+                        )}
+
+                        {v.stage !== "archived" && (
+                          <button
+                            onClick={() => handlePromote(v, "archived")}
+                            disabled={isBusy}
+                            className="text-[11px] px-2 py-1 text-stone-500 hover:text-stone-800 ml-auto"
+                          >
+                            Archive
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Audited Override Prompt when gate blocks Production */}
+                      {overrideTargetId === v.id && (
+                        <div className="p-3 bg-amber-50 border border-amber-200 rounded space-y-2 text-xs">
+                          <p className="font-medium text-amber-900">
+                            Production promotion gate blocked this version (approve first, or provide an audited override reason):
+                          </p>
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={overrideReason}
+                              onChange={e => setOverrideReason(e.target.value)}
+                              placeholder="Document business override reason..."
+                              className="flex-1 px-2 py-1 border border-amber-300 rounded bg-white text-xs"
+                            />
+                            <button
+                              disabled={!overrideReason.trim() || isBusy}
+                              onClick={() => handlePromote(v, "production", true)}
+                              className="px-3 py-1 bg-amber-700 text-white rounded hover:bg-amber-800 disabled:opacity-40"
+                            >
+                              Force Promote (Audited)
+                            </button>
+                            <button
+                              onClick={() => { setOverrideTargetId(null); setOverrideReason(""); }}
+                              className="px-2 py-1 text-stone-600 hover:text-stone-900"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Immutable Governance Audit Trail */}
+      <div className="bi-card overflow-hidden">
+        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
+          <History className="w-4 h-4 text-stone-500" />
+          <span className="text-xs font-medium">Governance Audit Trail ({auditLogs.length})</span>
+        </div>
+        {auditLogs.length === 0 ? (
+          <div className="p-4 text-xs text-stone-400 text-center">No governance events logged yet.</div>
+        ) : (
+          <div className="divide-y divide-stone-100 max-h-72 overflow-y-auto">
+            {auditLogs.map(a => (
+              <div key={a.id} className="px-4 py-2 text-xs flex items-center gap-3">
+                <span className="font-mono text-[11px] text-stone-400 shrink-0">
+                  {new Date(a.createdAt).toLocaleString()}
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px] text-stone-700">
+                  {a.action}
+                </span>
+                <span className="text-stone-600">
+                  {a.fromStage || "—"} → <strong>{a.toStage || "—"}</strong>
+                </span>
+                <span className="text-stone-500 text-[11px] truncate">
+                  by {a.actor}
+                  {a.details?.version ? ` (v${a.details.version})` : ""}
+                  {a.details?.reason ? ` — ${a.details.reason}` : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

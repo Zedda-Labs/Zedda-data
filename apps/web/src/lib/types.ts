@@ -305,8 +305,10 @@ export interface Deployment {
   modelId: string;
   modelName: string;
   version: string;
-  endpoint: string; // simulated REST path
-  status: "active" | "rolled_back" | "deprecated";
+  stage?: "staging" | "production" | "archived";
+  modelVersionId?: string | null;
+  endpoint: string; // REST path
+  status: "active" | "rolled_back" | "deprecated" | "retired";
   apiKey?: string;
   curlExample?: string;
   createdAt: number;
@@ -413,6 +415,7 @@ export interface Project {
   currentStage: StageId;
   stages: Stage[];
   source?: DataSource;
+  datasets?: DataSource[];
   activeDatasetId?: string;
   profile?: DatasetProfile;
   cleaning?: CleaningResult;
@@ -422,6 +425,10 @@ export interface Project {
   deployments: Deployment[];
   driftReports: DriftReport[];
   predictionLogs: PredictionLog[];
+  registeredModels?: RegisteredModelRecord[];
+  auditLogs?: GovernanceAuditEntry[];
+  feedbacks?: PredictionFeedbackRecord[];
+  biDashboards?: BIDashboardConfig[];
   insights: AgentInsight[];
   logs: SystemLog[];
   tags: string[];
