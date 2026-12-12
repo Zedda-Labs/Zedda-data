@@ -1,18 +1,22 @@
 """
-AutoSage Core Engine — Export Router
-Generates a standalone Python script for the trained pipeline.
-Zero Vendor Lock-in: Users can run the script without AutoSage.
+AutoSage Core Engine — Export Router (Tasks 4.0 & 4.1)
+Generates standalone Python scripts AND ONNX runtime model bundles.
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from fastapi.responses import PlainTextResponse
+import asyncio
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from config import settings
 from database import get_db
-from models.orm_models import Project, Dataset, TrainingRun, ModelArtifact, Deployment
+from models.orm_models import Project, Dataset, TrainingRun, ModelArtifact, User
 from services.code_export_service import generate_python_script
-from schemas import ExportCodeResponse
+from services import auth_service, cv_service, ml_service, onnx_service
+import storage as s3
 
 router = APIRouter(prefix="/api/v1/export", tags=["Export"])
 
@@ -20,18 +24,16 @@ router = APIRouter(prefix="/api/v1/export", tags=["Export"])
 @router.get("/projects/{project_id}/python", response_class=PlainTextResponse)
 async def export_python_script(
     project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Export a complete, standalone Python script for the best trained model pipeline.
     The script can be run in any Python environment or Jupyter Notebook.
     """
-    # Load project
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
 
-    # Load the most recent completed training run
     runs_result = await db.execute(
         select(TrainingRun)
         .where(TrainingRun.project_id == project_id)
@@ -42,7 +44,6 @@ async def export_python_script(
     if not run:
         raise HTTPException(status_code=404, detail="No completed training run found. Train a model first.")
 
-    # Load best model artifact
     if not run.best_model_id:
         raise HTTPException(status_code=404, detail="No best model identified in this training run.")
 
@@ -50,7 +51,6 @@ async def export_python_script(
     if not best_model:
         raise HTTPException(status_code=404, detail="Best model artifact not found.")
 
-    # Load the raw dataset
     raw_dataset_result = await db.execute(
         select(Dataset)
         .where(Dataset.project_id == project_id)
@@ -59,7 +59,6 @@ async def export_python_script(
     )
     raw_dataset = raw_dataset_result.scalars().first()
 
-    # Load latest processed datasets (cleaning / feature engineering)
     clean_dataset_result = await db.execute(
         select(Dataset)
         .where(Dataset.project_id == project_id)
@@ -75,7 +74,6 @@ async def export_python_script(
         cleaning_steps = latest_processed.cleaning_log_json.get("steps", [])
         feature_steps = latest_processed.cleaning_log_json.get("feature_steps", [])
 
-    # Detect numeric and categorical columns from active profiled dataset
     profile_source = latest_processed if (latest_processed and latest_processed.profile_json) else raw_dataset
     numeric_cols = []
     categorical_cols = []
@@ -88,7 +86,6 @@ async def export_python_script(
                 elif col.get("type") in ("categorical", "text", "boolean"):
                     categorical_cols.append(col["name"])
 
-    # Generate the Python script
     script = generate_python_script(
         project_name=project.name,
         filename=raw_dataset.original_filename if raw_dataset else "dataset.csv",
@@ -109,4 +106,78 @@ async def export_python_script(
         content=script,
         media_type="text/plain",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/models/{artifact_id}/onnx")
+async def export_model_onnx(
+    artifact_id: str,
+    bundle: bool = Query(default=False, description="When true, returns a .zip bundle with model.onnx + metadata.json"),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Export a trained tabular or Vision model artifact to ONNX Runtime format (.onnx or .zip bundle)."""
+    artifact = await db.get(ModelArtifact, artifact_id)
+    if not artifact or not artifact.storage_key:
+        raise HTTPException(status_code=404, detail="Model artifact not found or has no serialized weights")
+    run = await db.get(TrainingRun, artifact.training_run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Parent training run not found")
+    project = await db.get(Project, run.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
+
+    # Check cached ONNX bytes first
+    onnx_bytes: Optional[bytes] = None
+    if artifact.onnx_storage_key:
+        try:
+            onnx_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.onnx_storage_key)
+        except Exception:
+            onnx_bytes = None
+
+    if onnx_bytes is None:
+        raw_model_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key)
+        try:
+            if artifact.artifact_format == "torch_state" or artifact.problem_type == "vision":
+                loaded = await asyncio.to_thread(cv_service.load_vision_checkpoint, raw_model_bytes)
+                onnx_bytes = await asyncio.to_thread(onnx_service.export_vision_model_to_onnx, loaded)
+            else:
+                pipeline = await asyncio.to_thread(ml_service.deserialize_pipeline, raw_model_bytes)
+                onnx_bytes = await asyncio.to_thread(
+                    onnx_service.export_sklearn_or_pytorch_tabular_to_onnx,
+                    pipeline,
+                    run.feature_columns or [],
+                )
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"ONNX export failed: {e}")
+
+        onnx_key = f"projects/{run.project_id}/models/{run.id}/{artifact.id}.onnx"
+        await asyncio.to_thread(s3.upload_file, onnx_bytes, settings.S3_BUCKET_MODELS, onnx_key)
+        artifact.onnx_storage_key = onnx_key
+        await db.flush()
+
+    safe_name = artifact.algorithm.lower().replace(" ", "_").replace("(", "").replace(")", "")
+    if bundle:
+        metadata = {
+            "artifact_id": artifact.id,
+            "algorithm": artifact.algorithm,
+            "framework": artifact.framework,
+            "problem_type": artifact.problem_type,
+            "feature_columns": run.feature_columns or [],
+            "target_column": run.target_column,
+            "target_classes": artifact.target_classes_json,
+            "metrics": artifact.metrics_json or {},
+        }
+        zip_bytes = onnx_service.build_onnx_bundle_zip(onnx_bytes, metadata)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}_onnx_bundle.zip"'},
+        )
+
+    return Response(
+        content=onnx_bytes,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.onnx"'},
     )

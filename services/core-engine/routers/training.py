@@ -1,25 +1,25 @@
 """
 AutoSage Core Engine — Training Router
-Handles AutoML training runs, experiment tracking, and model artifact storage.
+Handles AutoML training runs, Optuna HPO, MLflow tracking, Redis worker dispatch, and model artifact storage.
 """
 
 import uuid
 import asyncio
 import logging
+import pathlib
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 from typing import Optional, Set
 
-import pandas as pd
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 import database
 from database import get_db
-from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, utc_now
+from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, User, utc_now
 from schemas import TrainingRequest, ModelResultResponse
-from services import ml_service, explain_service
+from services import auth_service, ml_service, explain_service, quota_service
 from config import settings
 import storage as s3
 
@@ -55,6 +55,8 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
             is_best=a.is_best,
             is_overfit=a.is_overfit,
             training_history=a.training_history_json,
+            optuna_params=a.optuna_params_json,
+            mlflow_run_id=a.mlflow_run_id,
         ).model_dump()
         for a in artifacts
     ]
@@ -66,6 +68,7 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
         "featureColumns": run.feature_columns or [],
         "status": run.status,
         "error": run.error_message,
+        "mlflowRunId": run.mlflow_run_id,
         "models": model_responses,
         "leaderboard": run.leaderboard_json or [],
         "startedAt": run.started_at.isoformat() if run.started_at else None,
@@ -84,6 +87,8 @@ async def _execute_training_job(
     feature_columns: Optional[list],
     include_neural_network: bool = True,
     dl_epochs: int = 20,
+    enable_optuna: bool = False,
+    optuna_trials: int = 8,
 ):
     """Run AutoML asynchronously without blocking the API event loop."""
     async with database.AsyncSessionLocal() as db:
@@ -113,6 +118,8 @@ async def _execute_training_job(
                 project_id,
                 include_neural_network,
                 dl_epochs,
+                enable_optuna,
+                optuna_trials,
             )
 
             eval_split_bytes = result.pop("evalSplitBytes", None)
@@ -130,11 +137,13 @@ async def _execute_training_job(
 
             target_classes = result.get("targetClasses")
             best_model_db_id = None
+            total_fit_ms = 0.0
 
             for model_result in result["models"]:
                 if model_result["status"] != "trained":
                     continue
 
+                total_fit_ms += float(model_result.get("fitTimeMs", 0.0))
                 artifact_id = model_result["id"]
                 storage_key = None
                 pipeline_bytes = model_result.pop("pipelineBytes", None)
@@ -156,6 +165,8 @@ async def _execute_training_job(
                     framework=model_result.get("framework", "sklearn"),
                     artifact_format="joblib",
                     training_history_json=model_result.get("trainingHistory"),
+                    optuna_params_json=model_result.get("optunaParams"),
+                    mlflow_run_id=model_result.get("mlflowRunId"),
                     status=model_result["status"],
                     metrics_json=model_result["metrics"],
                     cv_score=model_result["cvScore"],
@@ -177,8 +188,16 @@ async def _execute_training_job(
             run.completed_at = utc_now()
             run.leaderboard_json = result["leaderboard"]
             run.best_model_id = best_model_db_id
+            run.mlflow_run_id = result.get("mlflowRunId")
             run.error_message = None
             project.updated_at = utc_now()
+            await quota_service.record_usage(
+                db,
+                project.org_id,
+                "training_minutes",
+                round(max(0.01, total_fit_ms / 60000.0), 4),
+                project_id=project_id,
+            )
             await db.commit()
         except Exception as e:
             logger.exception(f"Async training job {run_id} failed: {e}")
@@ -191,20 +210,34 @@ async def _execute_training_job(
                 await db.commit()
 
 
+def _try_enqueue_redis_job(payload: dict) -> bool:
+    if settings.WORKER_MODE != "redis":
+        return False
+    worker_dir = pathlib.Path(__file__).resolve().parents[2] / "ml-worker"
+    if worker_dir.exists() and str(worker_dir) not in sys.path:
+        sys.path.insert(0, str(worker_dir))
+    try:
+        from worker import enqueue_training_job
+        return enqueue_training_job(payload)
+    except Exception:
+        return False
+
+
 @router.post("/{project_id}/run", response_model=dict, status_code=status.HTTP_202_ACCEPTED)
 async def start_training_run(
     project_id: str,
     request: TrainingRequest,
     wait: bool = Query(default=False),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Queue a non-blocking AutoML training job (status: queued -> running -> completed | failed).
-    Returns immediately with run ID for polling via GET /api/v1/training/runs/{run_id}.
+    Supports inline execution or out-of-process Redis ml-worker dispatch.
     """
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
+    await quota_service.enforce_quota(db, project.org_id, "training_runs")
 
     if request.problem_type != "clustering" and not request.target_column:
         raise HTTPException(status_code=422, detail="target_column is required for supervised learning")
@@ -223,49 +256,83 @@ async def start_training_run(
         feature_columns=request.feature_columns,
         test_size=request.test_size,
         cv_folds=request.cv_folds,
+        config_json={
+            "include_neural_network": request.include_neural_network,
+            "dl_epochs": request.dl_epochs,
+            "enable_optuna": request.enable_optuna,
+            "optuna_trials": request.optuna_trials,
+        },
         status="queued",
         started_at=utc_now(),
     )
     db.add(run)
+    await quota_service.record_usage(db, project.org_id, "training_runs", 1, project_id=project_id)
     await db.commit()
 
-    task = asyncio.create_task(
-        _execute_training_job(
-            run_id=run_id,
-            dataset_id=dataset.id,
-            project_id=project_id,
-            target_column=request.target_column,
-            problem_type=request.problem_type,
-            test_size=request.test_size,
-            cv_folds=request.cv_folds,
-            feature_columns=request.feature_columns,
-            include_neural_network=request.include_neural_network,
-            dl_epochs=request.dl_epochs,
-        )
-    )
-    _ACTIVE_TASKS.add(task)
-    task.add_done_callback(_ACTIVE_TASKS.discard)
+    dispatched_redis = False
+    if not wait:
+        dispatched_redis = _try_enqueue_redis_job({
+            "type": "tabular_train",
+            "run_id": run_id,
+            "dataset_id": dataset.id,
+            "project_id": project_id,
+            "target_column": request.target_column,
+            "problem_type": request.problem_type,
+            "test_size": request.test_size,
+            "cv_folds": request.cv_folds,
+            "feature_columns": request.feature_columns,
+            "include_neural_network": request.include_neural_network,
+            "dl_epochs": request.dl_epochs,
+            "enable_optuna": request.enable_optuna,
+            "optuna_trials": request.optuna_trials,
+        })
 
-    if wait:
-        await task
-        async with database.AsyncSessionLocal() as poll_db:
-            finished = await poll_db.get(TrainingRun, run_id)
-            if finished and finished.status == "failed":
-                raise HTTPException(status_code=500, detail=f"AutoML training failed: {finished.error_message}")
-            arts_res = await poll_db.execute(
-                select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
+    if not dispatched_redis:
+        task = asyncio.create_task(
+            _execute_training_job(
+                run_id=run_id,
+                dataset_id=dataset.id,
+                project_id=project_id,
+                target_column=request.target_column,
+                problem_type=request.problem_type,
+                test_size=request.test_size,
+                cv_folds=request.cv_folds,
+                feature_columns=request.feature_columns,
+                include_neural_network=request.include_neural_network,
+                dl_epochs=request.dl_epochs,
+                enable_optuna=request.enable_optuna,
+                optuna_trials=request.optuna_trials,
             )
-            return _serialize_training_run(finished, arts_res.scalars().all())
+        )
+        _ACTIVE_TASKS.add(task)
+        task.add_done_callback(_ACTIVE_TASKS.discard)
+
+        if wait:
+            await task
+            async with database.AsyncSessionLocal() as poll_db:
+                finished = await poll_db.get(TrainingRun, run_id)
+                if finished and finished.status == "failed":
+                    raise HTTPException(status_code=500, detail=f"AutoML training failed: {finished.error_message}")
+                arts_res = await poll_db.execute(
+                    select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
+                )
+                return _serialize_training_run(finished, arts_res.scalars().all())
 
     return _serialize_training_run(run, [])
 
 
 @router.get("/runs/{run_id}", response_model=dict)
-async def get_training_run(run_id: str, db: AsyncSession = Depends(get_db)):
+async def get_training_run(
+    run_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Poll the status and trained models of an async training run."""
     run = await db.get(TrainingRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Training run not found")
+    project = await db.get(Project, run.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
     arts_res = await db.execute(
         select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
     )
@@ -273,8 +340,14 @@ async def get_training_run(run_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/{project_id}/runs")
-async def list_training_runs(project_id: str, db: AsyncSession = Depends(get_db)):
+async def list_training_runs(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """List all training runs for a project."""
+    project = await db.get(Project, project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
     result = await db.execute(
         select(TrainingRun).where(TrainingRun.project_id == project_id)
         .order_by(TrainingRun.started_at.desc())
@@ -288,12 +361,15 @@ async def list_training_runs(project_id: str, db: AsyncSession = Depends(get_db)
 async def explain_model(
     run_id: str,
     model_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Compute real SHAP, permutation importance, ROC/PR/CM, and residuals from the serialized model."""
     run = await db.get(TrainingRun, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Training run not found")
+    project = await db.get(Project, run.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     artifact = await db.get(ModelArtifact, model_id)
     if not artifact or artifact.training_run_id != run_id:
@@ -324,7 +400,6 @@ async def explain_model(
         y_test = eval_split["y_test"]
         target_classes = eval_split.get("target_classes") or artifact.target_classes_json
     except Exception:
-        # Rebuild evaluation frame from dataset if split file missing
         dataset = await db.get(Dataset, run.dataset_id) if run.dataset_id else None
         if not dataset:
             raise HTTPException(status_code=404, detail="Evaluation data not found for this model")
@@ -351,11 +426,6 @@ async def explain_model(
     return explain_payload
 
 
-# ============================================================
-# HELPER
-# ============================================================
-
 async def _load_df(dataset: Dataset):
-    """Load Polars DataFrame from storage for a Dataset record with local fallback support."""
     from routers.datasets import _load_dataset_df
     return await _load_dataset_df(dataset)
