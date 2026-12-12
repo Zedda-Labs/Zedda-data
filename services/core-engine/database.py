@@ -19,11 +19,9 @@ _engine_kwargs = {
 }
 
 if _is_sqlite:
-    # SQLite can only handle one writer at a time — use StaticPool to reuse the same connection
     _engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
     _engine_kwargs["poolclass"] = StaticPool
 
-# Create async engine
 engine = create_async_engine(
     settings.DATABASE_URL,
     **_engine_kwargs,
@@ -36,7 +34,6 @@ if _is_sqlite:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
-# Session factory
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -52,10 +49,6 @@ class Base(DeclarativeBase):
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     FastAPI dependency — yields an async DB session per request.
-    Usage:
-        @router.get("/example")
-        async def example(db: AsyncSession = Depends(get_db)):
-            ...
     """
     async with AsyncSessionLocal() as session:
         try:
@@ -83,6 +76,14 @@ async def create_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         if _is_sqlite:
+            await _ensure_sqlite_columns(conn, "users", {
+                "role": "VARCHAR DEFAULT 'admin'",
+            })
+            await _ensure_sqlite_columns(conn, "organizations", {
+                "slug": "VARCHAR",
+                "plan_tier": "VARCHAR DEFAULT 'free'",
+                "owner_id": "VARCHAR",
+            })
             await _ensure_sqlite_columns(conn, "datasets", {
                 "modality": "VARCHAR DEFAULT 'tabular'",
                 "metadata_json": "JSON",
@@ -93,9 +94,12 @@ async def create_tables():
                 "framework": "VARCHAR DEFAULT 'sklearn'",
                 "artifact_format": "VARCHAR DEFAULT 'joblib'",
                 "training_history_json": "JSON",
+                "onnx_storage_key": "VARCHAR",
+                "optuna_params_json": "JSON",
             })
             await _ensure_sqlite_columns(conn, "training_runs", {
                 "error_message": "TEXT",
+                "config_json": "JSON",
             })
             await _ensure_sqlite_columns(conn, "deployments", {
                 "stage": "VARCHAR DEFAULT 'production'",

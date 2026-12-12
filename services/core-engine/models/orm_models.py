@@ -1,12 +1,12 @@
 """
 AutoSage Core Engine — SQLAlchemy Database Models
-All persistent entities for the AutoSage PaaS.
+All persistent entities for the AutoSage Multi-Tenant SaaS & Enterprise AI Platform.
 """
 
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Integer, Float, Boolean, DateTime, Text, JSON, ForeignKey,
+    Column, String, Integer, Float, Boolean, DateTime, Text, JSON, ForeignKey, UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from database import Base
@@ -22,7 +22,7 @@ def utc_now() -> datetime:
 
 
 # ============================================================
-# USER & ORGANIZATION
+# USER, ORGANIZATION & MULTI-TENANT RBAC
 # ============================================================
 
 class User(Base):
@@ -32,6 +32,7 @@ class User(Base):
     email = Column(String, unique=True, nullable=False, index=True)
     name = Column(String, nullable=True)
     hashed_password = Column(String, nullable=True)
+    role = Column(String, default="admin")  # admin, data_scientist, analyst, viewer
     api_key = Column(String, unique=True, nullable=True, index=True)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True)
     is_active = Column(Boolean, default=True)
@@ -39,6 +40,7 @@ class User(Base):
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     org = relationship("Organization", back_populates="users")
+    memberships = relationship("OrgMembership", back_populates="user", cascade="all, delete-orphan")
     projects = relationship("Project", back_populates="owner")
 
 
@@ -47,10 +49,79 @@ class Organization(Base):
 
     id = Column(String, primary_key=True, default=generate_uuid)
     name = Column(String, nullable=False)
+    slug = Column(String, unique=True, nullable=True, index=True)
+    plan_tier = Column(String, default="free")  # free, pro, enterprise
+    owner_id = Column(String, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
     users = relationship("User", back_populates="org")
+    memberships = relationship("OrgMembership", back_populates="org", cascade="all, delete-orphan")
     projects = relationship("Project", back_populates="org")
+    subscriptions = relationship("OrgSubscription", back_populates="org", cascade="all, delete-orphan")
+
+
+class OrgMembership(Base):
+    __tablename__ = "org_memberships"
+    __table_args__ = (UniqueConstraint("user_id", "org_id", name="uq_user_org_membership"),)
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    user_id = Column(String, ForeignKey("users.id"), nullable=False, index=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=False, index=True)
+    role = Column(String, default="data_scientist")  # admin, data_scientist, analyst, viewer
+    created_at = Column(DateTime, default=utc_now)
+
+    user = relationship("User", back_populates="memberships")
+    org = relationship("Organization", back_populates="memberships")
+
+
+# ============================================================
+# SAAS PLANS, SUBSCRIPTIONS & USAGE METERING (Task 3.2)
+# ============================================================
+
+class PlanTier(Base):
+    __tablename__ = "plan_tiers"
+
+    id = Column(String, primary_key=True)  # free, pro, enterprise
+    name = Column(String, nullable=False)
+    price_monthly_usd = Column(Float, default=0.0)
+    max_csv_size_mb = Column(Integer, default=10)
+    max_concurrent_deployments = Column(Integer, default=2)
+    max_monthly_training_runs = Column(Integer, default=10)
+    max_monthly_predictions = Column(Integer, default=5000)
+    max_monthly_bi_queries = Column(Integer, default=200)
+    max_monthly_llm_tokens = Column(Integer, default=100000)
+    features_json = Column(JSON, nullable=True)
+
+
+class OrgSubscription(Base):
+    __tablename__ = "org_subscriptions"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=False, unique=True, index=True)
+    plan_id = Column(String, ForeignKey("plan_tiers.id"), nullable=False, default="free")
+    status = Column(String, default="active")  # active, past_due, canceled
+    billing_provider = Column(String, default="manual")  # manual, stripe, lemonsqueezy
+    external_customer_id = Column(String, nullable=True)
+    external_subscription_id = Column(String, nullable=True)
+    current_period_start = Column(DateTime, default=utc_now)
+    current_period_end = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    org = relationship("Organization", back_populates="subscriptions")
+
+
+class UsageLedger(Base):
+    __tablename__ = "usage_ledgers"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=False, index=True)
+    project_id = Column(String, nullable=True, index=True)
+    period_ym = Column(String, nullable=False, index=True)  # YYYY-MM
+    metric = Column(String, nullable=False, index=True)     # rows_ingested, training_minutes, training_runs, predictions, bi_queries, active_deployments, llm_tokens
+    quantity = Column(Float, default=0.0)
+    metadata_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
 
 
 # ============================================================
@@ -65,7 +136,7 @@ class Project(Base):
     description = Column(Text, nullable=True)
     current_stage = Column(String, default="source")
     owner_id = Column(String, ForeignKey("users.id"), nullable=True)
-    org_id = Column(String, ForeignKey("organizations.id"), nullable=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
@@ -77,10 +148,12 @@ class Project(Base):
     registered_models = relationship("RegisteredModel", back_populates="project", cascade="all, delete-orphan")
     bi_dashboards = relationship("BIDashboard", back_populates="project", cascade="all, delete-orphan")
     audit_logs = relationship("GovernanceAuditLog", back_populates="project", cascade="all, delete-orphan")
+    data_connections = relationship("DataConnection", back_populates="project", cascade="all, delete-orphan")
+    scheduled_jobs = relationship("ScheduledJob", back_populates="project", cascade="all, delete-orphan")
 
 
 # ============================================================
-# DATASET
+# DATASET & EXTERNAL DATA CONNECTORS (Task 3.3)
 # ============================================================
 
 class Dataset(Base):
@@ -99,10 +172,26 @@ class Dataset(Base):
     storage_key = Column(String, nullable=True)     # S3/MinIO object key
     profile_json = Column(JSON, nullable=True)      # Full profiling results
     cleaning_log_json = Column(JSON, nullable=True) # Applied cleaning steps
-    metadata_json = Column(JSON, nullable=True)     # Vision / multi-table metadata
+    metadata_json = Column(JSON, nullable=True)     # Vision / multi-table / connector metadata
     created_at = Column(DateTime, default=utc_now)
 
     project = relationship("Project", back_populates="datasets")
+
+
+class DataConnection(Base):
+    __tablename__ = "data_connections"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True)
+    name = Column(String, nullable=False)
+    connector_type = Column(String, nullable=False)  # postgres, mysql, sqlite, s3_parquet, http_csv
+    encrypted_config = Column(Text, nullable=False)
+    last_tested_at = Column(DateTime, nullable=True)
+    last_status = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    project = relationship("Project", back_populates="data_connections")
 
 
 # ============================================================
@@ -116,15 +205,16 @@ class TrainingRun(Base):
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
     dataset_id = Column(String, ForeignKey("datasets.id"), nullable=True)
     mlflow_run_id = Column(String, nullable=True)
-    problem_type = Column(String, nullable=False)    # classification, regression, clustering
+    problem_type = Column(String, nullable=False)    # classification, regression, clustering, vision
     target_column = Column(String, nullable=True)
     feature_columns = Column(JSON, nullable=True)
     test_size = Column(Float, default=0.2)
     cv_folds = Column(Integer, default=5)
-    status = Column(String, default="running")       # running, completed, failed
+    status = Column(String, default="running")       # queued, running, completed, failed
     leaderboard_json = Column(JSON, nullable=True)
     best_model_id = Column(String, nullable=True)
     error_message = Column(Text, nullable=True)
+    config_json = Column(JSON, nullable=True)       # Optuna, architecture, worker metadata
     started_at = Column(DateTime, default=utc_now)
     completed_at = Column(DateTime, nullable=True)
 
@@ -150,9 +240,11 @@ class ModelArtifact(Base):
     is_best = Column(Boolean, default=False)
     is_overfit = Column(Boolean, default=False)
     storage_key = Column(String, nullable=True)      # S3/MinIO key for .joblib or .pt pipeline
+    onnx_storage_key = Column(String, nullable=True) # S3/MinIO key for .onnx model
     framework = Column(String, default="sklearn")    # sklearn, lightgbm, xgboost, pytorch, torchvision, custom
     artifact_format = Column(String, default="joblib")  # joblib, torch_state, json
     training_history_json = Column(JSON, nullable=True) # Per-epoch loss/accuracy history for DL/CV
+    optuna_params_json = Column(JSON, nullable=True)
     target_classes_json = Column(JSON, nullable=True)
     explainability_json = Column(JSON, nullable=True)
     mlflow_run_id = Column(String, nullable=True)
@@ -235,6 +327,32 @@ class DriftReport(Base):
 
 
 # ============================================================
+# RECURRING SCHEDULER JOBS (Task 3.4)
+# ============================================================
+
+class ScheduledJob(Base):
+    __tablename__ = "scheduled_jobs"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
+    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=True)
+    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=True)
+    name = Column(String, nullable=False)
+    job_type = Column(String, default="drift_retrain")  # drift_retrain, connector_sync
+    interval_minutes = Column(Integer, default=60)
+    psi_threshold = Column(Float, default=0.2)
+    auto_register_staging = Column(Boolean, default=True)
+    enabled = Column(Boolean, default=True)
+    last_run_at = Column(DateTime, nullable=True)
+    next_run_at = Column(DateTime, nullable=True)
+    last_status = Column(String, nullable=True)
+    last_result_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    project = relationship("Project", back_populates="scheduled_jobs")
+
+
+# ============================================================
 # MODEL GOVERNANCE REGISTRY & AUDIT LOGS
 # ============================================================
 
@@ -245,7 +363,7 @@ class RegisteredModel(Base):
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
     name = Column(String, nullable=False)
     description = Column(Text, nullable=True)
-    model_type = Column(String, default="tabular_ml")  # tabular_ml, tabular_dl, vision_cnn, sdk_custom
+    model_type = Column(String, default="tabular_ml")  # tabular_ml, tabular_dl, vision_cnn, vision_detector, sdk_custom
     current_staging_version_id = Column(String, nullable=True)
     current_production_version_id = Column(String, nullable=True)
     created_at = Column(DateTime, default=utc_now)
@@ -287,9 +405,9 @@ class GovernanceAuditLog(Base):
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
-    entity_type = Column(String, nullable=False)     # model_version, deployment, training_run
+    entity_type = Column(String, nullable=False)     # model_version, deployment, training_run, llm_security, scheduler
     entity_id = Column(String, nullable=False)
-    action = Column(String, nullable=False)          # registered, approved, promoted_staging, promoted_production, archived, rollback, feedback_logged
+    action = Column(String, nullable=False)
     actor = Column(String, default="system")
     from_stage = Column(String, nullable=True)
     to_stage = Column(String, nullable=True)
@@ -310,8 +428,79 @@ class BIDashboard(Base):
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
     name = Column(String, nullable=False)
     description = Column(Text, nullable=True)
-    layout_json = Column(JSON, nullable=False)       # Saved widgets, slicers, theme settings
+    layout_json = Column(JSON, nullable=False)
     created_at = Column(DateTime, default=utc_now)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     project = relationship("Project", back_populates="bi_dashboards")
+
+
+# ============================================================
+# LLM OPS GATEWAY, COST INTELLIGENCE & AI SECURITY / EVALS (Tasks 4.2, 4.3)
+# ============================================================
+
+class OrgProviderKey(Base):
+    __tablename__ = "org_provider_keys"
+    __table_args__ = (UniqueConstraint("org_id", "provider", name="uq_org_provider_key"),)
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    provider = Column(String, nullable=False)  # openai, anthropic, gemini, groq, ollama
+    encrypted_api_key = Column(Text, nullable=False)
+    base_url = Column(String, nullable=True)
+    default_model = Column(String, nullable=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class OrgLLMBudget(Base):
+    __tablename__ = "org_llm_budgets"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, unique=True, index=True)
+    monthly_budget_usd = Column(Float, default=50.0)
+    alert_threshold_pct = Column(Float, default=80.0)
+    hard_cap_enabled = Column(Boolean, default=True)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+
+class LLMRequestLog(Base):
+    __tablename__ = "llm_request_logs"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    project_id = Column(String, nullable=True, index=True)
+    user_id = Column(String, nullable=True)
+    provider = Column(String, nullable=False)
+    model = Column(String, nullable=False)
+    prompt_tokens = Column(Integer, default=0)
+    completion_tokens = Column(Integer, default=0)
+    total_tokens = Column(Integer, default=0)
+    estimated_cost_usd = Column(Float, default=0.0)
+    latency_ms = Column(Float, default=0.0)
+    status = Column(String, default="success")  # success, blocked_security, blocked_budget, error
+    security_flags_json = Column(JSON, nullable=True)
+    prompt_preview = Column(Text, nullable=True)
+    response_preview = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+
+class LLMEvalRun(Base):
+    __tablename__ = "llm_eval_runs"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, nullable=True, index=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    provider = Column(String, default="openai")
+    model = Column(String, default="gpt-4o-mini")
+    total_cases = Column(Integer, default=0)
+    exact_match_rate = Column(Float, default=0.0)
+    avg_semantic_similarity = Column(Float, default=0.0)
+    p95_latency_ms = Column(Float, default=0.0)
+    total_cost_usd = Column(Float, default=0.0)
+    status = Column(String, default="completed")
+    results_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)

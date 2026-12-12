@@ -9,13 +9,18 @@ from datetime import datetime
 
 
 # ============================================================
-# AUTH
+# AUTH & MULTI-TENANT RBAC (Task 3.1)
 # ============================================================
+
+VALID_ROLES = ("admin", "data_scientist", "analyst", "viewer")
+
 
 class UserRegisterRequest(BaseModel):
     email: EmailStr
     name: Optional[str] = None
     password: str = Field(..., min_length=8)
+    org_name: Optional[str] = Field(default=None, max_length=200)
+    role: str = Field(default="admin", pattern="^(admin|data_scientist|analyst|viewer)$")
 
 
 class UserLoginRequest(BaseModel):
@@ -28,6 +33,103 @@ class TokenResponse(BaseModel):
     token_type: str = "bearer"
     user_id: str
     email: str
+    name: Optional[str] = None
+    role: str = "admin"
+    org_id: Optional[str] = None
+    org_name: Optional[str] = None
+    api_key: Optional[str] = None
+    plan_tier: str = "free"
+
+
+class OrgInviteRequest(BaseModel):
+    email: EmailStr
+    name: Optional[str] = None
+    role: str = Field(default="data_scientist", pattern="^(admin|data_scientist|analyst|viewer)$")
+    password: Optional[str] = Field(default=None, min_length=8)
+
+
+class OrgSwitchRequest(BaseModel):
+    org_id: str
+
+
+class UserMeResponse(BaseModel):
+    user_id: str
+    email: str
+    name: Optional[str] = None
+    role: str
+    org_id: Optional[str] = None
+    org_name: Optional[str] = None
+    plan_tier: str = "free"
+    api_key: Optional[str] = None
+    organizations: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+# ============================================================
+# BILLING & QUOTAS (Task 3.2)
+# ============================================================
+
+class CheckoutRequest(BaseModel):
+    plan_id: str = Field(..., pattern="^(free|pro|enterprise)$")
+    provider: str = Field(default="stripe", pattern="^(stripe|lemonsqueezy|manual)$")
+    success_url: Optional[str] = None
+    cancel_url: Optional[str] = None
+
+
+class PlanUpgradeRequest(BaseModel):
+    plan_id: str = Field(..., pattern="^(free|pro|enterprise)$")
+    provider: str = Field(default="manual", pattern="^(stripe|lemonsqueezy|manual)$")
+
+
+class BillingWebhookRequest(BaseModel):
+    provider: str = Field(default="stripe", pattern="^(stripe|lemonsqueezy)$")
+    event_type: str = "checkout.session.completed"
+    org_id: str
+    plan_id: str = Field(..., pattern="^(free|pro|enterprise)$")
+    external_customer_id: Optional[str] = None
+    external_subscription_id: Optional[str] = None
+
+
+# ============================================================
+# EXTERNAL DATA CONNECTORS (Task 3.3)
+# ============================================================
+
+class DataConnectionCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    connector_type: str = Field(..., pattern="^(postgres|mysql|sqlite|s3_parquet|http_csv)$")
+    config: Dict[str, Any] = Field(default_factory=dict)
+    test_before_save: bool = True
+
+
+class DataConnectionPreviewRequest(BaseModel):
+    sql_or_table: str = Field(..., min_length=1, max_length=4000)
+    limit: int = Field(default=50, ge=1, le=500)
+
+
+class DataConnectionImportRequest(BaseModel):
+    sql_or_table: str = Field(..., min_length=1, max_length=4000)
+    dataset_name: Optional[str] = Field(default=None, max_length=200)
+
+
+# ============================================================
+# RECURRING SCHEDULER (Task 3.4)
+# ============================================================
+
+class ScheduledJobCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    deployment_id: Optional[str] = None
+    dataset_id: Optional[str] = None
+    job_type: str = Field(default="drift_retrain", pattern="^(drift_retrain|connector_sync)$")
+    interval_minutes: int = Field(default=60, ge=1, le=43200)
+    psi_threshold: float = Field(default=0.2, ge=0.01, le=5.0)
+    auto_register_staging: bool = True
+    enabled: bool = True
+
+
+class ScheduledJobUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    interval_minutes: Optional[int] = Field(default=None, ge=1, le=43200)
+    psi_threshold: Optional[float] = Field(default=None, ge=0.01, le=5.0)
+    auto_register_staging: Optional[bool] = None
 
 
 # ============================================================
@@ -51,6 +153,8 @@ class ProjectResponse(BaseModel):
     name: str
     description: Optional[str]
     current_stage: str
+    org_id: Optional[str] = None
+    owner_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
@@ -151,7 +255,7 @@ class FeatureEngineeringResponse(BaseModel):
 
 
 # ============================================================
-# TRAINING
+# TRAINING (Updated for Tasks 4.0 & 4.1)
 # ============================================================
 
 class TrainingRequest(BaseModel):
@@ -163,14 +267,22 @@ class TrainingRequest(BaseModel):
     feature_columns: Optional[List[str]] = None
     include_neural_network: bool = True
     dl_epochs: int = Field(default=20, ge=3, le=100)
+    enable_optuna: bool = False
+    optuna_trials: int = Field(default=8, ge=3, le=50)
 
 
 class VisionTrainRequest(BaseModel):
     dataset_id: str
     epochs: int = Field(default=12, ge=3, le=50)
-    image_size: int = Field(default=48, ge=24, le=128)
+    image_size: int = Field(default=48, ge=24, le=224)
     learning_rate: float = Field(default=0.003, gt=0.00001, le=0.1)
     test_size: float = Field(default=0.2, ge=0.1, le=0.4)
+    architecture: str = Field(
+        default="compact_cnn",
+        pattern="^(compact_cnn|resnet18|mobilenet_v3_small|yolo_detector)$",
+    )
+    pretrained: bool = True
+    task_type: str = Field(default="classification", pattern="^(classification|object_detection)$")
 
 
 class ModelResultResponse(BaseModel):
@@ -189,6 +301,8 @@ class ModelResultResponse(BaseModel):
     is_best: bool
     is_overfit: bool
     training_history: Optional[List[Dict[str, Any]]] = None
+    optuna_params: Optional[Dict[str, Any]] = None
+    mlflow_run_id: Optional[str] = None
 
 
 class TrainingRunResponse(BaseModel):
@@ -375,3 +489,59 @@ class SDKRunUpdateRequest(BaseModel):
     register_model_name: Optional[str] = None
     stage: Optional[str] = Field(default=None, pattern="^(draft|staging|production)$")
     error_message: Optional[str] = None
+
+
+# ============================================================
+# LLM OPS GATEWAY, COST INTELLIGENCE & AI SECURITY / EVALS (Tasks 4.2 & 4.3)
+# ============================================================
+
+class LLMChatMessage(BaseModel):
+    role: str
+    content: str
+
+
+class LLMChatCompletionRequest(BaseModel):
+    provider: str = Field(default="openai", pattern="^(openai|anthropic|gemini|groq|ollama)$")
+    model: str = Field(default="gpt-4o-mini")
+    messages: List[LLMChatMessage]
+    temperature: float = Field(default=0.3, ge=0.0, le=2.0)
+    max_tokens: Optional[int] = Field(default=512, ge=1, le=32768)
+    project_id: Optional[str] = None
+    redact_pii: bool = True
+    block_injections: bool = True
+    simulate_if_unconfigured: bool = False
+
+
+class OrgProviderKeyRequest(BaseModel):
+    provider: str = Field(..., pattern="^(openai|anthropic|gemini|groq|ollama)$")
+    api_key: str = Field(default="")
+    base_url: Optional[str] = None
+    default_model: Optional[str] = None
+
+
+class OrgLLMBudgetUpdateRequest(BaseModel):
+    monthly_budget_usd: float = Field(..., ge=0.0, le=1000000.0)
+    alert_threshold_pct: float = Field(default=80.0, ge=1.0, le=100.0)
+    hard_cap_enabled: bool = True
+
+
+class AISecurityScanRequest(BaseModel):
+    text: str
+    redact_pii: bool = True
+    scan_injection: bool = True
+
+
+class LLMEvalCaseInput(BaseModel):
+    prompt: str
+    expected_output: str
+    reference_context: Optional[str] = None
+    actual_output: Optional[str] = None
+
+
+class LLMEvalRunRequest(BaseModel):
+    name: str = Field(default="Prompt & RAG Evaluation", min_length=1, max_length=200)
+    project_id: Optional[str] = None
+    provider: str = Field(default="openai", pattern="^(openai|anthropic|gemini|groq|ollama)$")
+    model: str = Field(default="gpt-4o-mini")
+    cases: List[LLMEvalCaseInput] = Field(..., min_length=1)
+    use_gateway: bool = False
