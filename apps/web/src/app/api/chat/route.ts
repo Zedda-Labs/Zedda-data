@@ -33,6 +33,39 @@ export async function POST(req: NextRequest) {
     // Add current question
     messages.push({ role: 'user', content: question });
 
+    // 0. Route through AutoSage Core Engine LLM Gateway when available (cost + security tracking)
+    const coreEngineUrl = (process.env.CORE_ENGINE_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/$/, '');
+    const authHeader = req.headers.get('authorization');
+    if (coreEngineUrl) {
+      try {
+        const gwHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (authHeader) gwHeaders['Authorization'] = authHeader;
+        const gwRes = await fetch(`${coreEngineUrl}/api/v1/llm/chat/completions`, {
+          method: 'POST',
+          headers: gwHeaders,
+          body: JSON.stringify({
+            provider: (process.env.LLM_PROVIDER || 'openai').trim(),
+            model: (process.env.LLM_MODEL || process.env.OPENAI_MODEL || 'gpt-4o-mini').trim(),
+            messages,
+            temperature: 0.3,
+            project_id: context?.projectId,
+            redact_pii: true,
+            block_injections: true,
+            simulate_if_unconfigured: false,
+          }),
+        });
+        if (gwRes.ok) {
+          const gwData = await gwRes.json();
+          const content = gwData?.choices?.[0]?.message?.content;
+          if (content) {
+            return NextResponse.json({ response: content, source: 'llm_gateway', telemetry: gwData.telemetry, success: true });
+          }
+        }
+      } catch {
+        // fallback to direct OpenAI-compatible check below
+      }
+    }
+
     // 1. Standard OpenAI-compatible provider (OpenAI, Ollama, vLLM, Groq, OpenRouter, etc.)
     const baseUrl = (process.env.LLM_BASE_URL || process.env.OPENAI_BASE_URL || '').trim().replace(/\/$/, '');
     const apiKey = (process.env.OPENAI_API_KEY || process.env.LLM_API_KEY || '').trim();
