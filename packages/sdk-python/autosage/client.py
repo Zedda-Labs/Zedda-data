@@ -5,7 +5,12 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 from autosage.exceptions import AutoSageAPIError, GovernanceGateError
-from autosage.models import PredictionResult, RegistrySummary
+from autosage.models import (
+    PipelineExecutionResult,
+    PredictionResult,
+    RegistrySummary,
+)
+from autosage.pipeline import PipelineWrapper
 
 
 class SDKRun:
@@ -327,3 +332,34 @@ class AutoSageClient:
         if params:
             run._params.update(params)
         return run
+
+    def run_pipeline(
+        self,
+        pipe_fn: PipelineWrapper,
+        *args: Any,
+        project_id: Optional[str] = None,
+        use_cache: Optional[bool] = None,
+        **kwargs: Any,
+    ) -> PipelineExecutionResult:
+        """Execute a @pipeline function and persist its step DAG & cache telemetry to AutoSage."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        bound = pipe_fn.with_options(client=self, project_id=pid, use_cache=use_cache)
+        output, persisted = bound._execute(*args, **kwargs)
+        return PipelineExecutionResult.from_dict(persisted, output=output)
+
+    def get_lineage(self, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Fetch full ZenML-style artifact & pipeline DAG lineage for a project."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        return self._request("GET", f"/api/v1/projects/{pid}/lineage")
+
+    def list_pipelines(self, project_id: Optional[str] = None) -> List[PipelineExecutionResult]:
+        """List recorded @pipeline runs for a project."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        rows = self._request("GET", f"/api/v1/projects/{pid}/pipelines")
+        return [PipelineExecutionResult.from_dict(r) for r in rows]

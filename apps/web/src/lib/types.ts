@@ -580,3 +580,70 @@ export interface BIDashboardConfig {
   };
   updatedAt: string;
 }
+
+export interface LineageNode {
+  id: string;
+  entityId: string;
+  kind: string;
+  nodeType: string;
+  label: string;
+  status: string;
+  metrics: Record<string, unknown>;
+  createdAt?: string | null;
+}
+
+export interface LineageEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+}
+
+export interface LineageTimelineEvent {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+  durationMs: number;
+  cacheHit: boolean;
+  createdAt?: string | null;
+}
+
+export interface ProjectLineage {
+  project_id: string;
+  nodes: LineageNode[];
+  edges: LineageEdge[];
+  timeline: LineageTimelineEvent[];
+  summary: Record<string, number>;
+}
+
+export interface PipelineStepRecord {
+  id: string;
+  pipeline_run_id: string;
+  step_name: string;
+  execution_order: number;
+  status: string;
+  cache_key?: string | null;
+  cache_hit: boolean;
+  duration_ms: number;
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  upstream_step_ids: string[];
+  error_message?: string | null;
+  created_at?: string | null;
+}
+
+export interface PipelineRunRecord {
+  id: string;
+  project_id: string;
+  name: string;
+  status: string;
+  cache_enabled: boolean;
+  duration_ms: number;
+  git_commit?: string | null;
+  params: Record<string, unknown>;
+  env_snapshot: Record<string, unknown>;
+  created_at?: string | null;
+  completed_at?: string | null;
+  steps: PipelineStepRecord[];
+}

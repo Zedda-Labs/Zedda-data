@@ -42,3 +42,59 @@ class RegistrySummary:
     registered_models: List[Dict[str, Any]] = field(default_factory=list)
     audit_logs: List[Dict[str, Any]] = field(default_factory=list)
     feedback_summary: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PipelineStepResult:
+    id: str
+    step_name: str
+    execution_order: int = 0
+    status: str = "completed"
+    cache_key: Optional[str] = None
+    cache_hit: bool = False
+    duration_ms: float = 0.0
+    inputs: Dict[str, Any] = field(default_factory=dict)
+    outputs: Dict[str, Any] = field(default_factory=dict)
+    upstream_step_ids: List[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "PipelineStepResult":
+        return cls(
+            id=data.get("id", ""),
+            step_name=data.get("step_name", ""),
+            execution_order=int(data.get("execution_order", 0) or 0),
+            status=data.get("status", "completed"),
+            cache_key=data.get("cache_key"),
+            cache_hit=bool(data.get("cache_hit", False)),
+            duration_ms=float(data.get("duration_ms", 0.0) or 0.0),
+            inputs=data.get("inputs") or {},
+            outputs=data.get("outputs") or {},
+            upstream_step_ids=list(data.get("upstream_step_ids") or []),
+        )
+
+
+@dataclass
+class PipelineExecutionResult:
+    run_id: str
+    project_id: str
+    name: str
+    status: str
+    duration_ms: float = 0.0
+    cache_enabled: bool = True
+    steps: List[PipelineStepResult] = field(default_factory=list)
+    output: Any = None
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any], output: Any = None) -> "PipelineExecutionResult":
+        return cls(
+            run_id=data.get("id", ""),
+            project_id=data.get("project_id", ""),
+            name=data.get("name", ""),
+            status=data.get("status", "completed"),
+            duration_ms=float(data.get("duration_ms", 0.0) or 0.0),
+            cache_enabled=bool(data.get("cache_enabled", True)),
+            steps=[PipelineStepResult.from_dict(s) for s in (data.get("steps") or [])],
+            output=output,
+            raw=data,
+        )

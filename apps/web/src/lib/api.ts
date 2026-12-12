@@ -1,4 +1,4 @@
-import type { DatasetProfile, ExplainabilityResult } from "./types";
+import type { DatasetProfile, ExplainabilityResult, PipelineRunRecord, ProjectLineage } from "./types";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
@@ -537,4 +537,12 @@ export async function predictVisionImage(
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
   });
+}
+
+export async function fetchProjectLineage(projectId: string): Promise<ProjectLineage> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/lineage`);
+}
+
+export async function fetchProjectPipelines(projectId: string): Promise<PipelineRunRecord[]> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/pipelines`);
 }

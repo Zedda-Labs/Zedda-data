@@ -384,6 +384,8 @@ async def delete_project(
         PredictionFeedback,
         BIDashboard,
         StepExecutionCache,
+        PipelineRun,
+        PipelineStepRun,
     )
 
     # Delete stored blobs best-effort before/during DB deletion
@@ -420,15 +422,29 @@ async def delete_project(
     sc_result = await db.execute(select(StepExecutionCache).where(StepExecutionCache.project_id == project_id))
     for item in sc_result.scalars().all():
         await db.delete(item)
+    psr_result = await db.execute(select(PipelineStepRun).where(PipelineStepRun.project_id == project_id))
+    for item in psr_result.scalars().all():
+        await db.delete(item)
+    await db.flush()
 
+    pr_result = await db.execute(select(PipelineRun).where(PipelineRun.project_id == project_id))
+    for item in pr_result.scalars().all():
+        await db.delete(item)
+    await db.flush()
+
+    # Flush child tiers in strict FK leaf-to-root order for SQLite PRAGMA foreign_keys=ON
     for dep in deps:
         await db.delete(dep)
+    await db.flush()
     for art in artifacts:
         await db.delete(art)
+    await db.flush()
     for run in runs:
         await db.delete(run)
+    await db.flush()
     for ds in datasets:
         await db.delete(ds)
+    await db.flush()
 
     await db.delete(project)
     await db.flush()
