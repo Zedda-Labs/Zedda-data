@@ -34,6 +34,7 @@ from models.orm_models import (
     PredictionLog,
     PredictionFeedback,
     DriftReport,
+    User,
     utc_now,
 )
 from schemas import (
@@ -44,7 +45,7 @@ from schemas import (
     DriftReportResponse,
 )
 from routers.projects import build_curl_example
-from services import ml_service, drift_service
+from services import auth_service, ml_service, drift_service, quota_service
 from config import settings
 import storage as s3
 
@@ -171,6 +172,7 @@ async def activate_deployment_for_artifact(
 async def deploy_model(
     project_id: str,
     request: DeploymentRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -178,8 +180,8 @@ async def deploy_model(
     Generates a unique API key and returns the endpoint URL + cURL example.
     """
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
+    await quota_service.enforce_quota(db, project.org_id, "active_deployments")
 
     artifact = await db.get(ModelArtifact, request.model_artifact_id)
     if not artifact:
@@ -353,6 +355,10 @@ async def execute_deployment_prediction(
     n = deployment.total_predictions
     prev_avg = deployment.avg_latency_ms or 0.0
     deployment.avg_latency_ms = round((prev_avg * (n - 1) + latency_ms) / n, 2)
+    project_obj = await db.get(Project, deployment.project_id)
+    if project_obj and project_obj.org_id:
+        await quota_service.enforce_quota(db, project_obj.org_id, "predictions")
+        await quota_service.record_usage(db, project_obj.org_id, "predictions", 1, project_id=project_obj.id)
     await db.flush()
 
     return PredictResponse(

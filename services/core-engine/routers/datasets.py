@@ -14,13 +14,13 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.orm_models import Dataset, Project, utc_now
+from models.orm_models import Dataset, Project, User, utc_now
 from schemas import (
     DatasetResponse, ProfileResponse, DataPreviewResponse,
     CleaningRequest, CleaningResponse,
     FeatureEngineeringRequest, FeatureEngineeringResponse,
 )
-from services import data_service, feature_service
+from services import auth_service, data_service, feature_service, quota_service
 from config import settings
 import storage as s3
 
@@ -34,6 +34,7 @@ MAX_FILE_SIZE_BYTES = 500 * 1024 * 1024  # 500MB
 async def upload_dataset(
     project_id: str = Form(...),
     file: UploadFile = File(...),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -46,6 +47,7 @@ async def upload_dataset(
     project = await db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     # Validate extension
     filename = file.filename or "upload"
@@ -59,6 +61,7 @@ async def upload_dataset(
     # Read file bytes
     file_bytes = await file.read()
     file_size = len(file_bytes)
+    await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
     if file_size > MAX_FILE_SIZE_BYTES:
         raise HTTPException(
             status_code=413,
@@ -107,6 +110,7 @@ async def upload_dataset(
     )
     db.add(dataset)
     project.updated_at = utc_now()
+    await quota_service.record_usage(db, project.org_id, "rows_ingested", n_rows, project_id=project_id)
     await db.flush()
 
     return DatasetResponse(
@@ -127,6 +131,7 @@ async def upload_dataset(
 @router.post("/{dataset_id}/profile", response_model=dict)
 async def profile_dataset(
     dataset_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -136,6 +141,8 @@ async def profile_dataset(
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     # Load DataFrame from S3
     df = await _load_dataset_df(dataset)
@@ -155,12 +162,15 @@ async def preview_dataset(
     dataset_id: str,
     stage: str = "raw",
     max_rows: int = 50,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Return a paginated preview of the dataset (first N rows)."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     df = await _load_dataset_df(dataset)
     preview = data_service.get_preview(df, max_rows=min(max_rows, 500))
@@ -176,6 +186,7 @@ async def preview_dataset(
 async def clean_dataset(
     dataset_id: str,
     request: CleaningRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -185,6 +196,8 @@ async def clean_dataset(
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     df = await _load_dataset_df(dataset)
     profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
@@ -249,12 +262,15 @@ async def clean_dataset(
 async def apply_feature_engineering(
     dataset_id: str,
     request: FeatureEngineeringRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Apply real Polars feature engineering transformations and save the new dataset version."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     df = await _load_dataset_df(dataset)
     before_rows, before_cols = df.shape
@@ -371,12 +387,15 @@ async def get_auto_clean_steps(
 async def download_cleaned_dataset(
     dataset_id: str,
     format: str = "csv",
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Download the cleaned dataset as CSV or Parquet."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     df = await _load_dataset_df(dataset)
 

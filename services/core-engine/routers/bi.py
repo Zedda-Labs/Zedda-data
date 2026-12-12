@@ -6,15 +6,16 @@ import asyncio
 import io
 import uuid
 
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from database import get_db
-from models.orm_models import Project, Dataset, BIDashboard, utc_now
+from models.orm_models import Project, Dataset, BIDashboard, User, utc_now
 from schemas import BIQueryRequest, DatasetJoinRequest, BIDashboardSaveRequest
 from routers.datasets import _load_dataset_df
-from services import bi_service, data_service
+from services import auth_service, bi_service, data_service, quota_service
 from config import settings
 import storage as s3
 
@@ -25,12 +26,18 @@ router = APIRouter(prefix="/api/v1", tags=["BI & Analytics"])
 async def run_bi_query(
     dataset_id: str,
     request: BIQueryRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Run an interactive filtered group-by / aggregation query via DuckDB."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
+    if project and project.org_id:
+        await quota_service.enforce_quota(db, project.org_id, "bi_queries")
+        await quota_service.record_usage(db, project.org_id, "bi_queries", 1, project_id=project.id)
 
     df = await _load_dataset_df(dataset)
     try:
@@ -45,12 +52,12 @@ async def run_bi_query(
 async def join_project_datasets(
     project_id: str,
     request: DatasetJoinRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Join two datasets belonging to the same project and save + profile the joined table."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     left_ds = await db.get(Dataset, request.left_dataset_id)
     right_ds = await db.get(Dataset, request.right_dataset_id)
@@ -132,10 +139,13 @@ async def join_project_datasets(
 
 
 @router.get("/projects/{project_id}/dashboards", response_model=list)
-async def list_bi_dashboards(project_id: str, db: AsyncSession = Depends(get_db)):
+async def list_bi_dashboards(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
     res = await db.execute(
         select(BIDashboard).where(BIDashboard.project_id == project_id).order_by(BIDashboard.updated_at.desc())
     )
@@ -156,11 +166,11 @@ async def list_bi_dashboards(project_id: str, db: AsyncSession = Depends(get_db)
 async def save_bi_dashboard(
     project_id: str,
     request: BIDashboardSaveRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     dash = await db.get(BIDashboard, request.id) if request.id else None
     if dash and dash.project_id != project_id:
