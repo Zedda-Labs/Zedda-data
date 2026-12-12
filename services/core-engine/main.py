@@ -23,6 +23,7 @@ from routers import (
     export,
     governance,
     inference,
+    lineage,
     llm_ops,
     projects,
     scheduler,
@@ -115,6 +116,7 @@ app.include_router(governance.router)
 app.include_router(bi.router)
 app.include_router(vision.router)
 app.include_router(sdk.router)
+app.include_router(lineage.router)
 app.include_router(scheduler.router)
 app.include_router(llm_ops.router)
 

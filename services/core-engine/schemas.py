@@ -225,6 +225,9 @@ class CleaningResponse(BaseModel):
     after_quality: float
     log: List[str]
     clean_dataset_id: str
+    cached: bool = False
+    cache_key: Optional[str] = None
+    duration_ms: float = 0.0
     profile: Optional[Dict[str, Any]] = None
 
 
@@ -251,6 +254,9 @@ class FeatureEngineeringResponse(BaseModel):
     before_col_count: int
     after_col_count: int
     log: List[str]
+    cached: bool = False
+    cache_key: Optional[str] = None
+    duration_ms: float = 0.0
     profile: Optional[Dict[str, Any]] = None
 
 
@@ -267,6 +273,7 @@ class TrainingRequest(BaseModel):
     feature_columns: Optional[List[str]] = None
     include_neural_network: bool = True
     dl_epochs: int = Field(default=20, ge=3, le=100)
+    force: bool = False
     enable_optuna: bool = False
     optuna_trials: int = Field(default=8, ge=3, le=50)
 
@@ -489,6 +496,106 @@ class SDKRunUpdateRequest(BaseModel):
     register_model_name: Optional[str] = None
     stage: Optional[str] = Field(default=None, pattern="^(draft|staging|production)$")
     error_message: Optional[str] = None
+
+
+# ============================================================
+# PIPELINES & LINEAGE SCHEMAS (Phase 3A.2)
+# ============================================================
+
+class PipelineStepReport(BaseModel):
+    id: Optional[str] = None
+    step_name: str = Field(..., min_length=1, max_length=200)
+    execution_order: int = 0
+    status: str = Field(default="completed", pattern="^(completed|cached|failed)$")
+    cache_key: Optional[str] = None
+    cache_hit: bool = False
+    duration_ms: float = 0.0
+    inputs: Dict[str, Any] = Field(default_factory=dict)
+    outputs: Dict[str, Any] = Field(default_factory=dict)
+    upstream_step_ids: List[str] = Field(default_factory=list)
+    error_message: Optional[str] = None
+
+
+class PipelineRunReportRequest(BaseModel):
+    project_id: str
+    name: str = Field(..., min_length=1, max_length=255)
+    status: str = Field(default="completed", pattern="^(running|completed|failed)$")
+    cache_enabled: bool = True
+    duration_ms: float = 0.0
+    git_commit: Optional[str] = None
+    params: Dict[str, Any] = Field(default_factory=dict)
+    env_snapshot: Dict[str, Any] = Field(default_factory=dict)
+    steps: List[PipelineStepReport] = Field(default_factory=list)
+
+
+class LineageNode(BaseModel):
+    id: str
+    entityId: str
+    kind: str
+    nodeType: str
+    label: str
+    status: str
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    createdAt: Optional[str] = None
+
+
+class LineageEdge(BaseModel):
+    id: str
+    source: str
+    target: str
+    label: str
+
+
+class LineageTimelineEvent(BaseModel):
+    id: str
+    kind: str
+    label: str
+    status: str
+    durationMs: float = 0.0
+    cacheHit: bool = False
+    createdAt: Optional[str] = None
+
+
+class ProjectLineageResponse(BaseModel):
+    project_id: str
+    nodes: List[LineageNode]
+    edges: List[LineageEdge]
+    timeline: List[LineageTimelineEvent]
+    summary: Dict[str, int]
+
+
+# ============================================================
+# BATCH INFERENCE SCHEMAS (Phase 3A.3)
+# ============================================================
+
+class BatchPredictRequest(BaseModel):
+    records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=500)
+
+
+class StageBatchPredictRequest(BaseModel):
+    project_id: str
+    model_name: Optional[str] = None
+    stage: str = Field(default="production", pattern="^(staging|production)$")
+    records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=500)
+
+
+class BatchPredictItem(BaseModel):
+    index: int
+    prediction_id: str
+    prediction: Any
+    probability: Optional[float] = None
+    probabilities: Optional[Dict[str, float]] = None
+
+
+class BatchPredictResponse(BaseModel):
+    deployment_id: str
+    model_version: str
+    stage: str
+    count: int
+    batch_latency_ms: float
+    per_item_latency_ms: float
+    predictions: List[BatchPredictItem]
+    timestamp: datetime
 
 
 # ============================================================

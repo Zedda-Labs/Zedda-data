@@ -1,11 +1,18 @@
 import io
 import pathlib
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 import httpx
 
 from autosage.exceptions import AutoSageAPIError, GovernanceGateError
-from autosage.models import BoundingBox, PredictionResult, RegistrySummary
+from autosage.models import (
+    BatchPredictionResult,
+    BoundingBox,
+    PipelineExecutionResult,
+    PredictionResult,
+    RegistrySummary,
+)
+from autosage.pipeline import PipelineWrapper
 
 
 class SDKRun:
@@ -259,6 +266,72 @@ class AutoSageClient:
         )
         return PredictionResult.from_dict(data)
 
+    def predict_batch(
+        self,
+        records: Sequence[Dict[str, Any]],
+        *,
+        deployment_id: Optional[str] = None,
+        model: Optional[str] = None,
+        stage: str = "production",
+        project_id: Optional[str] = None,
+    ) -> BatchPredictionResult:
+        """Run BentoML-style micro-batch inference across up to 500 records."""
+        batch = list(records)
+        if not batch:
+            raise ValueError("records must contain at least one feature dictionary")
+        if deployment_id:
+            if not self.api_key:
+                raise ValueError("api_key is required when calling predict_batch with deployment_id")
+            data = self._request(
+                "POST",
+                f"/api/v1/predict/{deployment_id}/batch",
+                json={"records": batch},
+            )
+            return BatchPredictionResult.from_dict(data)
+
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required when running stage predict_batch")
+        data = self._request(
+            "POST",
+            "/api/v1/inference/predict-batch",
+            json={
+                "project_id": pid,
+                "model_name": model,
+                "stage": stage,
+                "records": batch,
+            },
+        )
+        return BatchPredictionResult.from_dict(data)
+
+    def predict_images_batch(
+        self,
+        deployment_id: str,
+        images: Sequence[Union[str, pathlib.Path, bytes]],
+    ) -> Dict[str, Any]:
+        """Run vectorized PyTorch CNN micro-batch inference across up to 64 images."""
+        if not self.api_key:
+            raise ValueError("api_key is required for vision deployment batch inference")
+        if not images:
+            raise ValueError("images must contain at least one image path or bytes payload")
+
+        multipart_files = []
+        for idx, item in enumerate(images):
+            if isinstance(item, (str, pathlib.Path)):
+                path = pathlib.Path(item)
+                raw_bytes = path.read_bytes()
+                fname = path.name
+            else:
+                raw_bytes = bytes(item)
+                fname = f"image_{idx}.png"
+            multipart_files.append(("files", (fname, io.BytesIO(raw_bytes), "image/png")))
+
+        return self._request(
+            "POST",
+            f"/api/v1/vision/predict/{deployment_id}/batch",
+            files=multipart_files,
+        )
+
     def predict_boxes(
         self,
         deployment_id: str,
@@ -304,7 +377,6 @@ class AutoSageClient:
     def openai_wrapper(self, provider: str = "openai") -> AutoSageOpenAIWrapper:
         """Return a drop-in OpenAI-compatible client (`wrapper.chat.completions.create(...)`)."""
         return AutoSageOpenAIWrapper(self, provider=provider)
-
     def log_feedback(
         self,
         deployment_id: str,
@@ -410,3 +482,34 @@ class AutoSageClient:
         if params:
             run._params.update(params)
         return run
+
+    def run_pipeline(
+        self,
+        pipe_fn: PipelineWrapper,
+        *args: Any,
+        project_id: Optional[str] = None,
+        use_cache: Optional[bool] = None,
+        **kwargs: Any,
+    ) -> PipelineExecutionResult:
+        """Execute a @pipeline function and persist its step DAG & cache telemetry to AutoSage."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        bound = pipe_fn.with_options(client=self, project_id=pid, use_cache=use_cache)
+        output, persisted = bound._execute(*args, **kwargs)
+        return PipelineExecutionResult.from_dict(persisted, output=output)
+
+    def get_lineage(self, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Fetch full ZenML-style artifact & pipeline DAG lineage for a project."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        return self._request("GET", f"/api/v1/projects/{pid}/lineage")
+
+    def list_pipelines(self, project_id: Optional[str] = None) -> List[PipelineExecutionResult]:
+        """List recorded @pipeline runs for a project."""
+        pid = project_id or self.project_id
+        if not pid:
+            raise ValueError("project_id is required")
+        rows = self._request("GET", f"/api/v1/projects/{pid}/pipelines")
+        return [PipelineExecutionResult.from_dict(r) for r in rows]

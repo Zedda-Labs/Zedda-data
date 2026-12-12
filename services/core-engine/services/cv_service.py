@@ -802,81 +802,109 @@ def load_vision_checkpoint(checkpoint_bytes: bytes) -> Dict[str, Any]:
     }
 
 
-def predict_vision_bytes(loaded: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
-    t0 = time.perf_counter()
-    with Image.open(io.BytesIO(image_bytes)) as im:
-        orig_w, orig_h = im.size
-        tensor = _pil_to_normalized_tensor(im, loaded["image_size"]).unsqueeze(0)
+def _decode_yolo_detections(
+    out: torch.Tensor, orig_w: int, orig_h: int, class_names: List[str], grid_size: int
+) -> Dict[str, Any]:
+    boxes: List[Dict[str, Any]] = []
+    for gy in range(grid_size):
+        for gx in range(grid_size):
+            cell = out[gy, gx]
+            obj_conf = float(torch.sigmoid(cell[0]).item())
+            cls_probs = torch.softmax(cell[5:], dim=-1)
+            cls_idx = int(cls_probs.argmax().item())
+            cls_conf = float(cls_probs[cls_idx].item())
+            score = obj_conf * cls_conf
+            cx = (gx + float(torch.sigmoid(cell[1]).item())) / grid_size
+            cy = (gy + float(torch.sigmoid(cell[2]).item())) / grid_size
+            w = max(0.05, min(0.95, float(torch.sigmoid(cell[3]).item())))
+            h = max(0.05, min(0.95, float(torch.sigmoid(cell[4]).item())))
+            x1 = max(0.0, cx - w / 2.0)
+            y1 = max(0.0, cy - h / 2.0)
+            x2 = min(1.0, cx + w / 2.0)
+            y2 = min(1.0, cy + h / 2.0)
+            boxes.append({
+                "label": class_names[cls_idx] if cls_idx < len(class_names) else f"object_{cls_idx}",
+                "confidence": round(score, 4),
+                "bbox_norm": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
+                "bbox": [round(x1 * orig_w, 1), round(y1 * orig_h, 1), round(x2 * orig_w, 1), round(y2 * orig_h, 1)],
+            })
 
+    boxes.sort(key=lambda b: b["confidence"], reverse=True)
+    selected: List[Dict[str, Any]] = []
+    for cand in boxes:
+        if cand["confidence"] < 0.2 and len(selected) >= 1:
+            continue
+        if all(_compute_iou(cand["bbox_norm"], kept["bbox_norm"]) < 0.45 for kept in selected):
+            selected.append(cand)
+        if len(selected) >= 5:
+            break
+    if not selected and boxes:
+        selected = [boxes[0]]
+
+    top = selected[0]
+    probs_map: Dict[str, float] = {c: 0.0 for c in class_names}
+    for b in selected:
+        probs_map[b["label"]] = max(probs_map.get(b["label"], 0.0), b["confidence"])
+
+    return {
+        "prediction": top["label"],
+        "confidence": top["confidence"],
+        "probabilities": probs_map,
+        "boxes": selected,
+        "image_size": [orig_w, orig_h],
+    }
+
+
+def predict_vision_batch(loaded: Dict[str, Any], image_bytes_list: List[bytes]) -> Dict[str, Any]:
+    """Run a single vectorized PyTorch forward pass across N decoded image tensors (classification & YOLO)."""
+    if not image_bytes_list:
+        raise ValueError("At least one image is required for batch vision inference")
+
+    t0 = time.perf_counter()
+    image_size = loaded["image_size"]
+    tensors: List[torch.Tensor] = []
+    orig_sizes: List[Tuple[int, int]] = []
+    for raw_bytes in image_bytes_list:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            orig_sizes.append(im.size)
+            tensors.append(_pil_to_normalized_tensor(im, image_size))
+
+    batch_tensor = torch.stack(tensors, dim=0)
     model = loaded["model"]
     class_names: List[str] = loaded["class_names"]
     task_type = loaded.get("task_type", "classification")
 
+    items: List[Dict[str, Any]] = []
     if task_type == "object_detection":
         grid_size = int(loaded.get("grid_size", 4))
         with torch.no_grad():
-            out = model(tensor)[0]  # (S, S, 5+C)
+            out_batch = model(batch_tensor)  # (B, S, S, 5+C)
+        for out_tensor, (orig_w, orig_h) in zip(out_batch, orig_sizes):
+            items.append(_decode_yolo_detections(out_tensor, orig_w, orig_h, class_names, grid_size))
+    else:
+        with torch.no_grad():
+            logits = model(batch_tensor)
+            probs_batch = torch.softmax(logits, dim=1).tolist()
+        for probs in probs_batch:
+            best_idx = int(np.argmax(probs))
+            items.append(
+                {
+                    "prediction": class_names[best_idx],
+                    "confidence": round(float(probs[best_idx]), 4),
+                    "probabilities": {c: round(float(p), 4) for c, p in zip(class_names, probs)},
+                }
+            )
 
-        boxes: List[Dict[str, Any]] = []
-        for gy in range(grid_size):
-            for gx in range(grid_size):
-                cell = out[gy, gx]
-                obj_conf = float(torch.sigmoid(cell[0]).item())
-                cls_probs = torch.softmax(cell[5:], dim=-1)
-                cls_idx = int(cls_probs.argmax().item())
-                cls_conf = float(cls_probs[cls_idx].item())
-                score = obj_conf * cls_conf
-                cx = (gx + float(torch.sigmoid(cell[1]).item())) / grid_size
-                cy = (gy + float(torch.sigmoid(cell[2]).item())) / grid_size
-                w = max(0.05, min(0.95, float(torch.sigmoid(cell[3]).item())))
-                h = max(0.05, min(0.95, float(torch.sigmoid(cell[4]).item())))
-                x1 = max(0.0, cx - w / 2.0)
-                y1 = max(0.0, cy - h / 2.0)
-                x2 = min(1.0, cx + w / 2.0)
-                y2 = min(1.0, cy + h / 2.0)
-                boxes.append({
-                    "label": class_names[cls_idx] if cls_idx < len(class_names) else f"object_{cls_idx}",
-                    "confidence": round(score, 4),
-                    "bbox_norm": [round(x1, 4), round(y1, 4), round(x2, 4), round(y2, 4)],
-                    "bbox": [round(x1 * orig_w, 1), round(y1 * orig_h, 1), round(x2 * orig_w, 1), round(y2 * orig_h, 1)],
-                })
-
-        boxes.sort(key=lambda b: b["confidence"], reverse=True)
-        selected: List[Dict[str, Any]] = []
-        for cand in boxes:
-            if cand["confidence"] < 0.2 and len(selected) >= 1:
-                continue
-            if all(_compute_iou(cand["bbox_norm"], kept["bbox_norm"]) < 0.45 for kept in selected):
-                selected.append(cand)
-            if len(selected) >= 5:
-                break
-        if not selected and boxes:
-            selected = [boxes[0]]
-
-        top = selected[0]
-        probs_map: Dict[str, float] = {c: 0.0 for c in class_names}
-        for b in selected:
-            probs_map[b["label"]] = max(probs_map.get(b["label"], 0.0), b["confidence"])
-
-        latency_ms = (time.perf_counter() - t0) * 1000
-        return {
-            "prediction": top["label"],
-            "confidence": top["confidence"],
-            "probabilities": probs_map,
-            "boxes": selected,
-            "image_size": [orig_w, orig_h],
-            "latency_ms": round(latency_ms, 2),
-        }
-
-    with torch.no_grad():
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=1)[0].tolist()
-
-    best_idx = int(np.argmax(probs))
-    latency_ms = (time.perf_counter() - t0) * 1000
+    batch_latency_ms = (time.perf_counter() - t0) * 1000
     return {
-        "prediction": class_names[best_idx],
-        "confidence": round(float(probs[best_idx]), 4),
-        "probabilities": {c: round(float(p), 4) for c, p in zip(class_names, probs)},
-        "latency_ms": round(latency_ms, 2),
+        "batch_latency_ms": round(batch_latency_ms, 2),
+        "per_item_latency_ms": round(batch_latency_ms / len(items), 3),
+        "items": items,
     }
+
+
+def predict_vision_bytes(loaded: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
+    batch_res = predict_vision_batch(loaded, [image_bytes])
+    item = batch_res["items"][0]
+    item["latency_ms"] = batch_res["batch_latency_ms"]
+    return item

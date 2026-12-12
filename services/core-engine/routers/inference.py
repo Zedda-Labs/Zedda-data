@@ -40,7 +40,8 @@ from models.orm_models import (
 from schemas import (
     DeploymentRequest, DeploymentResponse,
     PredictRequest, PredictResponse,
-    StagePredictRequest,
+    BatchPredictRequest, BatchPredictItem, BatchPredictResponse,
+    StagePredictRequest, StageBatchPredictRequest,
     FeedbackCreateRequest,
     DriftReportResponse,
 )
@@ -257,12 +258,7 @@ async def rollback_deployment(
 # PREDICTION — The core investor demo endpoint
 # ============================================================
 
-async def execute_deployment_prediction(
-    deployment: Deployment,
-    features: Dict[str, Any],
-    db: AsyncSession,
-) -> PredictResponse:
-    """Shared prediction runner with LRU pipeline caching, label decoding, and PredictionLog persistence."""
+async def _validate_tabular_artifact(deployment: Deployment, db: AsyncSession) -> ModelArtifact:
     if deployment.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {deployment.status} — not accepting predictions")
 
@@ -274,6 +270,72 @@ async def execute_deployment_prediction(
             status_code=400,
             detail="Vision CNN models require image input via POST /api/v1/vision/predict/{deployment_id}",
         )
+    return artifact
+
+
+def _align_features_dataframe(records: List[Dict[str, Any]], expected_cols: Optional[List[str]]) -> pd.DataFrame:
+    input_df = pd.DataFrame(records)
+    if expected_cols:
+        for col in expected_cols:
+            if col not in input_df.columns:
+                input_df[col] = np.nan
+        input_df = input_df[expected_cols]
+    return input_df
+
+
+def _decode_prediction_value(raw_val: Any, problem_type: Optional[str], target_classes: Optional[List[Any]]) -> Any:
+    val = raw_val.item() if hasattr(raw_val, "item") else raw_val
+    if problem_type == "classification" and target_classes is not None:
+        try:
+            cls_idx = int(val)
+            if 0 <= cls_idx < len(target_classes):
+                return target_classes[cls_idx]
+        except (TypeError, ValueError):
+            pass
+    return val
+
+
+def _extract_model_classes(pipeline: Any) -> Any:
+    if hasattr(pipeline, "classes_"):
+        return pipeline.classes_
+    if hasattr(pipeline, "named_steps") and hasattr(pipeline.named_steps.get("model", None), "classes_"):
+        return pipeline.named_steps["model"].classes_
+    return None
+
+
+def _decode_row_probabilities(
+    proba_row: Any, classes: Any, target_classes: Optional[List[Any]]
+) -> tuple[Optional[float], Optional[Dict[str, float]]]:
+    if proba_row is None:
+        return None, None
+    probability = float(max(proba_row))
+    probabilities: Optional[Dict[str, float]] = None
+    if classes is not None:
+        try:
+            decoded_probs: Dict[str, float] = {}
+            for c, p in zip(classes, proba_row):
+                c_key = str(c)
+                if target_classes is not None:
+                    try:
+                        c_idx = int(c)
+                        if 0 <= c_idx < len(target_classes):
+                            c_key = str(target_classes[c_idx])
+                    except (TypeError, ValueError):
+                        pass
+                decoded_probs[c_key] = round(float(p), 4)
+            probabilities = decoded_probs
+        except Exception:
+            pass
+    return probability, probabilities
+
+
+async def execute_deployment_prediction(
+    deployment: Deployment,
+    features: Dict[str, Any],
+    db: AsyncSession,
+) -> PredictResponse:
+    """Shared prediction runner with LRU pipeline caching, label decoding, and PredictionLog persistence."""
+    artifact = await _validate_tabular_artifact(deployment, db)
 
     try:
         pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
@@ -281,13 +343,7 @@ async def execute_deployment_prediction(
         raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 
     try:
-        input_df = pd.DataFrame([features])
-        expected_cols = deployment.feature_columns or []
-        if expected_cols:
-            for col in expected_cols:
-                if col not in input_df.columns:
-                    input_df[col] = np.nan
-            input_df = input_df[expected_cols]
+        input_df = _align_features_dataframe([features], deployment.feature_columns)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Invalid features format: {e}")
 
@@ -296,42 +352,14 @@ async def execute_deployment_prediction(
     t0 = time.perf_counter()
     try:
         raw_prediction = pipeline.predict(input_df)[0]
-        if hasattr(raw_prediction, "item"):
-            raw_prediction = raw_prediction.item()
-
-        prediction = raw_prediction
-        if deployment.problem_type == "classification" and target_classes is not None:
-            try:
-                cls_idx = int(raw_prediction)
-                if 0 <= cls_idx < len(target_classes):
-                    prediction = target_classes[cls_idx]
-            except (TypeError, ValueError):
-                pass
+        prediction = _decode_prediction_value(raw_prediction, deployment.problem_type, target_classes)
 
         probability = None
         probabilities = None
-
         if hasattr(pipeline, "predict_proba"):
             proba_arr = pipeline.predict_proba(input_df)[0]
-            probability = float(max(proba_arr))
-            try:
-                classes = pipeline.classes_
-                if hasattr(pipeline, "named_steps") and hasattr(pipeline.named_steps.get("model", None), "classes_"):
-                    classes = pipeline.named_steps["model"].classes_
-                decoded_probs: Dict[str, float] = {}
-                for c, p in zip(classes, proba_arr):
-                    c_key = str(c)
-                    if target_classes is not None:
-                        try:
-                            c_idx = int(c)
-                            if 0 <= c_idx < len(target_classes):
-                                c_key = str(target_classes[c_idx])
-                        except (TypeError, ValueError):
-                            pass
-                    decoded_probs[c_key] = round(float(p), 4)
-                probabilities = decoded_probs
-            except Exception:
-                pass
+            classes = _extract_model_classes(pipeline)
+            probability, probabilities = _decode_row_probabilities(proba_arr, classes, target_classes)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction failed: {e}")
 
@@ -374,56 +402,121 @@ async def execute_deployment_prediction(
     )
 
 
-@router.post("/predict/{deployment_id}", response_model=PredictResponse)
-async def predict(
-    deployment_id: str,
-    request: PredictRequest,
-    authorization: str = Header(...),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Run a prediction against a deployed model authenticated via Bearer API key.
-    """
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+async def execute_deployment_batch_prediction(
+    deployment: Deployment,
+    records: List[Dict[str, Any]],
+    db: AsyncSession,
+) -> BatchPredictResponse:
+    """Vectorized BentoML-style micro-batch inference across N tabular/PyTorch-MLP records."""
+    artifact = await _validate_tabular_artifact(deployment, db)
 
-    provided_key = authorization.replace("Bearer ", "").strip()
-    deployment = await db.get(Deployment, deployment_id)
-    if not deployment:
-        raise HTTPException(status_code=404, detail="Deployment not found")
-    if deployment.api_key != provided_key:
-        raise HTTPException(status_code=403, detail="Invalid API key")
+    try:
+        pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 
-    return await execute_deployment_prediction(deployment, request.features, db)
+    try:
+        input_df = _align_features_dataframe(records, deployment.feature_columns)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid batch records format: {e}")
+
+    target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
+
+    t0 = time.perf_counter()
+    try:
+        raw_preds = pipeline.predict(input_df)
+        proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
+        classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Batch prediction failed: {e}")
+
+    batch_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    count = len(records)
+    per_item_latency_ms = round(batch_latency_ms / max(count, 1), 3)
+
+    items: List[BatchPredictItem] = []
+    for idx in range(count):
+        prediction = _decode_prediction_value(raw_preds[idx], deployment.problem_type, target_classes)
+        probability = None
+        probabilities = None
+        if proba_matrix is not None:
+            probability, probabilities = _decode_row_probabilities(proba_matrix[idx], classes, target_classes)
+        rounded_prob = round(probability, 4) if probability is not None else None
+
+        pred_log_id = str(uuid.uuid4())
+        db.add(
+            PredictionLog(
+                id=pred_log_id,
+                deployment_id=deployment.id,
+                input_json=records[idx],
+                output_json={
+                    "prediction": prediction,
+                    "probability": rounded_prob,
+                    "batch_index": idx,
+                    "batch_size": count,
+                },
+                latency_ms=per_item_latency_ms,
+            )
+        )
+        items.append(
+            BatchPredictItem(
+                index=idx,
+                prediction_id=pred_log_id,
+                prediction=prediction,
+                probability=rounded_prob,
+                probabilities=probabilities,
+            )
+        )
+
+    prev_total = deployment.total_predictions or 0
+    new_total = prev_total + count
+    prev_avg = deployment.avg_latency_ms or 0.0
+    deployment.total_predictions = new_total
+    deployment.avg_latency_ms = round(
+        (prev_avg * prev_total + per_item_latency_ms * count) / max(new_total, 1), 2
+    )
+    project_obj = await db.get(Project, deployment.project_id)
+    if project_obj and project_obj.org_id:
+        await quota_service.enforce_quota(db, project_obj.org_id, "predictions", increment=float(count))
+        await quota_service.record_usage(db, project_obj.org_id, "predictions", float(count), project_id=project_obj.id)
+    await db.flush()
+
+    return BatchPredictResponse(
+        deployment_id=deployment.id,
+        model_version=deployment.version,
+        stage=deployment.stage or "production",
+        count=count,
+        batch_latency_ms=batch_latency_ms,
+        per_item_latency_ms=per_item_latency_ms,
+        predictions=items,
+        timestamp=utc_now(),
+    )
 
 
-@router.post("/inference/predict", response_model=PredictResponse)
-async def stage_predict(
-    request: StagePredictRequest,
-    authorization: Optional[str] = Header(default=None),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Stage-resolved inference endpoint (primarily for the AutoSage SDK & promoted Registry models).
-    Resolves active deployment for (project_id, stage[, model_name]).
-    """
+async def _resolve_stage_deployment(
+    project_id: str,
+    stage: str,
+    model_name: Optional[str],
+    authorization: Optional[str],
+    db: AsyncSession,
+) -> Deployment:
     from models.orm_models import RegisteredModel, ModelVersion
     from services.governance_service import record_audit_log
 
     deployment: Optional[Deployment] = None
-    if request.model_name:
+    if model_name:
         rm_res = await db.execute(
             select(RegisteredModel)
-            .where(RegisteredModel.project_id == request.project_id)
-            .where(RegisteredModel.name == request.model_name)
+            .where(RegisteredModel.project_id == project_id)
+            .where(RegisteredModel.name == model_name)
         )
         rm = rm_res.scalar_one_or_none()
         if not rm:
-            raise HTTPException(status_code=404, detail=f"Registered model '{request.model_name}' not found")
+            raise HTTPException(status_code=404, detail=f"Registered model '{model_name}' not found")
         mv_res = await db.execute(
             select(ModelVersion)
             .where(ModelVersion.registered_model_id == rm.id)
-            .where(ModelVersion.stage == request.stage)
+            .where(ModelVersion.stage == stage)
             .order_by(ModelVersion.version.desc())
         )
         mv = mv_res.scalars().first()
@@ -432,11 +525,11 @@ async def stage_predict(
             if dep and dep.status == "active":
                 deployment = dep
 
-    if deployment is None and not request.model_name:
+    if deployment is None and not model_name:
         dep_res = await db.execute(
             select(Deployment)
-            .where(Deployment.project_id == request.project_id)
-            .where(Deployment.stage == request.stage)
+            .where(Deployment.project_id == project_id)
+            .where(Deployment.stage == stage)
             .where(Deployment.status == "active")
             .order_by(Deployment.created_at.desc())
         )
@@ -445,8 +538,8 @@ async def stage_predict(
     if deployment is None:
         raise HTTPException(
             status_code=404,
-            detail=f"No active {request.stage} deployment found for project '{request.project_id}'"
-            + (f" and model '{request.model_name}'" if request.model_name else ""),
+            detail=f"No active {stage} deployment found for project '{project_id}'"
+            + (f" and model '{model_name}'" if model_name else ""),
         )
 
     if authorization is not None:
@@ -454,26 +547,91 @@ async def stage_predict(
             raise HTTPException(status_code=401, detail="Invalid Authorization header format")
         provided_key = authorization.replace("Bearer ", "").strip()
         if provided_key != deployment.api_key:
-            # Also permit any valid API key owned by the same project for multi-stage SDK clients
             proj_keys_res = await db.execute(
                 select(Deployment.id).where(
-                    Deployment.project_id == request.project_id,
+                    Deployment.project_id == project_id,
                     Deployment.api_key == provided_key,
                 )
             )
             if proj_keys_res.first() is None:
                 record_audit_log(
                     db,
-                    request.project_id,
+                    project_id,
                     "deployment",
                     deployment.id,
                     "auth_rejected",
                     actor="sdk",
-                    details={"stage": request.stage},
+                    details={"stage": stage},
                 )
                 raise HTTPException(status_code=403, detail="Invalid API key for stage inference")
 
+    return deployment
+
+
+async def _authorize_deployment_key(
+    deployment_id: str,
+    authorization: str,
+    db: AsyncSession,
+) -> Deployment:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+    provided_key = authorization.replace("Bearer ", "").strip()
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    if deployment.api_key != provided_key:
+        raise HTTPException(status_code=403, detail="Invalid API key")
+    return deployment
+
+
+@router.post("/predict/{deployment_id}", response_model=PredictResponse)
+async def predict(
+    deployment_id: str,
+    request: PredictRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run a prediction against a deployed model authenticated via Bearer API key."""
+    deployment = await _authorize_deployment_key(deployment_id, authorization, db)
     return await execute_deployment_prediction(deployment, request.features, db)
+
+
+@router.post("/predict/{deployment_id}/batch", response_model=BatchPredictResponse)
+async def predict_batch(
+    deployment_id: str,
+    request: BatchPredictRequest,
+    authorization: str = Header(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run vectorized micro-batch prediction across up to 500 records against a deployment."""
+    deployment = await _authorize_deployment_key(deployment_id, authorization, db)
+    return await execute_deployment_batch_prediction(deployment, request.records, db)
+
+
+@router.post("/inference/predict", response_model=PredictResponse)
+async def stage_predict(
+    request: StagePredictRequest,
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stage-resolved single prediction endpoint for AutoSage SDK & promoted Registry models."""
+    deployment = await _resolve_stage_deployment(
+        request.project_id, request.stage, request.model_name, authorization, db
+    )
+    return await execute_deployment_prediction(deployment, request.features, db)
+
+
+@router.post("/inference/predict-batch", response_model=BatchPredictResponse)
+async def stage_predict_batch(
+    request: StageBatchPredictRequest,
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stage-resolved vectorized batch prediction endpoint across up to 500 records."""
+    deployment = await _resolve_stage_deployment(
+        request.project_id, request.stage, request.model_name, authorization, db
+    )
+    return await execute_deployment_batch_prediction(deployment, request.records, db)
 
 
 def _feedback_matches(predicted: Any, actual: Any) -> Optional[bool]:

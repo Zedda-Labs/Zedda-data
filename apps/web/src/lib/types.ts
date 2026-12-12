@@ -253,6 +253,14 @@ export interface TrainingRun {
   featureColumns: string[];
   testSize: number;
   cvFolds: number;
+  status?: string;
+  error?: string | null;
+  durationMs?: number;
+  cacheHit?: boolean;
+  cacheKey?: string | null;
+  params?: Record<string, any>;
+  envSnapshot?: Record<string, any>;
+  mlflowRunId?: string | null;
   models: ModelResult[];
   bestModelId?: string;
   leaderboard: Array<{ name: string; score: number; metric: string }>;
@@ -425,6 +433,7 @@ export interface Project {
   cleaning?: CleaningResult;
   featureSteps: FeatureStep[];
   trainingRun?: TrainingRun;
+  trainingRuns?: TrainingRun[];
   explainability?: Record<string, ExplainabilityResult>; // keyed by modelId
   deployments: Deployment[];
   driftReports: DriftReport[];
@@ -578,4 +587,89 @@ export interface BIDashboardConfig {
     accentColor?: string;
   };
   updatedAt: string;
+}
+
+export interface LineageNode {
+  id: string;
+  entityId: string;
+  kind: string;
+  nodeType: string;
+  label: string;
+  status: string;
+  metrics: Record<string, unknown>;
+  createdAt?: string | null;
+}
+
+export interface LineageEdge {
+  id: string;
+  source: string;
+  target: string;
+  label: string;
+}
+
+export interface LineageTimelineEvent {
+  id: string;
+  kind: string;
+  label: string;
+  status: string;
+  durationMs: number;
+  cacheHit: boolean;
+  createdAt?: string | null;
+}
+
+export interface ProjectLineage {
+  project_id: string;
+  nodes: LineageNode[];
+  edges: LineageEdge[];
+  timeline: LineageTimelineEvent[];
+  summary: Record<string, number>;
+}
+
+export interface PipelineStepRecord {
+  id: string;
+  pipeline_run_id: string;
+  step_name: string;
+  execution_order: number;
+  status: string;
+  cache_key?: string | null;
+  cache_hit: boolean;
+  duration_ms: number;
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  upstream_step_ids: string[];
+  error_message?: string | null;
+  created_at?: string | null;
+}
+
+export interface PipelineRunRecord {
+  id: string;
+  project_id: string;
+  name: string;
+  status: string;
+  cache_enabled: boolean;
+  duration_ms: number;
+  git_commit?: string | null;
+  params: Record<string, unknown>;
+  env_snapshot: Record<string, unknown>;
+  created_at?: string | null;
+  completed_at?: string | null;
+  steps: PipelineStepRecord[];
+}
+
+export interface BatchPredictionResponse {
+  deployment_id: string;
+  model_version: string;
+  stage: string;
+  count: number;
+  batch_latency_ms: number;
+  per_item_latency_ms: number;
+  predictions: {
+    index: number;
+    prediction_id: string;
+    prediction: unknown;
+    probability?: number | null;
+    probabilities?: Record<string, number> | null;
+    filename?: string;
+  }[];
+  timestamp: string;
 }

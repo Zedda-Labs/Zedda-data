@@ -1,4 +1,10 @@
-import type { DatasetProfile, ExplainabilityResult } from "./types";
+import type {
+  BatchPredictionResponse,
+  DatasetProfile,
+  ExplainabilityResult,
+  PipelineRunRecord,
+  ProjectLineage,
+} from "./types";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
@@ -96,6 +102,13 @@ export interface BackendProjectDetail {
     testSize: number;
     cvFolds: number;
     status: string;
+    error?: string | null;
+    durationMs?: number;
+    cacheHit?: boolean;
+    cacheKey?: string | null;
+    params?: Record<string, any>;
+    envSnapshot?: Record<string, any>;
+    mlflowRunId?: string | null;
     bestModelId?: string | null;
     leaderboard: Array<{ name: string; score: number; metric: string }>;
     startedAt?: string | null;
@@ -279,6 +292,7 @@ export async function startTrainingRun(
     feature_columns?: string[];
     include_neural_network?: boolean;
     dl_epochs?: number;
+    force?: boolean;
     enable_optuna?: boolean;
     optuna_trials?: number;
   }
@@ -587,6 +601,45 @@ export async function predictVisionImage(
   const form = new FormData();
   form.append("file", file);
   return requestJson(`/api/v1/vision/predict/${encodeURIComponent(deploymentId)}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+}
+
+export async function fetchProjectLineage(projectId: string): Promise<ProjectLineage> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/lineage`);
+}
+
+export async function fetchProjectPipelines(projectId: string): Promise<PipelineRunRecord[]> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/pipelines`);
+}
+
+export async function predictDeploymentBatch(
+  deploymentId: string,
+  apiKey: string,
+  records: Record<string, unknown>[]
+): Promise<BatchPredictionResponse> {
+  return requestJson(`/api/v1/predict/${encodeURIComponent(deploymentId)}/batch`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({ records }),
+  });
+}
+
+export async function predictVisionBatch(
+  deploymentId: string,
+  apiKey: string,
+  files: File[]
+): Promise<BatchPredictionResponse> {
+  const form = new FormData();
+  for (const f of files) {
+    form.append("files", f);
+  }
+  return requestJson(`/api/v1/vision/predict/${encodeURIComponent(deploymentId)}/batch`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,

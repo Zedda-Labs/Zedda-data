@@ -45,6 +45,7 @@ import mlflow.sklearn
 
 from config import settings
 from services.dl_service import PyTorchTabularClassifier, PyTorchTabularRegressor
+from services import cache_service
 
 logger = logging.getLogger(__name__)
 
@@ -452,16 +453,19 @@ def run_automl(
         "featureColumns": feature_cols,
         "testSize": test_size,
         "cvFolds": cv_folds,
+        "mlflowRunId": mlflow_run_id,
         "models": results,
         "leaderboard": leaderboard,
         "targetClasses": target_classes,
         "evalSplitBytes": eval_split_bytes,
         "featureNumericalCols": numeric_cols,
         "featureCategoricalCols": categorical_cols,
-        "mlflowRunId": mlflow_run_id,
     }
 
 
+# ============================================================
+# PREPROCESSOR BUILDER
+# ============================================================
 def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) -> ColumnTransformer:
     transformers = []
 

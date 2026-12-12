@@ -137,7 +137,14 @@ async def get_project_detail(
             "testSize": run.test_size,
             "cvFolds": run.cv_folds,
             "status": run.status,
+            "error": run.error_message,
             "bestModelId": run.best_model_id,
+            "durationMs": run.duration_ms or 0.0,
+            "cacheHit": bool(run.cache_hit),
+            "cacheKey": run.cache_key,
+            "params": run.params_json or {},
+            "envSnapshot": run.env_snapshot_json or {},
+            "mlflowRunId": run.mlflow_run_id,
             "leaderboard": run.leaderboard_json or [],
             "startedAt": run.started_at.isoformat() if run.started_at else None,
             "completedAt": run.completed_at.isoformat() if run.completed_at else None,
@@ -294,6 +301,9 @@ async def get_project_detail(
                 "format": d.format,
                 "stage": d.stage,
                 "modality": d.modality or "tabular",
+                "parent_dataset_id": d.parent_dataset_id,
+                "duration_ms": d.duration_ms or 0.0,
+                "cache_key": d.cache_key,
                 "metadata": d.metadata_json,
                 "file_size_bytes": d.file_size_bytes,
                 "row_count": d.row_count,
@@ -389,6 +399,9 @@ async def delete_project(
         GovernanceAuditLog,
         PredictionFeedback,
         BIDashboard,
+        StepExecutionCache,
+        PipelineRun,
+        PipelineStepRun,
         DataConnection,
         ScheduledJob,
     )
@@ -424,21 +437,38 @@ async def delete_project(
     bi_result = await db.execute(select(BIDashboard).where(BIDashboard.project_id == project_id))
     for item in bi_result.scalars().all():
         await db.delete(item)
+    sc_result = await db.execute(select(StepExecutionCache).where(StepExecutionCache.project_id == project_id))
+    for item in sc_result.scalars().all():
+        await db.delete(item)
+    psr_result = await db.execute(select(PipelineStepRun).where(PipelineStepRun.project_id == project_id))
+    for item in psr_result.scalars().all():
+        await db.delete(item)
     conn_result = await db.execute(select(DataConnection).where(DataConnection.project_id == project_id))
     for item in conn_result.scalars().all():
         await db.delete(item)
     sched_result = await db.execute(select(ScheduledJob).where(ScheduledJob.project_id == project_id))
     for item in sched_result.scalars().all():
         await db.delete(item)
+    await db.flush()
 
+    pr_result = await db.execute(select(PipelineRun).where(PipelineRun.project_id == project_id))
+    for item in pr_result.scalars().all():
+        await db.delete(item)
+    await db.flush()
+
+    # Flush child tiers in strict FK leaf-to-root order for SQLite PRAGMA foreign_keys=ON
     for dep in deps:
         await db.delete(dep)
+    await db.flush()
     for art in artifacts:
         await db.delete(art)
+    await db.flush()
     for run in runs:
         await db.delete(run)
+    await db.flush()
     for ds in datasets:
         await db.delete(ds)
+    await db.flush()
 
     await db.delete(project)
     await db.flush()

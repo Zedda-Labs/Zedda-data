@@ -87,6 +87,9 @@ async def create_tables():
             await _ensure_sqlite_columns(conn, "datasets", {
                 "modality": "VARCHAR DEFAULT 'tabular'",
                 "metadata_json": "JSON",
+                "parent_dataset_id": "VARCHAR",
+                "duration_ms": "FLOAT DEFAULT 0.0",
+                "cache_key": "VARCHAR",
             })
             await _ensure_sqlite_columns(conn, "model_artifacts", {
                 "target_classes_json": "JSON",
@@ -99,6 +102,11 @@ async def create_tables():
             })
             await _ensure_sqlite_columns(conn, "training_runs", {
                 "error_message": "TEXT",
+                "duration_ms": "FLOAT DEFAULT 0.0",
+                "cache_key": "VARCHAR",
+                "cache_hit": "BOOLEAN DEFAULT 0",
+                "params_json": "JSON",
+                "env_snapshot_json": "JSON",
                 "config_json": "JSON",
             })
             await _ensure_sqlite_columns(conn, "deployments", {

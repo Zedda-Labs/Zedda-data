@@ -7,9 +7,10 @@ import uuid
 import io
 import asyncio
 import os
+import time
 from typing import List, Optional
 
-from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, BackgroundTasks, Form
+from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, BackgroundTasks, Form, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +21,7 @@ from schemas import (
     CleaningRequest, CleaningResponse,
     FeatureEngineeringRequest, FeatureEngineeringResponse,
 )
-from services import auth_service, data_service, feature_service, quota_service
+from services import auth_service, cache_service, data_service, feature_service, quota_service
 from config import settings
 import storage as s3
 
@@ -131,11 +132,12 @@ async def upload_dataset(
 @router.post("/{dataset_id}/profile", response_model=dict)
 async def profile_dataset(
     dataset_id: str,
+    force: bool = Query(default=False),
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Compute a full dataset profile using DuckDB.
+    Compute a full dataset profile using DuckDB (with content-hash cache hit unless force=True).
     Returns schema, types, quality score, missing rates, correlations, and target detection.
     """
     dataset = await db.get(Dataset, dataset_id)
@@ -144,17 +146,36 @@ async def profile_dataset(
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=False)
 
-    # Load DataFrame from S3
+    cache_key = cache_service.compute_step_cache_key(
+        dataset.project_id,
+        "profile",
+        cache_service.dataset_fingerprint(dataset),
+        {"version": 1},
+    )
+    if not force and dataset.profile_json:
+        hit = await cache_service.get_cache_entry(db, cache_key)
+        if hit:
+            return {**dataset.profile_json, "cached": True, "cacheKey": cache_key}
+
+    t0 = time.perf_counter()
     df = await _load_dataset_df(dataset)
-
-    # Compute profile (sub-second via DuckDB / Polars)
     profile = await asyncio.to_thread(data_service.profile_dataframe, df)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
-    # Cache profile JSON in the database
     dataset.profile_json = profile
+    dataset.duration_ms = duration_ms
+    dataset.cache_key = cache_key
+    await cache_service.upsert_cache_entry(
+        db,
+        cache_key=cache_key,
+        project_id=dataset.project_id,
+        step_type="profile",
+        output_entity_id=dataset.id,
+        duration_ms=duration_ms,
+    )
     await db.flush()
 
-    return profile
+    return {**profile, "cached": False, "cacheKey": cache_key, "durationMs": duration_ms}
 
 
 @router.get("/{dataset_id}/preview", response_model=DataPreviewResponse)
@@ -186,12 +207,13 @@ async def preview_dataset(
 async def clean_dataset(
     dataset_id: str,
     request: CleaningRequest,
+    force: bool = Query(default=False),
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Apply a list of cleaning operations to a dataset and save the cleaned version.
-    This is called by Cortex APPLY buttons and the manual cleaning UI.
+    Reuses verified content-hash cache when identical steps already ran unless force=True.
     """
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
@@ -199,14 +221,51 @@ async def clean_dataset(
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=True)
 
+    steps_dicts = [s.model_dump() for s in request.steps]
+    cache_key = cache_service.compute_step_cache_key(
+        dataset.project_id,
+        "clean",
+        cache_service.dataset_fingerprint(dataset),
+        {"steps": steps_dicts},
+    )
+
+    if not force:
+        hit = await cache_service.get_cache_entry(db, cache_key)
+        if hit:
+            cached_ds = await db.get(Dataset, hit.output_entity_id)
+            if (
+                cached_ds
+                and cached_ds.project_id == dataset.project_id
+                and cached_ds.storage_key
+                and await asyncio.to_thread(s3.file_exists, settings.S3_BUCKET_DATASETS, cached_ds.storage_key)
+            ):
+                payload = hit.output_payload_json or {}
+                return CleaningResponse(
+                    success=True,
+                    before_row_count=payload.get("before_row_count", dataset.row_count),
+                    after_row_count=cached_ds.row_count,
+                    before_col_count=payload.get("before_col_count", dataset.col_count),
+                    after_col_count=cached_ds.col_count,
+                    before_quality=payload.get("before_quality", 0.0),
+                    after_quality=payload.get("after_quality", (cached_ds.profile_json or {}).get("qualityScore", 0.0)),
+                    log=(cached_ds.cleaning_log_json or {}).get("log", []),
+                    clean_dataset_id=cached_ds.id,
+                    cached=True,
+                    cache_key=cache_key,
+                    duration_ms=0.0,
+                    profile=cached_ds.profile_json,
+                )
+            await cache_service.invalidate_cache_entry(db, cache_key)
+
+    t0 = time.perf_counter()
     df = await _load_dataset_df(dataset)
     profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
 
-    steps_dicts = [s.model_dump() for s in request.steps]
     cleaned_df, log = await asyncio.to_thread(
         data_service.apply_cleaning_steps, df, steps_dicts
     )
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, cleaned_df)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     # Save cleaned Parquet to unified storage (S3 or storage.py local fallback)
     clean_id = str(uuid.uuid4())
@@ -231,6 +290,9 @@ async def clean_dataset(
         original_filename=dataset.original_filename,
         format="parquet",
         stage="clean",
+        parent_dataset_id=dataset.id,
+        duration_ms=duration_ms,
+        cache_key=cache_key,
         file_size_bytes=cleaned_df.estimated_size(),
         row_count=cleaned_df.shape[0],
         col_count=cleaned_df.shape[1],
@@ -239,6 +301,20 @@ async def clean_dataset(
         cleaning_log_json={"steps": steps_dicts, "log": log},
     )
     db.add(clean_dataset)
+    await cache_service.upsert_cache_entry(
+        db,
+        cache_key=cache_key,
+        project_id=dataset.project_id,
+        step_type="clean",
+        output_entity_id=clean_id,
+        duration_ms=duration_ms,
+        output_payload={
+            "before_row_count": profile_before.get("rowCount", 0),
+            "before_col_count": profile_before.get("colCount", 0),
+            "before_quality": profile_before.get("qualityScore", 0.0),
+            "after_quality": profile_after.get("qualityScore", 0.0),
+        },
+    )
     parent_project = await db.get(Project, dataset.project_id)
     if parent_project:
         parent_project.updated_at = utc_now()
@@ -254,6 +330,9 @@ async def clean_dataset(
         after_quality=profile_after.get("qualityScore", 0.0),
         log=log,
         clean_dataset_id=clean_id,
+        cached=False,
+        cache_key=cache_key,
+        duration_ms=duration_ms,
         profile=profile_after,
     )
 
@@ -262,23 +341,59 @@ async def clean_dataset(
 async def apply_feature_engineering(
     dataset_id: str,
     request: FeatureEngineeringRequest,
+    force: bool = Query(default=False),
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Apply real Polars feature engineering transformations and save the new dataset version."""
+    """Apply real Polars feature engineering transformations with content-hash caching."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=True)
 
+    steps_dicts = [s.model_dump() for s in request.steps]
+    cache_key = cache_service.compute_step_cache_key(
+        dataset.project_id,
+        "features",
+        cache_service.dataset_fingerprint(dataset),
+        {"steps": steps_dicts},
+    )
+
+    if not force:
+        hit = await cache_service.get_cache_entry(db, cache_key)
+        if hit:
+            cached_ds = await db.get(Dataset, hit.output_entity_id)
+            if (
+                cached_ds
+                and cached_ds.project_id == dataset.project_id
+                and cached_ds.storage_key
+                and await asyncio.to_thread(s3.file_exists, settings.S3_BUCKET_DATASETS, cached_ds.storage_key)
+            ):
+                payload = hit.output_payload_json or {}
+                return FeatureEngineeringResponse(
+                    success=True,
+                    dataset_id=cached_ds.id,
+                    before_row_count=payload.get("before_row_count", dataset.row_count),
+                    after_row_count=cached_ds.row_count,
+                    before_col_count=payload.get("before_col_count", dataset.col_count),
+                    after_col_count=cached_ds.col_count,
+                    log=(cached_ds.cleaning_log_json or {}).get("log", []),
+                    cached=True,
+                    cache_key=cache_key,
+                    duration_ms=0.0,
+                    profile=cached_ds.profile_json,
+                )
+            await cache_service.invalidate_cache_entry(db, cache_key)
+
+    t0 = time.perf_counter()
     df = await _load_dataset_df(dataset)
     before_rows, before_cols = df.shape
-    steps_dicts = [s.model_dump() for s in request.steps]
     featured_df, log = await asyncio.to_thread(
         feature_service.apply_feature_steps, df, steps_dicts
     )
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, featured_df)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
     feat_id = str(uuid.uuid4())
     feat_key = f"projects/{dataset.project_id}/datasets/{feat_id}/features.parquet"
@@ -306,6 +421,9 @@ async def apply_feature_engineering(
         original_filename=dataset.original_filename,
         format="parquet",
         stage="features",
+        parent_dataset_id=dataset.id,
+        duration_ms=duration_ms,
+        cache_key=cache_key,
         file_size_bytes=featured_df.estimated_size(),
         row_count=featured_df.shape[0],
         col_count=featured_df.shape[1],
@@ -318,6 +436,15 @@ async def apply_feature_engineering(
         },
     )
     db.add(feat_dataset)
+    await cache_service.upsert_cache_entry(
+        db,
+        cache_key=cache_key,
+        project_id=dataset.project_id,
+        step_type="features",
+        output_entity_id=feat_id,
+        duration_ms=duration_ms,
+        output_payload={"before_row_count": before_rows, "before_col_count": before_cols},
+    )
     parent_project = await db.get(Project, dataset.project_id)
     if parent_project:
         parent_project.updated_at = utc_now()
@@ -331,6 +458,9 @@ async def apply_feature_engineering(
         before_col_count=before_cols,
         after_col_count=featured_df.shape[1],
         log=log,
+        cached=False,
+        cache_key=cache_key,
+        duration_ms=duration_ms,
         profile=profile_after,
     )
 
