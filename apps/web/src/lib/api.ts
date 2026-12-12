@@ -4,8 +4,34 @@ const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
 ).replace(/\/$/, "");
 
+const TOKEN_STORAGE_KEY = "autosage_access_token";
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setAuthToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) window.localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    else window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, init);
+  const headers = new Headers(init?.headers || {});
+  if (!headers.has("Authorization")) {
+    const token = getAuthToken();
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -253,6 +279,8 @@ export async function startTrainingRun(
     feature_columns?: string[];
     include_neural_network?: boolean;
     dl_epochs?: number;
+    enable_optuna?: boolean;
+    optuna_trials?: number;
   }
 ): Promise<any> {
   return requestJson(`/api/v1/training/${encodeURIComponent(projectId)}/run`, {
@@ -406,7 +434,31 @@ export async function computeDrift(projectId: string, deploymentId: string): Pro
 }
 
 export async function exportPythonScript(projectId: string): Promise<Blob> {
-  const res = await fetch(`${API_BASE}/api/v1/export/projects/${encodeURIComponent(projectId)}/python`);
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${API_BASE}/api/v1/export/projects/${encodeURIComponent(projectId)}/python`, { headers });
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+  return await res.blob();
+}
+
+export async function exportModelOnnx(artifactId: string, bundle = false): Promise<Blob> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(
+    `${API_BASE}/api/v1/export/models/${encodeURIComponent(artifactId)}/onnx?bundle=${bundle ? "true" : "false"}`,
+    { headers }
+  );
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -482,10 +534,15 @@ export async function uploadVisionZip(projectId: string, file: File): Promise<an
   });
 }
 
-export async function createSampleVisionDataset(projectId: string, samplesPerClass = 16): Promise<any> {
-  return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/datasets/sample?samples_per_class=${samplesPerClass}`, {
-    method: "POST",
-  });
+export async function createSampleVisionDataset(
+  projectId: string,
+  samplesPerClass = 16,
+  taskType: "classification" | "object_detection" = "classification"
+): Promise<any> {
+  return requestJson(
+    `/api/v1/vision/${encodeURIComponent(projectId)}/datasets/sample?samples_per_class=${samplesPerClass}&task_type=${taskType}`,
+    { method: "POST" }
+  );
 }
 
 export async function previewVisionDataset(datasetId: string): Promise<any> {
@@ -500,6 +557,9 @@ export async function startVisionTraining(
     image_size?: number;
     learning_rate?: number;
     test_size?: number;
+    architecture?: "compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector";
+    pretrained?: boolean;
+    task_type?: "classification" | "object_detection";
   }
 ): Promise<any> {
   return requestJson(`/api/v1/vision/${encodeURIComponent(projectId)}/train`, {
@@ -519,6 +579,8 @@ export async function predictVisionImage(
   prediction: string;
   probability: number;
   probabilities: Record<string, number>;
+  boxes?: Array<{ label: string; confidence: number; bbox: number[]; bbox_norm?: number[] }>;
+  image_size?: [number, number];
   latency_ms: number;
   timestamp: string;
 }> {
@@ -529,4 +591,237 @@ export async function predictVisionImage(
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
   });
+}
+
+// ============================================================
+// AUTH, RBAC, ORGS & BILLING (Tasks 3.1 & 3.2)
+// ============================================================
+
+export async function authRegister(payload: {
+  email: string;
+  password: string;
+  name?: string;
+  org_name?: string;
+}): Promise<any> {
+  return requestJson("/api/v1/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function authLogin(payload: { email: string; password: string }): Promise<any> {
+  return requestJson("/api/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function authMe(): Promise<any> {
+  return requestJson("/api/v1/auth/me");
+}
+
+export async function rotatePersonalApiKey(): Promise<{ api_key: string; user_id: string }> {
+  return requestJson("/api/v1/auth/api-key/rotate", { method: "POST" });
+}
+
+export async function inviteOrgMember(payload: { email: string; role: string; name?: string }): Promise<any> {
+  return requestJson("/api/v1/auth/orgs/invite", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function switchOrg(orgId: string): Promise<any> {
+  return requestJson("/api/v1/auth/orgs/switch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ org_id: orgId }),
+  });
+}
+
+export async function listBillingPlans(): Promise<any[]> {
+  return requestJson("/api/v1/billing/plans");
+}
+
+export async function getBillingUsage(): Promise<any> {
+  return requestJson("/api/v1/billing/usage");
+}
+
+export async function upgradeOrgPlan(planId: "free" | "pro" | "enterprise"): Promise<any> {
+  return requestJson("/api/v1/billing/upgrade", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: planId, provider: "manual" }),
+  });
+}
+
+export async function createBillingCheckout(planId: "free" | "pro" | "enterprise", provider: "stripe" | "lemonsqueezy" = "stripe"): Promise<any> {
+  return requestJson("/api/v1/billing/checkout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ plan_id: planId, provider }),
+  });
+}
+
+// ============================================================
+// EXTERNAL DATA CONNECTORS & SCHEDULER (Tasks 3.3 & 3.4)
+// ============================================================
+
+export async function listConnectors(projectId: string): Promise<any[]> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/connectors`);
+}
+
+export async function createConnector(
+  projectId: string,
+  payload: { name: string; connector_type: string; config: Record<string, any>; test_before_save?: boolean }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/connectors`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listConnectorTables(connectionId: string): Promise<{ tables: string[] }> {
+  return requestJson(`/api/v1/connectors/${encodeURIComponent(connectionId)}/tables`);
+}
+
+export async function previewConnector(connectionId: string, sqlOrTable: string, limit = 50): Promise<any> {
+  return requestJson(`/api/v1/connectors/${encodeURIComponent(connectionId)}/preview`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sql_or_table: sqlOrTable, limit }),
+  });
+}
+
+export async function importConnector(connectionId: string, sqlOrTable: string, datasetName?: string): Promise<any> {
+  return requestJson(`/api/v1/connectors/${encodeURIComponent(connectionId)}/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sql_or_table: sqlOrTable, dataset_name: datasetName }),
+  });
+}
+
+export async function deleteConnector(connectionId: string): Promise<any> {
+  return requestJson(`/api/v1/connectors/${encodeURIComponent(connectionId)}`, { method: "DELETE" });
+}
+
+export async function listSchedules(projectId: string): Promise<any[]> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/schedules`);
+}
+
+export async function createSchedule(
+  projectId: string,
+  payload: { name: string; deployment_id?: string; dataset_id?: string; interval_minutes: number; psi_threshold: number; auto_register_staging?: boolean }
+): Promise<any> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/schedules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateSchedule(jobId: string, patch: { enabled?: boolean; psi_threshold?: number; interval_minutes?: number }): Promise<any> {
+  return requestJson(`/api/v1/schedules/${encodeURIComponent(jobId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function runScheduleNow(jobId: string): Promise<any> {
+  return requestJson(`/api/v1/schedules/${encodeURIComponent(jobId)}/run-now`, { method: "POST" });
+}
+
+export async function deleteSchedule(jobId: string): Promise<any> {
+  return requestJson(`/api/v1/schedules/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+}
+
+// ============================================================
+// LLM OPS GATEWAY, COST INTELLIGENCE, AI SECURITY & EVALS (Tasks 4.2 & 4.3)
+// ============================================================
+
+export async function llmChatCompletion(payload: {
+  provider: string;
+  model: string;
+  messages: Array<{ role: string; content: string }>;
+  project_id?: string;
+  redact_pii?: boolean;
+  block_injections?: boolean;
+  simulate_if_unconfigured?: boolean;
+}): Promise<any> {
+  return requestJson("/api/v1/llm/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getLlmAnalytics(projectId?: string): Promise<any> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  return requestJson(`/api/v1/llm/analytics${qs}`);
+}
+
+export async function getLlmBudget(): Promise<any> {
+  return requestJson("/api/v1/llm/budget");
+}
+
+export async function updateLlmBudget(payload: {
+  monthly_budget_usd: number;
+  alert_threshold_pct: number;
+  hard_cap_enabled: boolean;
+}): Promise<any> {
+  return requestJson("/api/v1/llm/budget", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listProviderKeys(): Promise<any[]> {
+  return requestJson("/api/v1/llm/keys");
+}
+
+export async function upsertProviderKey(payload: {
+  provider: string;
+  api_key: string;
+  base_url?: string;
+  default_model?: string;
+}): Promise<any> {
+  return requestJson("/api/v1/llm/keys", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function scanAiSecurity(payload: { text: string; redact_pii?: boolean; scan_injection?: boolean }): Promise<any> {
+  return requestJson("/api/v1/llm/security/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runLlmEval(payload: {
+  name: string;
+  project_id?: string;
+  provider: string;
+  model: string;
+  cases: Array<{ prompt: string; expected_output: string; reference_context?: string; actual_output?: string }>;
+  use_gateway?: boolean;
+}): Promise<any> {
+  return requestJson("/api/v1/llm/evals/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listLlmEvals(projectId?: string): Promise<any[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  return requestJson(`/api/v1/llm/evals${qs}`);
 }
