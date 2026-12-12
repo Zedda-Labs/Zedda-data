@@ -647,3 +647,21 @@ export interface PipelineRunRecord {
   completed_at?: string | null;
   steps: PipelineStepRecord[];
 }
+
+export interface BatchPredictionResponse {
+  deployment_id: string;
+  model_version: string;
+  stage: string;
+  count: number;
+  batch_latency_ms: number;
+  per_item_latency_ms: number;
+  predictions: {
+    index: number;
+    prediction_id: string;
+    prediction: unknown;
+    probability?: number | null;
+    probabilities?: Record<string, number> | null;
+    filename?: string;
+  }[];
+  timestamp: string;
+}

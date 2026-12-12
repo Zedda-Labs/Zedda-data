@@ -10,7 +10,7 @@ import logging
 import threading
 import uuid
 from collections import OrderedDict
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -315,18 +315,11 @@ async def start_vision_training(
     return _serialize_training_run(run, [])
 
 
-@router.post("/predict/{deployment_id}", response_model=dict)
-async def predict_vision(
+async def _authorize_vision_deployment(
     deployment_id: str,
-    request: Request,
-    authorization: str = Header(...),
-    file: Optional[UploadFile] = File(default=None),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Run Computer Vision CNN inference from either multipart image upload (`file`)
-    or JSON `{"image_base64": "..."}` authenticated via Bearer API key.
-    """
+    authorization: str,
+    db: AsyncSession,
+) -> tuple[Deployment, ModelArtifact]:
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid Authorization header format")
     provided_key = authorization.replace("Bearer ", "").strip()
@@ -342,6 +335,22 @@ async def predict_vision(
     artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
     if not artifact or not artifact.storage_key or artifact.artifact_format != "torch_state":
         raise HTTPException(status_code=400, detail="Deployment is not bound to a Vision PyTorch checkpoint")
+    return deployment, artifact
+
+
+@router.post("/predict/{deployment_id}", response_model=dict)
+async def predict_vision(
+    deployment_id: str,
+    request: Request,
+    authorization: str = Header(...),
+    file: Optional[UploadFile] = File(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Run Computer Vision CNN inference from either multipart image upload (`file`)
+    or JSON `{"image_base64": "..."}` authenticated via Bearer API key.
+    """
+    deployment, artifact = await _authorize_vision_deployment(deployment_id, authorization, db)
 
     image_bytes: Optional[bytes] = None
     filename = "image.png"
@@ -396,5 +405,94 @@ async def predict_vision(
         "probability": pred_res["confidence"],
         "probabilities": pred_res["probabilities"],
         "latency_ms": pred_res["latency_ms"],
+        "timestamp": utc_now().isoformat(),
+    }
+
+
+@router.post("/predict/{deployment_id}/batch", response_model=dict)
+async def predict_vision_batch(
+    deployment_id: str,
+    request: Request,
+    authorization: str = Header(...),
+    files: Optional[List[UploadFile]] = File(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run vectorized PyTorch CNN micro-batch inference across multipart `files` or JSON `images_base64`."""
+    deployment, artifact = await _authorize_vision_deployment(deployment_id, authorization, db)
+
+    image_items: List[tuple[str, bytes]] = []
+    if files:
+        for idx, up in enumerate(files):
+            raw = await up.read()
+            if raw:
+                image_items.append((up.filename or f"image_{idx}.png", raw))
+    else:
+        try:
+            body = await request.json()
+            for idx, item in enumerate(body.get("images_base64") or []):
+                b64 = str(item)
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                if b64:
+                    image_items.append((f"image_{idx}.png", base64.b64decode(b64)))
+        except Exception:
+            pass
+
+    if not image_items or len(image_items) > 64:
+        raise HTTPException(
+            status_code=422,
+            detail="Provide between 1 and 64 images via multipart `files` or JSON `{'images_base64': [...]}`",
+        )
+
+    try:
+        loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
+        batch_res = await asyncio.to_thread(
+            cv_service.predict_vision_batch,
+            loaded,
+            [raw for _, raw in image_items],
+        )
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Batch vision prediction failed: {e}")
+
+    count = len(image_items)
+    per_item_latency = batch_res["per_item_latency_ms"]
+    results = []
+    for idx, ((fname, raw), pred_item) in enumerate(zip(image_items, batch_res["items"])):
+        pred_log_id = str(uuid.uuid4())
+        db.add(
+            PredictionLog(
+                id=pred_log_id,
+                deployment_id=deployment.id,
+                input_json={"filename": fname, "bytes": len(raw), "batch_index": idx, "batch_size": count},
+                output_json={"prediction": pred_item["prediction"], "probability": pred_item["confidence"]},
+                latency_ms=per_item_latency,
+            )
+        )
+        results.append(
+            {
+                "index": idx,
+                "prediction_id": pred_log_id,
+                "filename": fname,
+                "prediction": pred_item["prediction"],
+                "probability": pred_item["confidence"],
+                "probabilities": pred_item["probabilities"],
+            }
+        )
+
+    prev_total = deployment.total_predictions or 0
+    new_total = prev_total + count
+    prev_avg = deployment.avg_latency_ms or 0.0
+    deployment.total_predictions = new_total
+    deployment.avg_latency_ms = round((prev_avg * prev_total + per_item_latency * count) / max(new_total, 1), 2)
+    await db.flush()
+
+    return {
+        "deployment_id": deployment.id,
+        "model_version": deployment.version,
+        "stage": deployment.stage or "production",
+        "count": count,
+        "batch_latency_ms": batch_res["batch_latency_ms"],
+        "per_item_latency_ms": per_item_latency,
+        "predictions": results,
         "timestamp": utc_now().isoformat(),
     }

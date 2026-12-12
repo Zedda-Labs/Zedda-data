@@ -1,4 +1,10 @@
-import type { DatasetProfile, ExplainabilityResult, PipelineRunRecord, ProjectLineage } from "./types";
+import type {
+  BatchPredictionResponse,
+  DatasetProfile,
+  ExplainabilityResult,
+  PipelineRunRecord,
+  ProjectLineage,
+} from "./types";
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
@@ -545,4 +551,35 @@ export async function fetchProjectLineage(projectId: string): Promise<ProjectLin
 
 export async function fetchProjectPipelines(projectId: string): Promise<PipelineRunRecord[]> {
   return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/pipelines`);
+}
+
+export async function predictDeploymentBatch(
+  deploymentId: string,
+  apiKey: string,
+  records: Record<string, unknown>[]
+): Promise<BatchPredictionResponse> {
+  return requestJson(`/api/v1/predict/${encodeURIComponent(deploymentId)}/batch`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({ records }),
+  });
+}
+
+export async function predictVisionBatch(
+  deploymentId: string,
+  apiKey: string,
+  files: File[]
+): Promise<BatchPredictionResponse> {
+  const form = new FormData();
+  for (const f of files) {
+    form.append("files", f);
+  }
+  return requestJson(`/api/v1/vision/predict/${encodeURIComponent(deploymentId)}/batch`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
 }

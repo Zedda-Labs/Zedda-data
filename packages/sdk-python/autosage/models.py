@@ -98,3 +98,47 @@ class PipelineExecutionResult:
             output=output,
             raw=data,
         )
+
+
+@dataclass
+class BatchPredictionItem:
+    index: int
+    prediction_id: str
+    prediction: Any
+    probability: Optional[float] = None
+    probabilities: Optional[Dict[str, float]] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "BatchPredictionItem":
+        return cls(
+            index=int(data.get("index", 0) or 0),
+            prediction_id=data.get("prediction_id", ""),
+            prediction=data.get("prediction"),
+            probability=data.get("probability"),
+            probabilities=data.get("probabilities"),
+        )
+
+
+@dataclass
+class BatchPredictionResult:
+    deployment_id: str
+    model_version: str
+    stage: str
+    count: int
+    batch_latency_ms: float
+    per_item_latency_ms: float
+    predictions: List[BatchPredictionItem] = field(default_factory=list)
+    timestamp: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "BatchPredictionResult":
+        return cls(
+            deployment_id=data.get("deployment_id", ""),
+            model_version=data.get("model_version", ""),
+            stage=data.get("stage", "production"),
+            count=int(data.get("count", 0) or 0),
+            batch_latency_ms=float(data.get("batch_latency_ms", 0.0) or 0.0),
+            per_item_latency_ms=float(data.get("per_item_latency_ms", 0.0) or 0.0),
+            predictions=[BatchPredictionItem.from_dict(p) for p in (data.get("predictions") or [])],
+            timestamp=data.get("timestamp"),
+        )

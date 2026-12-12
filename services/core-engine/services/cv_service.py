@@ -393,23 +393,47 @@ def load_vision_checkpoint(checkpoint_bytes: bytes) -> Dict[str, Any]:
     }
 
 
-def predict_vision_bytes(loaded: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
-    t0 = time.perf_counter()
-    with Image.open(io.BytesIO(image_bytes)) as im:
-        tensor = _pil_to_normalized_tensor(im, loaded["image_size"]).unsqueeze(0)
+def predict_vision_batch(loaded: Dict[str, Any], image_bytes_list: List[bytes]) -> Dict[str, Any]:
+    """Run a single vectorized PyTorch CNN forward pass across N decoded image tensors."""
+    if not image_bytes_list:
+        raise ValueError("At least one image is required for batch vision inference")
 
+    t0 = time.perf_counter()
+    image_size = loaded["image_size"]
+    tensors: List[torch.Tensor] = []
+    for raw_bytes in image_bytes_list:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            tensors.append(_pil_to_normalized_tensor(im, image_size))
+
+    batch_tensor = torch.stack(tensors, dim=0)
     model: CompactVisionCNN = loaded["model"]
     class_names: List[str] = loaded["class_names"]
 
     with torch.no_grad():
-        logits = model(tensor)
-        probs = torch.softmax(logits, dim=1)[0].tolist()
+        logits = model(batch_tensor)
+        probs_batch = torch.softmax(logits, dim=1).tolist()
 
-    best_idx = int(np.argmax(probs))
-    latency_ms = (time.perf_counter() - t0) * 1000
+    items: List[Dict[str, Any]] = []
+    for probs in probs_batch:
+        best_idx = int(np.argmax(probs))
+        items.append(
+            {
+                "prediction": class_names[best_idx],
+                "confidence": round(float(probs[best_idx]), 4),
+                "probabilities": {c: round(float(p), 4) for c, p in zip(class_names, probs)},
+            }
+        )
+
+    batch_latency_ms = (time.perf_counter() - t0) * 1000
     return {
-        "prediction": class_names[best_idx],
-        "confidence": round(float(probs[best_idx]), 4),
-        "probabilities": {c: round(float(p), 4) for c, p in zip(class_names, probs)},
-        "latency_ms": round(latency_ms, 2),
+        "batch_latency_ms": round(batch_latency_ms, 2),
+        "per_item_latency_ms": round(batch_latency_ms / len(items), 3),
+        "items": items,
     }
+
+
+def predict_vision_bytes(loaded: Dict[str, Any], image_bytes: bytes) -> Dict[str, Any]:
+    batch_res = predict_vision_batch(loaded, [image_bytes])
+    item = batch_res["items"][0]
+    item["latency_ms"] = batch_res["batch_latency_ms"]
+    return item

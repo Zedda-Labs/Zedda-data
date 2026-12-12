@@ -448,3 +448,37 @@ class ProjectLineageResponse(BaseModel):
     edges: List[LineageEdge]
     timeline: List[LineageTimelineEvent]
     summary: Dict[str, int]
+
+
+# ============================================================
+# BATCH INFERENCE SCHEMAS (Phase 3A.3)
+# ============================================================
+
+class BatchPredictRequest(BaseModel):
+    records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=500)
+
+
+class StageBatchPredictRequest(BaseModel):
+    project_id: str
+    model_name: Optional[str] = None
+    stage: str = Field(default="production", pattern="^(staging|production)$")
+    records: List[Dict[str, Any]] = Field(..., min_length=1, max_length=500)
+
+
+class BatchPredictItem(BaseModel):
+    index: int
+    prediction_id: str
+    prediction: Any
+    probability: Optional[float] = None
+    probabilities: Optional[Dict[str, float]] = None
+
+
+class BatchPredictResponse(BaseModel):
+    deployment_id: str
+    model_version: str
+    stage: str
+    count: int
+    batch_latency_ms: float
+    per_item_latency_ms: float
+    predictions: List[BatchPredictItem]
+    timestamp: datetime

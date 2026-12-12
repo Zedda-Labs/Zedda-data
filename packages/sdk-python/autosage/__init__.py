@@ -1,6 +1,8 @@
 from autosage.client import AutoSageClient, SDKRun
 from autosage.exceptions import AutoSageError, AutoSageAPIError, GovernanceGateError
 from autosage.models import (
+    BatchPredictionItem,
+    BatchPredictionResult,
     PipelineExecutionResult,
     PipelineStepResult,
     PredictionResult,
@@ -14,6 +16,8 @@ __all__ = [
     "AutoSageClient",
     "SDKRun",
     "PredictionResult",
+    "BatchPredictionItem",
+    "BatchPredictionResult",
     "RegistrySummary",
     "PipelineStepResult",
     "PipelineExecutionResult",
