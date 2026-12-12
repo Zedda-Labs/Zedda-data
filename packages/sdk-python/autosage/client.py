@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Union
 import httpx
 
 from autosage.exceptions import AutoSageAPIError, GovernanceGateError
-from autosage.models import PredictionResult, RegistrySummary
+from autosage.models import BoundingBox, PredictionResult, RegistrySummary
 
 
 class SDKRun:
@@ -107,6 +107,49 @@ class SDKRun:
         return False
 
 
+class _OpenAIChatCompletionsShim:
+    def __init__(self, client: "AutoSageClient", default_provider: str = "openai"):
+        self._client = client
+        self._default_provider = default_provider
+
+    def create(
+        self,
+        *,
+        model: str = "gpt-4o-mini",
+        messages: List[Dict[str, str]],
+        provider: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 512,
+        project_id: Optional[str] = None,
+        redact_pii: bool = True,
+        block_injections: bool = True,
+        simulate_if_unconfigured: bool = False,
+    ) -> Dict[str, Any]:
+        return self._client.llm_chat(
+            messages=messages,
+            model=model,
+            provider=provider or self._default_provider,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            project_id=project_id,
+            redact_pii=redact_pii,
+            block_injections=block_injections,
+            simulate_if_unconfigured=simulate_if_unconfigured,
+        )
+
+
+class _OpenAIChatNamespace:
+    def __init__(self, client: "AutoSageClient", default_provider: str = "openai"):
+        self.completions = _OpenAIChatCompletionsShim(client, default_provider=default_provider)
+
+
+class AutoSageOpenAIWrapper:
+    """Drop-in OpenAI-compatible client (`client.chat.completions.create(...)`) routed through AutoSage LLM Gateway."""
+
+    def __init__(self, autosage_client: "AutoSageClient", provider: str = "openai"):
+        self.chat = _OpenAIChatNamespace(autosage_client, default_provider=provider)
+
+
 class AutoSageClient:
     """Official Python SDK client for AutoSage Core Engine."""
 
@@ -170,10 +213,6 @@ class AutoSageClient:
         stage: str = "production",
         project_id: Optional[str] = None,
     ) -> PredictionResult:
-        """
-        Run tabular inference either directly against a `deployment_id` OR dynamically
-        via Registry `(project_id, model, stage="production" | "staging")`.
-        """
         if deployment_id:
             if not self.api_key:
                 raise ValueError("api_key is required when calling predict with deployment_id")
@@ -202,7 +241,7 @@ class AutoSageClient:
         *,
         filename: Optional[str] = None,
     ) -> PredictionResult:
-        """Run Computer Vision CNN prediction from an image path or raw image bytes."""
+        """Run Computer Vision inference from an image path or raw image bytes."""
         if not self.api_key:
             raise ValueError("api_key is required for vision deployment inference")
         if isinstance(image, (str, pathlib.Path)):
@@ -220,6 +259,52 @@ class AutoSageClient:
         )
         return PredictionResult.from_dict(data)
 
+    def predict_boxes(
+        self,
+        deployment_id: str,
+        image: Union[str, pathlib.Path, bytes],
+        *,
+        filename: Optional[str] = None,
+    ) -> List[BoundingBox]:
+        """Run Object Detection inference and return predicted BoundingBox instances."""
+        res = self.predict_image(deployment_id, image, filename=filename)
+        return res.boxes
+
+    def llm_chat(
+        self,
+        messages: List[Dict[str, str]],
+        *,
+        model: str = "gpt-4o-mini",
+        provider: str = "openai",
+        temperature: float = 0.3,
+        max_tokens: int = 512,
+        project_id: Optional[str] = None,
+        redact_pii: bool = True,
+        block_injections: bool = True,
+        simulate_if_unconfigured: bool = False,
+    ) -> Dict[str, Any]:
+        """Call AutoSage unified LLM Ops Gateway with PII redaction, injection guard, and cost tracking."""
+        pid = project_id or self.project_id
+        return self._request(
+            "POST",
+            "/api/v1/llm/chat/completions",
+            json={
+                "provider": provider,
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "project_id": pid,
+                "redact_pii": redact_pii,
+                "block_injections": block_injections,
+                "simulate_if_unconfigured": simulate_if_unconfigured,
+            },
+        )
+
+    def openai_wrapper(self, provider: str = "openai") -> AutoSageOpenAIWrapper:
+        """Return a drop-in OpenAI-compatible client (`wrapper.chat.completions.create(...)`)."""
+        return AutoSageOpenAIWrapper(self, provider=provider)
+
     def log_feedback(
         self,
         deployment_id: str,
@@ -228,7 +313,6 @@ class AutoSageClient:
         prediction_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Record ground-truth feedback for a deployed model or prediction_id."""
         return self._request(
             "POST",
             f"/api/v1/deployments/{deployment_id}/feedback",
@@ -305,7 +389,6 @@ class AutoSageClient:
         feature_columns: Optional[List[str]] = None,
         params: Optional[Dict[str, Any]] = None,
     ) -> SDKRun:
-        """Start a tracked custom experiment run inside AutoSage."""
         pid = project_id or self.project_id
         if not pid:
             raise ValueError("project_id is required")

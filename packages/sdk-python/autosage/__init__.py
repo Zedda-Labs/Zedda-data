@@ -1,12 +1,14 @@
-from autosage.client import AutoSageClient, SDKRun
+from autosage.client import AutoSageClient, AutoSageOpenAIWrapper, SDKRun
 from autosage.exceptions import AutoSageError, AutoSageAPIError, GovernanceGateError
-from autosage.models import PredictionResult, RegistrySummary
+from autosage.models import BoundingBox, PredictionResult, RegistrySummary
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "AutoSageClient",
+    "AutoSageOpenAIWrapper",
     "SDKRun",
+    "BoundingBox",
     "PredictionResult",
     "RegistrySummary",
     "AutoSageError",
