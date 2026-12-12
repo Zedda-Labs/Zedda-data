@@ -22,6 +22,9 @@ export function TrainStage() {
   const [dlEpochs, setDlEpochs] = useState(20);
   const [visionEpochs, setVisionEpochs] = useState(10);
   const [visionSize, setVisionSize] = useState(48);
+  const [visionArch, setVisionArch] = useState<"compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector">("compact_cnn");
+  const [enableOptuna, setEnableOptuna] = useState(false);
+  const [optunaTrials, setOptunaTrials] = useState(6);
   const [running, setRunning] = useState(false);
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
 
@@ -49,13 +52,17 @@ export function TrainStage() {
     setRunning(true);
     try {
       if (isVision) {
+        const isDet = project?.source?.metadata?.taskType === "object_detection" || visionArch === "yolo_detector";
         await runVisionTraining({
           epochs: visionEpochs,
-          imageSize: visionSize,
+          imageSize: isDet ? Math.max(64, visionSize) : visionSize,
           learningRate: 0.003,
           testSize,
+          architecture: isDet ? "yolo_detector" : visionArch,
+          pretrained: true,
+          taskType: isDet ? "object_detection" : "classification",
         });
-        toast.success("PyTorch CNN training complete");
+        toast.success(isDet ? "YOLO Object Detection training complete" : "PyTorch Vision training complete");
       } else {
         if (problemType !== "clustering" && !activeTargetCol) {
           toast.error("Select a target column");
@@ -67,7 +74,7 @@ export function TrainStage() {
           problemType,
           testSize,
           cvFolds,
-          { includeNeuralNetwork: includeNN, dlEpochs }
+          { includeNeuralNetwork: includeNN, dlEpochs, enableOptuna, optunaTrials }
         );
         toast.success("AutoML + Neural Network training complete");
       }
@@ -110,9 +117,16 @@ export function TrainStage() {
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <div>
               <label className="text-[10px] text-stone-500 uppercase tracking-wider">Architecture</label>
-              <div className="text-xs px-2 py-1.5 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono">
-                CompactVisionCNN (PyTorch)
-              </div>
+              <select
+                value={project?.source?.metadata?.taskType === "object_detection" ? "yolo_detector" : visionArch}
+                onChange={e => setVisionArch(e.target.value as any)}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 bg-white font-mono"
+              >
+                <option value="compact_cnn">CompactVisionCNN (Fast CPU)</option>
+                <option value="resnet18">ResNet-18 (Transfer Learning)</option>
+                <option value="mobilenet_v3_small">MobileNetV3-Small (Edge)</option>
+                <option value="yolo_detector">YOLO Grid Object Detector</option>
+              </select>
             </div>
             <div>
               <label className="text-[10px] text-stone-500 uppercase tracking-wider">Epochs</label>
@@ -237,6 +251,28 @@ export function TrainStage() {
                     max={60}
                     value={dlEpochs}
                     onChange={e => setDlEpochs(parseInt(e.target.value) || 20)}
+                    className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
+                  />
+                </div>
+              )}
+              <label className="flex items-center gap-2 cursor-pointer text-stone-700 border-l border-stone-200 pl-4">
+                <input
+                  type="checkbox"
+                  checked={enableOptuna}
+                  onChange={e => setEnableOptuna(e.target.checked)}
+                  className="rounded border-stone-300"
+                />
+                <span>Optuna Bayesian HPO (LightGBM / XGBoost / MLP)</span>
+              </label>
+              {enableOptuna && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-stone-500">Trials:</span>
+                  <input
+                    type="number"
+                    min={3}
+                    max={30}
+                    value={optunaTrials}
+                    onChange={e => setOptunaTrials(parseInt(e.target.value) || 6)}
                     className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
                   />
                 </div>
