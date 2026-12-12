@@ -1,15 +1,25 @@
-# Dependencies
+# ============================================================
+# AutoSage / Zedda-data — Comprehensive .gitignore
+# ============================================================
+
+# Dependencies & Package Managers
 node_modules/
 .pnp
 .pnp.*
+.pnpm-store/
+apps/web/package-lock.json
 
-# Next.js & Build
+# Next.js & Frontend Builds
 .next/
 out/
 build/
 dist/
+.turbo/
+.vercel/
 *.tsbuildinfo
 next-env.d.ts
+apps/web/coverage/
+.nyc_output/
 
 # Python & Virtual Environments
 __pycache__/
@@ -21,35 +31,100 @@ env/
 venv/
 ENV/
 .venv/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+wheels/
+pip-wheel-metadata/
 *.egg-info/
-.pytest_cache/
+*.egg
+.installed.cfg
 
-# Local Storage, DB & ML Artifacts
+# Testing, Coverage & Static Analysis
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+
+# Local Databases, Storage & ML/DL/CV Artifacts
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+*.duckdb
+*.duckdb.wal
 *.joblib
 *.pkl
+*.pickle
 *.onnx
+*.onnx.data
 *.pt
+*.pth
+*.bin
 *.safetensors
+*.h5
+*.keras
 *.parquet
+*.feather
+*.arrow
+*.npy
+*.npz
 storage_data/
+mlruns/
+mlartifacts/
+catboost_info/
+checkpoints/
+tmp/
+temp/
+.tmp/
 
 # Logs
 npm-debug.log*
 yarn-debug.log*
+yarn-error.log*
 pnpm-debug.log*
+lerna-debug.log*
 *.log
+logs/
 
-# Environment & Secrets
+# Environment Variables, Credentials & Keys
 .env
-.env.local
-.env.*.local
+.env.*
+*.env
 !.env.example
+!**/.env.example
+!.env.template
+!**/.env.template
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+
+# Local Knowledge Graph & AI Scratch (Graphify)
+graphify-out/
+**/graphify-out/
+.graphify/
+.graphify*
+**/.graphify*
+GRAPH_REPORT.md
+.planning/graphs/
 
 # OS & IDE
 .DS_Store
 Thumbs.db
+desktop.ini
 .idea/
 .vscode/
+*.swp
+*.swo
+*~

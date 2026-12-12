@@ -20,6 +20,7 @@ from models.orm_models import (
     RegisteredModel,
     ModelVersion,
     GovernanceAuditLog,
+    User,
     utc_now,
 )
 from schemas import (
@@ -29,7 +30,7 @@ from schemas import (
 )
 from routers.inference import activate_deployment_for_artifact
 from routers.projects import build_curl_example
-from services import governance_service
+from services import auth_service, governance_service
 
 router = APIRouter(prefix="/api/v1", tags=["Governance & Registry"])
 
@@ -120,11 +121,14 @@ def _sync_registered_model_stage_pointers(rm: RegisteredModel, versions: List[Mo
 
 
 @router.get("/projects/{project_id}/registry", response_model=dict)
-async def get_project_registry(project_id: str, db: AsyncSession = Depends(get_db)):
+async def get_project_registry(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Return all registered models, versions, gate readiness checks, audit logs, and feedback stats."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     rm_res = await db.execute(
         select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.updated_at.desc())
@@ -164,12 +168,12 @@ async def get_project_registry(project_id: str, db: AsyncSession = Depends(get_d
 async def register_model_version(
     project_id: str,
     request: RegisterModelRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Register a trained model artifact into the project's Model Registry (Draft or Staging)."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     artifact = await db.get(ModelArtifact, request.model_artifact_id)
     if not artifact:
@@ -286,12 +290,17 @@ async def register_model_version(
 async def approve_model_version(
     version_id: str,
     request: ApproveModelRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Record reviewer sign-off (or rejection) required for Production promotion."""
+    """Record reviewer sign-off (or rejection) required for Production promotion (RBAC: admin/data_scientist)."""
     mv = await db.get(ModelVersion, version_id)
     if not mv:
         raise HTTPException(status_code=404, detail="Model version not found")
+    project = await db.get(Project, mv.project_id)
+    auth_service.enforce_project_access(
+        project, user, require_write=True, allowed_roles=auth_service.ADMIN_OR_DS_ROLES
+    )
 
     mv.is_approved = bool(request.approved)
     mv.approved_by = request.actor if request.approved else None
@@ -318,11 +327,12 @@ async def approve_model_version(
 async def promote_model_version(
     version_id: str,
     request: PromoteModelRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Promote or transition a ModelVersion to Draft, Staging, Production, or Archived.
-    Enforces Governance Gates before allowing entry into Production unless forced with an audited reason.
+    Enforces Governance Gates and RBAC (admin/data_scientist only for Production).
     """
     mv = await db.get(ModelVersion, version_id)
     if not mv:
@@ -331,6 +341,8 @@ async def promote_model_version(
     project = await db.get(Project, mv.project_id)
     if not rm or not project:
         raise HTTPException(status_code=404, detail="Parent registered model or project not found")
+    allowed = auth_service.ADMIN_OR_DS_ROLES if request.target_stage == "production" else auth_service.WRITE_ROLES
+    auth_service.enforce_project_access(project, user, require_write=True, allowed_roles=allowed)
 
     target_stage = request.target_stage
     from_stage = mv.stage
@@ -433,11 +445,12 @@ async def promote_model_version(
 async def rollback_to_version(
     version_id: str,
     request: Optional[PromoteModelRequest] = None,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Roll back Production to a previously registered ModelVersion, archiving the current Production version
-    and atomically restoring an active Production deployment.
+    and atomically restoring an active Production deployment (RBAC: admin/data_scientist).
     """
     mv = await db.get(ModelVersion, version_id)
     if not mv:
@@ -446,6 +459,9 @@ async def rollback_to_version(
     project = await db.get(Project, mv.project_id)
     if not rm or not project:
         raise HTTPException(status_code=404, detail="Parent registered model or project not found")
+    auth_service.enforce_project_access(
+        project, user, require_write=True, allowed_roles=auth_service.ADMIN_OR_DS_ROLES
+    )
 
     if mv.stage == "production":
         raise HTTPException(status_code=400, detail="Target version is already active in Production")

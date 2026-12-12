@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useAutoSage } from "@/lib/store";
+import * as api from "@/lib/api";
 import type { ModelVersionRecord } from "@/lib/types";
 import {
   RefreshCw, Loader2, GitCompareArrows, History, Zap,
-  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers,
+  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -36,6 +37,51 @@ export function EvolveStage() {
   const [busyVersionId, setBusyVersionId] = useState<string | null>(null);
   const [overrideTargetId, setOverrideTargetId] = useState<string | null>(null);
   const [overrideReason, setOverrideReason] = useState<string>("");
+  const [schedules, setSchedules] = useState<any[]>([]);
+  const [schedPsi, setSchedPsi] = useState(0.2);
+  const [schedInterval, setSchedInterval] = useState(60);
+  const [schedBusy, setSchedBusy] = useState(false);
+
+  const loadSchedules = useCallback(() => {
+    if (!currentProjectId) return;
+    api.listSchedules(currentProjectId).then(setSchedules).catch(() => {});
+  }, [currentProjectId]);
+
+  useEffect(() => {
+    loadSchedules();
+  }, [loadSchedules]);
+
+  const handleCreateSchedule = async () => {
+    if (!currentProjectId) return;
+    setSchedBusy(true);
+    try {
+      await api.createSchedule(currentProjectId, {
+        name: `Drift Watch (PSI >= ${schedPsi})`,
+        interval_minutes: schedInterval,
+        psi_threshold: schedPsi,
+        auto_register_staging: true,
+      });
+      toast.success("Recurring drift-retrain schedule created");
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to create schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
+  const handleRunScheduleNow = async (jobId: string) => {
+    setSchedBusy(true);
+    try {
+      const res = await api.runScheduleNow(jobId);
+      toast.success(`Schedule executed: ${res.status}`);
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to run schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
 
   if (!project || !project.trainingRun) {
     return <div className="text-sm text-stone-500">Train a model first to manage registry versions and governance gates.</div>;
@@ -429,6 +475,67 @@ export function EvolveStage() {
               </div>
             </div>
           ))
+        )}
+      </div>
+
+      {/* Recurring Drift-Retrain Scheduler (Task 3.4) */}
+      <div className="bi-card p-4 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-indigo-600" />
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Automated Drift & Retrain Scheduler (ml-worker)</h3>
+              <p className="text-[11px] text-stone-500">Periodically checks PSI drift and auto-registers retrained challengers in Staging when threshold is exceeded.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <label className="text-[11px] text-stone-500">PSI ≥</label>
+            <input
+              type="number"
+              step={0.05}
+              min={0.05}
+              max={2}
+              value={schedPsi}
+              onChange={e => setSchedPsi(parseFloat(e.target.value) || 0.2)}
+              className="w-16 px-2 py-1 border border-stone-300 rounded text-xs"
+            />
+            <label className="text-[11px] text-stone-500">Every (min)</label>
+            <input
+              type="number"
+              min={1}
+              value={schedInterval}
+              onChange={e => setSchedInterval(parseInt(e.target.value) || 60)}
+              className="w-16 px-2 py-1 border border-stone-300 rounded text-xs"
+            />
+            <button
+              onClick={handleCreateSchedule}
+              disabled={schedBusy}
+              className="px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Add Schedule
+            </button>
+          </div>
+        </div>
+
+        {schedules.length > 0 && (
+          <div className="divide-y divide-stone-100 border border-stone-200 rounded">
+            {schedules.map(s => (
+              <div key={s.id} className="px-3 py-2 text-xs flex items-center gap-3 flex-wrap">
+                <span className="font-medium text-stone-800">{s.name}</span>
+                <span className="font-mono text-[11px] text-stone-500">interval={s.intervalMinutes}m · PSI≥{s.psiThreshold}</span>
+                {s.lastStatus && (
+                  <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px]">{s.lastStatus}</span>
+                )}
+                <button
+                  onClick={() => handleRunScheduleNow(s.id)}
+                  disabled={schedBusy}
+                  className="ml-auto text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
+                >
+                  <Play className="w-3 h-3" /> Run Now
+                </button>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 

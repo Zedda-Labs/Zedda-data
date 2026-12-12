@@ -30,6 +30,8 @@ from models.orm_models import (
 )
 from services import governance_service
 from schemas import ProjectCreateRequest, ProjectUpdateRequest, ProjectResponse
+from models.orm_models import User
+from services import auth_service
 from config import settings
 import storage as s3
 
@@ -54,18 +56,30 @@ def build_curl_example(
 
 
 @router.get("", response_model=List[ProjectResponse])
-async def list_projects(db: AsyncSession = Depends(get_db)):
-    """List all projects ordered by most recently updated."""
-    result = await db.execute(select(Project).order_by(Project.updated_at.desc()))
+async def list_projects(
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all projects ordered by most recently updated, isolated by organization."""
+    stmt = select(Project)
+    if user is not None:
+        stmt = stmt.where(Project.org_id == user.org_id)
+    else:
+        stmt = stmt.where(Project.org_id.is_(None))
+    result = await db.execute(stmt.order_by(Project.updated_at.desc()))
     return result.scalars().all()
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     request: ProjectCreateRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Create a new project in the database."""
+    if user is not None and (user.role or "viewer") == "viewer":
+        raise HTTPException(status_code=403, detail="Viewer role cannot create projects")
+
     project_id = (request.id or "").strip() or str(uuid.uuid4())
     existing = await db.get(Project, project_id)
     if existing:
@@ -77,6 +91,8 @@ async def create_project(
         name=request.name.strip(),
         description=request.description,
         current_stage="source",
+        owner_id=user.id if user else None,
+        org_id=user.org_id if user else None,
         created_at=now_ts,
         updated_at=now_ts,
     )
@@ -88,12 +104,12 @@ async def create_project(
 @router.get("/{project_id}", response_model=dict)
 async def get_project_detail(
     project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Return a project with all hydrated datasets, runs, models, deployments, drift reports, and logs."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     ds_result = await db.execute(
         select(Dataset).where(Dataset.project_id == project_id).order_by(Dataset.created_at.asc())
@@ -333,12 +349,12 @@ async def get_project_detail(
 async def update_project(
     project_id: str,
     request: ProjectUpdateRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Update project metadata or current workflow stage."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     if request.name is not None:
         project.name = request.name.strip()
@@ -354,12 +370,12 @@ async def update_project(
 @router.delete("/{project_id}", status_code=status.HTTP_200_OK)
 async def delete_project(
     project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Delete a project along with all its datasets, runs, deployments, and stored artifacts."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     ds_result = await db.execute(select(Dataset).where(Dataset.project_id == project_id))
     datasets = ds_result.scalars().all()
@@ -386,6 +402,8 @@ async def delete_project(
         StepExecutionCache,
         PipelineRun,
         PipelineStepRun,
+        DataConnection,
+        ScheduledJob,
     )
 
     # Delete stored blobs best-effort before/during DB deletion
@@ -424,6 +442,12 @@ async def delete_project(
         await db.delete(item)
     psr_result = await db.execute(select(PipelineStepRun).where(PipelineStepRun.project_id == project_id))
     for item in psr_result.scalars().all():
+        await db.delete(item)
+    conn_result = await db.execute(select(DataConnection).where(DataConnection.project_id == project_id))
+    for item in conn_result.scalars().all():
+        await db.delete(item)
+    sched_result = await db.execute(select(ScheduledJob).where(ScheduledJob.project_id == project_id))
+    for item in sched_result.scalars().all():
         await db.delete(item)
     await db.flush()
 

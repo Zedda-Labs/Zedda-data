@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     S3_REGION: str = "us-east-1"
     LOCAL_STORAGE_DIR: str = str(pathlib.Path(__file__).resolve().parent / "storage_data")
 
+    # Redis & Compute Worker
+    REDIS_URL: str = "redis://localhost:6379/0"
+    WORKER_MODE: str = "inline"  # "inline" (dev ThreadPoolExecutor) or "redis" (out-of-process ml-worker)
+    ENABLE_SCHEDULER: bool = True
+
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5000"
     MLFLOW_EXPERIMENT_NAME: str = "autosage-automl"
@@ -35,13 +40,27 @@ class Settings(BaseSettings):
     # CORS
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
-    # Auth / JWT
+    # Auth / JWT / Multi-Tenant
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 10080  # 7 days
+    REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
+
+    # Billing / Webhooks
+    STRIPE_WEBHOOK_SECRET: str = ""
+    LEMONSQUEEZY_WEBHOOK_SECRET: str = ""
+
+    # LLM Ops Gateway (Optional platform fallback keys; org keys stored encrypted in DB)
+    DEFAULT_MONTHLY_LLM_BUDGET_USD: float = 50.0
+    OPENAI_API_KEY: str = ""
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    ANTHROPIC_API_KEY: str = ""
+    GEMINI_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
 
     @property
     def cors_origins_list(self) -> List[str]:
-        return [o.strip() for o in self.CORS_ORIGINS.split(",")]
+        return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     @property
     def is_development(self) -> bool:

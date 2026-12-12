@@ -6,7 +6,7 @@ import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
 import {
   Upload as UploadIcon, FileSpreadsheet as FileSpreadsheetIcon, FileJson as FileJsonIcon,
-  FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight,
+  FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -20,11 +20,20 @@ const SUPPORTED_FORMATS = [
 export function SourceStage() {
   const {
     uploadDataset, uploadAdditionalDataset, joinProjectDatasets,
-    uploadVisionDataset, loadSampleVisionDataset, navigateStage,
+    uploadVisionDataset, loadSampleVisionDataset, navigateStage, refreshProjectDetail,
     projects, currentProjectId,
   } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
-  const [modalityTab, setModalityTab] = useState<"tabular" | "vision">("tabular");
+  const [modalityTab, setModalityTab] = useState<"tabular" | "vision" | "connector">("tabular");
+  const [connectors, setConnectors] = useState<any[]>([]);
+  const [connName, setConnName] = useState("Production DB");
+  const [connType, setConnType] = useState<"postgres" | "mysql" | "sqlite" | "s3_parquet" | "http_csv">("postgres");
+  const [connUri, setConnUri] = useState("");
+  const [connQuery, setConnQuery] = useState("SELECT * FROM events LIMIT 100");
+  const [selectedConnId, setSelectedConnId] = useState("");
+  const [connTables, setConnTables] = useState<string[]>([]);
+  const [connPreview, setConnPreview] = useState<{ columns: string[]; rows: any[] } | null>(null);
+  const [connBusy, setConnBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -116,14 +125,82 @@ export function SourceStage() {
     }
   };
 
-  const handleLoadSampleVision = async () => {
+  useEffect(() => {
+    if (modalityTab === "connector" && currentProjectId) {
+      api.listConnectors(currentProjectId).then(list => {
+        setConnectors(list);
+        if (list.length > 0 && !selectedConnId) setSelectedConnId(list[0].id);
+      }).catch(() => {});
+    }
+  }, [modalityTab, currentProjectId, selectedConnId]);
+
+  const handleLoadSampleVision = async (taskType: "classification" | "object_detection" = "classification") => {
     setUploading(true);
-    const res = await loadSampleVisionDataset();
+    const res = await loadSampleVisionDataset(taskType);
     setUploading(false);
     if (res.success) {
-      toast.success("Loaded built-in 3-class Vision defect inspection dataset");
+      toast.success(
+        taskType === "object_detection"
+          ? "Loaded built-in YOLO Object Detection sample dataset"
+          : "Loaded built-in 3-class Vision defect inspection dataset"
+      );
     } else {
       toast.error(`Vision sample load failed: ${res.error}`);
+    }
+  };
+
+  const handleCreateConnector = async () => {
+    if (!currentProjectId || !connUri.trim()) {
+      toast.error("Enter connection URI or URL");
+      return;
+    }
+    setConnBusy(true);
+    try {
+      const cfg = connType === "http_csv" ? { url: connUri.trim() } : { uri: connUri.trim() };
+      const res = await api.createConnector(currentProjectId, {
+        name: connName.trim() || connType,
+        connector_type: connType,
+        config: cfg,
+        test_before_save: true,
+      });
+      toast.success("Connection verified & encrypted");
+      setSelectedConnId(res.connection.id);
+      const list = await api.listConnectors(currentProjectId);
+      setConnectors(list);
+      const tbls = await api.listConnectorTables(res.connection.id).catch(() => ({ tables: [] }));
+      setConnTables(tbls.tables || []);
+    } catch (e: any) {
+      toast.error(e?.message || "Connection failed");
+    } finally {
+      setConnBusy(false);
+    }
+  };
+
+  const handlePreviewConnector = async () => {
+    if (!selectedConnId) return;
+    setConnBusy(true);
+    try {
+      const prev = await api.previewConnector(selectedConnId, connQuery, 25);
+      setConnPreview(prev);
+    } catch (e: any) {
+      toast.error(e?.message || "Preview failed");
+    } finally {
+      setConnBusy(false);
+    }
+  };
+
+  const handleImportConnector = async () => {
+    if (!selectedConnId) return;
+    setConnBusy(true);
+    try {
+      await api.importConnector(selectedConnId, connQuery, `${connName} Snapshot`);
+      await refreshProjectDetail();
+      toast.success("Snapshot imported into Project Datasets");
+      setModalityTab("tabular");
+    } catch (e: any) {
+      toast.error(e?.message || "Snapshot import failed");
+    } finally {
+      setConnBusy(false);
     }
   };
 
@@ -160,12 +237,126 @@ export function SourceStage() {
               modalityTab === "vision" ? "bg-indigo-600 text-white font-medium" : "text-slate-600 hover:text-slate-900"
             }`}
           >
-            <ImageIcon className="w-3.5 h-3.5" /> Computer Vision (CNN)
+            <ImageIcon className="w-3.5 h-3.5" /> Computer Vision (CNN / YOLO)
+          </button>
+          <button
+            onClick={() => setModalityTab("connector")}
+            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
+              modalityTab === "connector" ? "bg-emerald-700 text-white font-medium" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Plug className="w-3.5 h-3.5" /> Database / Cloud Source
           </button>
         </div>
       </div>
 
-      {modalityTab === "vision" ? (
+      {modalityTab === "connector" ? (
+        <div className="space-y-4">
+          <div className="bi-card p-5 space-y-3">
+            <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
+              <Plug className="w-4 h-4 text-emerald-700" /> Live External Database & Cloud Warehouse Connector
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Credentials are encrypted at rest via Fernet (`SECRET_KEY`). Import snapshots directly into Datasets for Joins, BI Studio & AutoML.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <input
+                value={connName}
+                onChange={e => setConnName(e.target.value)}
+                placeholder="Connection Name"
+                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded"
+              />
+              <select
+                value={connType}
+                onChange={e => setConnType(e.target.value as any)}
+                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+              >
+                <option value="postgres">PostgreSQL URI</option>
+                <option value="mysql">MySQL URI</option>
+                <option value="sqlite">SQLite URI / Path</option>
+                <option value="s3_parquet">S3 Parquet URI (s3://...)</option>
+                <option value="http_csv">HTTP CSV / Parquet URL</option>
+              </select>
+              <input
+                value={connUri}
+                onChange={e => setConnUri(e.target.value)}
+                placeholder={connType === "http_csv" ? "https://example.com/data.csv" : "postgresql://user:pass@host:5432/db"}
+                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded font-mono"
+              />
+            </div>
+            <button
+              onClick={handleCreateConnector}
+              disabled={connBusy}
+              className="text-xs px-3 py-1.5 bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-50"
+            >
+              {connBusy ? "Testing…" : "Test & Save Encrypted Connection"}
+            </button>
+          </div>
+
+          {connectors.length > 0 && (
+            <div className="bi-card p-5 space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
+                <div>
+                  <label className="text-[10px] text-slate-500 uppercase">Saved Connection</label>
+                  <select
+                    value={selectedConnId}
+                    onChange={e => setSelectedConnId(e.target.value)}
+                    className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded bg-white mt-0.5"
+                  >
+                    {connectors.map(c => (
+                      <option key={c.id} value={c.id}>{c.name} ({c.connectorType})</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <label className="text-[10px] text-slate-500 uppercase">Table Name or Read-Only SQL SELECT</label>
+                  <input
+                    value={connQuery}
+                    onChange={e => setConnQuery(e.target.value)}
+                    className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded font-mono mt-0.5"
+                  />
+                </div>
+              </div>
+              {connTables.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  <span className="text-slate-500">Tables:</span>
+                  {connTables.map(t => (
+                    <button key={t} onClick={() => setConnQuery(t)} className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 font-mono">
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button onClick={handlePreviewConnector} disabled={connBusy} className="text-xs px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">
+                  Run SQL Preview
+                </button>
+                <button onClick={handleImportConnector} disabled={connBusy} className="text-xs px-3 py-1.5 bg-slate-900 text-white rounded hover:bg-slate-800">
+                  Import Snapshot into Dataset
+                </button>
+              </div>
+              {connPreview && (
+                <div className="overflow-x-auto border border-slate-200 rounded max-h-56">
+                  <table className="w-full text-[11px] text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200">
+                      <tr>
+                        {connPreview.columns.map(col => <th key={col} className="px-2.5 py-1.5 font-mono">{col}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {connPreview.rows.slice(0, 10).map((r, i) => (
+                        <tr key={i}>
+                          {connPreview.columns.map(col => <td key={col} className="px-2.5 py-1 font-mono truncate max-w-[160px]">{String(r[col] ?? "")}</td>)}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      ) : modalityTab === "vision" ? (
         <div className="space-y-4">
           <div
             onClick={() => !uploading && visionInput.current?.click()}
@@ -210,13 +401,22 @@ export function SourceStage() {
                 48 RGB images across 3 visual classes (clean_surface, scratch_defect, spot_defect) generated cleanly for CNN training.
               </p>
             </div>
-            <button
-              onClick={handleLoadSampleVision}
-              disabled={uploading}
-              className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
-            >
-              Load Vision Sample
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handleLoadSampleVision("classification")}
+                disabled={uploading}
+                className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+              >
+                Load Vision Sample
+              </button>
+              <button
+                onClick={() => handleLoadSampleVision("object_detection")}
+                disabled={uploading}
+                className="text-xs px-3 py-1.5 border border-indigo-300 bg-indigo-50 text-indigo-800 rounded hover:bg-indigo-100 disabled:opacity-50"
+              >
+                Load YOLO Detection Sample
+              </button>
+            </div>
           </div>
 
           {visionProfile && (

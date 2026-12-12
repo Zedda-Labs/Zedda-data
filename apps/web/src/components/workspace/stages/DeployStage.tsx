@@ -6,7 +6,7 @@ import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key,
 import { toast } from "sonner";
 
 export function DeployStage() {
-  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, exportPythonScript } = useAutoSage();
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, exportPythonScript, exportModelOnnx } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
@@ -14,6 +14,7 @@ export function DeployStage() {
   const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "sdk" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
   const [testImageFile, setTestImageFile] = useState<File | null>(null);
+  const [testImageUrl, setTestImageUrl] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
   const [testing, setTesting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -194,18 +195,33 @@ export function DeployStage() {
             </button>
           );
         })}
-        {/* Export Python Script button */}
-        <button
-          onClick={async () => {
-            setExporting(true);
-            try { await exportPythonScript(); } finally { setExporting(false); }
-          }}
-          disabled={exporting}
-          className="ml-auto flex items-center gap-1.5 px-3 py-2 text-xs text-stone-500 hover:text-stone-700 disabled:opacity-50"
-        >
-          {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-          Export Python Script
-        </button>
+        {/* Export Python & ONNX buttons */}
+        <div className="ml-auto flex items-center gap-1">
+          {defaultModelId && (
+            <button
+              onClick={async () => {
+                setExporting(true);
+                try { await exportModelOnnx(defaultModelId); } finally { setExporting(false); }
+              }}
+              disabled={exporting}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export ONNX
+            </button>
+          )}
+          <button
+            onClick={async () => {
+              setExporting(true);
+              try { await exportPythonScript(); } finally { setExporting(false); }
+            }}
+            disabled={exporting}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs text-stone-500 hover:text-stone-700 disabled:opacity-50"
+          >
+            {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            Export Python Script
+          </button>
+        </div>
       </div>
 
       {/* Tab content */}
@@ -451,7 +467,11 @@ client.log_feedback(
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={e => setTestImageFile(e.target.files?.[0] || null)}
+                    onChange={e => {
+                      const f = e.target.files?.[0] || null;
+                      setTestImageFile(f);
+                      setTestImageUrl(f ? URL.createObjectURL(f) : null);
+                    }}
                     className="block text-xs"
                   />
                   {testImageFile && (
@@ -493,9 +513,37 @@ client.log_feedback(
                       {JSON.stringify({
                         prediction: testResult.output ?? testResult.prediction,
                         probability: testResult.probability,
+                        boxes: testResult.boxes,
                       }, null, 2)}
                     </pre>
                   </div>
+                  {testImageUrl && Array.isArray(testResult.boxes) && testResult.boxes.length > 0 && (
+                    <div>
+                      <p className="text-[10px] text-stone-500 uppercase mb-1">YOLO Bounding-Box Overlay Preview</p>
+                      <div className="relative inline-block border border-stone-200 rounded overflow-hidden">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={testImageUrl} alt="Detection preview" className="max-h-64 block" />
+                        <svg viewBox="0 0 1 1" preserveAspectRatio="none" className="absolute inset-0 w-full h-full pointer-events-none">
+                          {testResult.boxes.map((b: any, i: number) => {
+                            const [x1, y1, x2, y2] = b.bbox_norm || [0.1, 0.1, 0.4, 0.4];
+                            return (
+                              <g key={i}>
+                                <rect
+                                  x={x1}
+                                  y={y1}
+                                  width={Math.max(0.02, x2 - x1)}
+                                  height={Math.max(0.02, y2 - y1)}
+                                  fill="none"
+                                  stroke="#22c55e"
+                                  strokeWidth="0.015"
+                                />
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </>

@@ -1,0 +1,222 @@
+"""
+AutoSage Core Engine — Authentication, JWT, Personal API Keys, Fernet Crypto & Tenant RBAC
+"""
+
+import base64
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Iterable, Optional
+
+import bcrypt
+from cryptography.fernet import Fernet
+from fastapi import Depends, HTTPException, Request, status
+from jose import JWTError, jwt
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config import settings
+from database import get_db
+from models.orm_models import Project, User, OrgMembership
+
+ADMIN_OR_DS_ROLES = ("admin", "data_scientist")
+WRITE_ROLES = ("admin", "data_scientist", "analyst")
+ALL_ROLES = ("admin", "data_scientist", "analyst", "viewer")
+
+
+def hash_password(password: str) -> str:
+    pw_bytes = password.encode("utf-8")[:72]
+    return bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_password(password: str, hashed_password: Optional[str]) -> bool:
+    if not hashed_password:
+        return False
+    try:
+        pw_bytes = password.encode("utf-8")[:72]
+        return bcrypt.checkpw(pw_bytes, hashed_password.encode("utf-8"))
+    except Exception:
+        return False
+
+
+def generate_personal_api_key() -> str:
+    return f"asg_{secrets.token_urlsafe(32)}"
+
+
+def _get_fernet() -> Fernet:
+    digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def encrypt_secret(plaintext: str) -> str:
+    return _get_fernet().encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+
+def decrypt_secret(ciphertext: str) -> str:
+    return _get_fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+
+def create_access_token(
+    user_id: str,
+    email: str,
+    org_id: Optional[str],
+    role: str,
+    expires_minutes: Optional[int] = None,
+) -> str:
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=expires_minutes or settings.JWT_EXPIRE_MINUTES)
+    payload = {
+        "sub": user_id,
+        "email": email,
+        "org_id": org_id,
+        "role": role,
+        "iat": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.JWT_ALGORITHM)
+
+
+def decode_access_token(token: str) -> dict:
+    try:
+        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+    except JWTError as e:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=f"Invalid or expired JWT token: {e}",
+        )
+
+
+def _extract_user_credential(request: Request) -> Optional[str]:
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header.split(" ", 1)[1].strip()
+        # Deployment prediction keys start with sec_live_ and are NOT user JWTs/API keys
+        if token and not token.startswith("sec_live_"):
+            return token
+    x_api_key = (request.headers.get("X-API-Key") or "").strip()
+    if x_api_key and not x_api_key.startswith("sec_live_"):
+        return x_api_key
+    return None
+
+
+async def get_optional_user(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Optional[User]:
+    """
+    Resolve authenticated User from Bearer JWT or X-API-Key (`asg_...`).
+    - If a credential IS supplied and invalid -> raises 401.
+    - If NO credential is supplied -> returns None unless settings.REQUIRE_AUTH is True.
+    """
+    token = _extract_user_credential(request)
+    if not token:
+        if settings.REQUIRE_AUTH:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required",
+            )
+        return None
+
+    if token.startswith("asg_"):
+        res = await db.execute(select(User).where(User.api_key == token))
+        user = res.scalar_one_or_none()
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked personal API key",
+            )
+        return user
+
+    payload = decode_access_token(token)
+    user_id = payload.get("sub")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token subject")
+
+    user = await db.get(User, user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found or inactive")
+
+    # Sync active org/role from token if user has membership
+    token_org_id = payload.get("org_id")
+    if token_org_id and token_org_id != user.org_id:
+        mem = (
+            await db.execute(
+                select(OrgMembership)
+                .where(OrgMembership.user_id == user.id)
+                .where(OrgMembership.org_id == token_org_id)
+            )
+        ).scalar_one_or_none()
+        if mem:
+            user.org_id = mem.org_id
+            user.role = mem.role
+    elif payload.get("role") and not user.role:
+        user.role = payload["role"]
+
+    return user
+
+
+async def get_current_user(user: Optional[User] = Depends(get_optional_user)) -> User:
+    """Strictly require an authenticated User (JWT or personal API key)."""
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required (Bearer JWT or X-API-Key)",
+        )
+    return user
+
+
+def require_role(allowed_roles: Iterable[str]):
+    """FastAPI dependency factory enforcing RBAC role membership."""
+    allowed = set(allowed_roles)
+
+    async def _checker(user: User = Depends(get_current_user)) -> User:
+        if (user.role or "viewer") not in allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{user.role}' is not authorized. Required: {sorted(allowed)}",
+            )
+        return user
+
+    return _checker
+
+
+def enforce_project_access(
+    project: Optional[Project],
+    user: Optional[User],
+    *,
+    require_write: bool = False,
+    allowed_roles: Optional[Iterable[str]] = None,
+) -> None:
+    """
+    Enforce multi-tenant organization isolation and optional RBAC role checks on a Project.
+    Preserves backward compatibility for unowned local workbench projects (project.org_id is None)
+    when REQUIRE_AUTH is False and no user token is presented.
+    """
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    if project.org_id is not None:
+        if user is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to access organization project",
+            )
+        if user.org_id != project.org_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: project belongs to another organization",
+            )
+
+    if user is not None:
+        role = user.role or "viewer"
+        if allowed_roles is not None and role not in set(allowed_roles):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Role '{role}' cannot perform this action. Required: {sorted(set(allowed_roles))}",
+            )
+        if require_write and role == "viewer":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Viewer role is read-only",
+            )
+

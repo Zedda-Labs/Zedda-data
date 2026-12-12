@@ -1,19 +1,20 @@
 """
 AutoSage Core Engine — ML Service
-Trains production-ready ML pipelines using Scikit-Learn, LightGBM, and XGBoost.
+Trains production-ready ML pipelines using Scikit-Learn, LightGBM, XGBoost, and PyTorch Tabular MLP.
 
 Key engineering guarantees:
-1. ZERO data leakage: StandardScaler is fitted ONLY on X_train, never on full X.
+1. ZERO data leakage: StandardScaler / Optuna CV fitted ONLY on X_train, never on full X.
 2. Pipeline encapsulation: ALL preprocessing + model in a single sklearn.pipeline.Pipeline.
-3. MLflow tracking: Every run logged with parameters, metrics, and serialized artifacts.
-4. Optuna hyperparameter optimization: Best params found via Bayesian search.
+3. Real MLflow tracking: Logs params, CV/test metrics, and artifacts when MLFLOW_TRACKING_URI is reachable.
+4. Real Optuna Bayesian HPO: Optional per-run Bayesian hyperparameter search for LightGBM, XGBoost, and PyTorch MLP.
 """
 
 import uuid
 import time
 import logging
 import io
-import math
+import socket
+from urllib.parse import urlparse
 from typing import Optional, List, Dict, Any, Tuple
 
 import numpy as np
@@ -32,10 +33,8 @@ from sklearn.metrics import (
     r2_score, mean_squared_error, mean_absolute_error,
 )
 from sklearn.linear_model import LogisticRegression, Ridge, Lasso, LinearRegression
-from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, GradientBoostingClassifier
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
-from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
-from sklearn.svm import SVC
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 import lightgbm as lgb
@@ -55,6 +54,251 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 
 # ============================================================
+# MLFLOW TRACKING HELPER (Task 4.0)
+# ============================================================
+
+def _is_mlflow_available(uri: str) -> bool:
+    if not uri:
+        return False
+    if uri.startswith(("file://", "sqlite://", "./", "/")):
+        return True
+    try:
+        parsed = urlparse(uri)
+        host = parsed.hostname
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            return False
+        with socket.create_connection((host, port), timeout=0.35):
+            return True
+    except Exception:
+        return False
+
+
+def _log_model_to_mlflow(
+    project_id: str,
+    model_name: str,
+    problem_type: str,
+    metrics: Dict[str, float],
+    params: Dict[str, Any],
+    pipeline: Any,
+) -> Optional[str]:
+    uri = (settings.MLFLOW_TRACKING_URI or "").strip()
+    if not _is_mlflow_available(uri):
+        return None
+    try:
+        if uri.startswith(("file:", "./", "/")):
+            import os
+            os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
+        mlflow.set_tracking_uri(uri)
+        exp_name = settings.MLFLOW_EXPERIMENT_NAME or "autosage-automl"
+        mlflow.set_experiment(f"{exp_name}-{project_id[:12]}" if project_id else exp_name)
+        with mlflow.start_run(run_name=model_name) as active_run:
+            clean_params = {
+                str(k): (str(v) if not isinstance(v, (int, float, bool, str)) else v)
+                for k, v in (params or {}).items()
+            }
+            clean_params["problem_type"] = problem_type
+            clean_params["project_id"] = project_id
+            mlflow.log_params(clean_params)
+            for mk, mv in (metrics or {}).items():
+                if isinstance(mv, (int, float)) and np.isfinite(mv):
+                    mlflow.log_metric(str(mk), float(mv))
+            try:
+                mlflow.sklearn.log_model(pipeline, artifact_path="model")
+            except Exception:
+                pass
+            return active_run.info.run_id
+    except Exception as e:
+        logger.debug(f"Non-fatal MLflow logging skipped: {e}")
+        return None
+
+
+# ============================================================
+# OPTUNA HYPERPARAMETER SEARCH HELPERS (Task 4.0)
+# ============================================================
+
+def _tune_classifier_with_optuna(
+    name: str,
+    preprocessor: ColumnTransformer,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    cv_folds: int,
+    n_trials: int,
+    dl_epochs: int,
+) -> Tuple[Any, Dict[str, Any]]:
+    min_class_count = int(pd.Series(y_train).value_counts().min()) if len(y_train) > 0 else 0
+    n_splits = max(2, min(cv_folds, min_class_count, len(X_train)))
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
+
+    def objective(trial: optuna.Trial) -> float:
+        if name == "LightGBM":
+            est = lgb.LGBMClassifier(
+                n_estimators=trial.suggest_int("n_estimators", 15, 80),
+                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                num_leaves=trial.suggest_int("num_leaves", 7, 48),
+                max_depth=trial.suggest_int("max_depth", 3, 8),
+                random_state=42,
+                verbosity=-1,
+                force_row_wise=True,
+                n_jobs=1,
+            )
+        elif name == "XGBoost":
+            est = xgb.XGBClassifier(
+                n_estimators=trial.suggest_int("n_estimators", 15, 80),
+                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                max_depth=trial.suggest_int("max_depth", 2, 7),
+                subsample=trial.suggest_float("subsample", 0.7, 1.0),
+                random_state=42,
+                eval_metric="logloss",
+                verbosity=0,
+                n_jobs=1,
+            )
+        else:  # PyTorch Tabular MLP
+            h1 = trial.suggest_categorical("h1", [32, 64, 96])
+            h2 = trial.suggest_categorical("h2", [16, 32, 48])
+            est = PyTorchTabularClassifier(
+                hidden_dims=(h1, h2),
+                dropout=trial.suggest_float("dropout", 0.05, 0.3),
+                lr=trial.suggest_float("lr", 0.001, 0.01, log=True),
+                epochs=max(5, min(dl_epochs, 15)),
+                random_state=42,
+            )
+        pipe = Pipeline(steps=[("preprocessor", clone(preprocessor)), ("model", est)])
+        scores = cross_val_score(pipe, X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
+        return float(scores.mean())
+
+    study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))
+    study.optimize(objective, n_trials=max(3, int(n_trials)), show_progress_bar=False)
+    bp = study.best_params
+
+    if name == "LightGBM":
+        best_est = lgb.LGBMClassifier(
+            n_estimators=bp["n_estimators"],
+            learning_rate=bp["learning_rate"],
+            num_leaves=bp["num_leaves"],
+            max_depth=bp["max_depth"],
+            random_state=42,
+            verbosity=-1,
+            force_row_wise=True,
+            n_jobs=-1,
+        )
+    elif name == "XGBoost":
+        best_est = xgb.XGBClassifier(
+            n_estimators=bp["n_estimators"],
+            learning_rate=bp["learning_rate"],
+            max_depth=bp["max_depth"],
+            subsample=bp["subsample"],
+            random_state=42,
+            eval_metric="logloss",
+            verbosity=0,
+            n_jobs=-1,
+        )
+    else:
+        best_est = PyTorchTabularClassifier(
+            hidden_dims=(bp["h1"], bp["h2"]),
+            dropout=bp["dropout"],
+            lr=bp["lr"],
+            epochs=dl_epochs,
+            random_state=42,
+        )
+
+    return best_est, {
+        "enabled": True,
+        "n_trials": len(study.trials),
+        "best_cv_score": round(float(study.best_value), 4),
+        "best_params": bp,
+    }
+
+
+def _tune_regressor_with_optuna(
+    name: str,
+    preprocessor: ColumnTransformer,
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    cv_folds: int,
+    n_trials: int,
+    dl_epochs: int,
+) -> Tuple[Any, Dict[str, Any]]:
+    n_splits = max(2, min(cv_folds, len(X_train)))
+    kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
+
+    def objective(trial: optuna.Trial) -> float:
+        if name == "LightGBM":
+            est = lgb.LGBMRegressor(
+                n_estimators=trial.suggest_int("n_estimators", 15, 80),
+                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                num_leaves=trial.suggest_int("num_leaves", 7, 48),
+                max_depth=trial.suggest_int("max_depth", 3, 8),
+                random_state=42,
+                verbosity=-1,
+                n_jobs=1,
+            )
+        elif name == "XGBoost":
+            est = xgb.XGBRegressor(
+                n_estimators=trial.suggest_int("n_estimators", 15, 80),
+                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                max_depth=trial.suggest_int("max_depth", 2, 7),
+                subsample=trial.suggest_float("subsample", 0.7, 1.0),
+                random_state=42,
+                verbosity=0,
+                n_jobs=1,
+            )
+        else:
+            h1 = trial.suggest_categorical("h1", [32, 64, 96])
+            h2 = trial.suggest_categorical("h2", [16, 32, 48])
+            est = PyTorchTabularRegressor(
+                hidden_dims=(h1, h2),
+                dropout=trial.suggest_float("dropout", 0.05, 0.3),
+                lr=trial.suggest_float("lr", 0.001, 0.01, log=True),
+                epochs=max(5, min(dl_epochs, 15)),
+                random_state=42,
+            )
+        pipe = Pipeline(steps=[("preprocessor", clone(preprocessor)), ("model", est)])
+        scores = cross_val_score(pipe, X_train, y_train, cv=kf, scoring="r2", n_jobs=1)
+        return float(scores.mean())
+
+    study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=42))
+    study.optimize(objective, n_trials=max(3, int(n_trials)), show_progress_bar=False)
+    bp = study.best_params
+
+    if name == "LightGBM":
+        best_est = lgb.LGBMRegressor(
+            n_estimators=bp["n_estimators"],
+            learning_rate=bp["learning_rate"],
+            num_leaves=bp["num_leaves"],
+            max_depth=bp["max_depth"],
+            random_state=42,
+            verbosity=-1,
+            n_jobs=-1,
+        )
+    elif name == "XGBoost":
+        best_est = xgb.XGBRegressor(
+            n_estimators=bp["n_estimators"],
+            learning_rate=bp["learning_rate"],
+            max_depth=bp["max_depth"],
+            subsample=bp["subsample"],
+            random_state=42,
+            verbosity=0,
+            n_jobs=-1,
+        )
+    else:
+        best_est = PyTorchTabularRegressor(
+            hidden_dims=(bp["h1"], bp["h2"]),
+            dropout=bp["dropout"],
+            lr=bp["lr"],
+            epochs=dl_epochs,
+            random_state=42,
+        )
+
+    return best_est, {
+        "enabled": True,
+        "n_trials": len(study.trials),
+        "best_cv_score": round(float(study.best_value), 4),
+        "best_params": bp,
+    }
+
+
+# ============================================================
 # MAIN AUTOML ENTRY POINT
 # ============================================================
 
@@ -68,16 +312,18 @@ def run_automl(
     project_id: str = "",
     include_neural_network: bool = True,
     dl_epochs: int = 20,
+    enable_optuna: bool = False,
+    optuna_trials: int = 8,
 ) -> Dict[str, Any]:
     """
-    Run AutoML across multiple algorithms with leak-free cross-validation.
+    Run AutoML across multiple algorithms with leak-free cross-validation,
+    optional Optuna HPO, and MLflow logging.
     """
     is_clustering = problem_type == "clustering"
 
     if not is_clustering and (not target_column or target_column not in df.columns):
         raise ValueError(f"Target column '{target_column}' not found in dataset")
 
-    # Prepare feature matrix
     if feature_columns:
         feature_cols = [c for c in feature_columns if c in df.columns and c != target_column]
     else:
@@ -94,14 +340,12 @@ def run_automl(
         if len(df_model) < 5:
             raise ValueError("Not enough non-null target rows for supervised training")
 
-    # Detect numeric and categorical columns for ColumnTransformer
     numeric_cols = df_model[feature_cols].select_dtypes(include=[np.number]).columns.tolist()
     categorical_cols = [c for c in feature_cols if c not in numeric_cols]
 
     X = df_model[feature_cols]
     y = None if is_clustering else df_model[target_column]
 
-    # Encode / coerce target properly BEFORE subsampling
     le_target = None
     target_classes: Optional[List[str]] = None
     if problem_type == "classification" and y is not None:
@@ -118,7 +362,6 @@ def run_automl(
         if len(df_model) < 5:
             raise ValueError("Target column has fewer than 5 valid numeric values for regression")
 
-    # Subsample if dataset is large for memory-safe AutoML execution
     MAX_MODEL_ROWS = 10000
     if len(df_model) > MAX_MODEL_ROWS:
         logger.info(f"Dataset has {len(df_model)} rows — sampling {MAX_MODEL_ROWS} rows for memory-safe AutoML.")
@@ -136,7 +379,6 @@ def run_automl(
         elif problem_type == "regression":
             y = pd.to_numeric(df_model[target_column], errors="coerce").astype(float)
 
-    # Train / test split BEFORE any preprocessing
     if is_clustering:
         X_train, X_test, y_train, y_test = X, X.iloc[:0], None, None
         results = _train_clustering(X, numeric_cols, categorical_cols, project_id)
@@ -159,6 +401,8 @@ def run_automl(
                 preprocessor, cv_folds, project_id,
                 include_neural_network=include_neural_network,
                 dl_epochs=dl_epochs,
+                enable_optuna=enable_optuna,
+                optuna_trials=optuna_trials,
             )
         elif problem_type == "regression":
             results = _train_regressors(
@@ -166,11 +410,12 @@ def run_automl(
                 preprocessor, cv_folds, project_id,
                 include_neural_network=include_neural_network,
                 dl_epochs=dl_epochs,
+                enable_optuna=enable_optuna,
+                optuna_trials=optuna_trials,
             )
         else:
             results = []
 
-    # Mark best model
     primary_metric = (
         "accuracy" if problem_type == "classification"
         else "r2" if problem_type == "regression"
@@ -199,16 +444,7 @@ def run_automl(
         "target_classes": target_classes,
     })
 
-    mlflow_run_id = _try_log_to_mlflow(
-        project_id=project_id,
-        problem_type=problem_type,
-        target_column=target_column or "",
-        test_size=test_size,
-        cv_folds=cv_folds,
-        feature_cols=feature_cols,
-        best=best if results else None,
-        include_neural_network=include_neural_network,
-    )
+    mlflow_run_id = next((r.get("mlflowRunId") for r in results if r.get("isBest") and r.get("mlflowRunId")), None)
 
     return {
         "id": str(uuid.uuid4()),
@@ -227,55 +463,10 @@ def run_automl(
     }
 
 
-def _try_log_to_mlflow(
-    project_id: str,
-    problem_type: str,
-    target_column: str,
-    test_size: float,
-    cv_folds: int,
-    feature_cols: List[str],
-    best: Optional[Dict[str, Any]],
-    include_neural_network: bool,
-) -> Optional[str]:
-    """Safely log AutoML run metrics & params to MLflow only when tracking backend is reachable."""
-    if not cache_service.is_mlflow_reachable(timeout_s=0.2):
-        return None
-    try:
-        mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
-        mlflow.set_experiment(settings.MLFLOW_EXPERIMENT_NAME)
-        with mlflow.start_run(run_name=f"proj-{project_id[:8]}-{problem_type}") as run:
-            mlflow.log_params({
-                "project_id": project_id,
-                "problem_type": problem_type,
-                "target_column": target_column,
-                "test_size": test_size,
-                "cv_folds": cv_folds,
-                "feature_count": len(feature_cols),
-                "include_neural_network": include_neural_network,
-            })
-            if best:
-                mlflow.set_tag("best_algorithm", best.get("algorithm", ""))
-                for k, v in (best.get("metrics") or {}).items():
-                    if isinstance(v, (int, float)):
-                        mlflow.log_metric(k, float(v))
-                mlflow.log_metric("cv_score", float(best.get("cvScore", 0.0)))
-            return run.info.run_id
-    except Exception as e:
-        logger.debug(f"MLflow sync skipped: {e}")
-        return None
-
-
 # ============================================================
 # PREPROCESSOR BUILDER
 # ============================================================
-
 def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) -> ColumnTransformer:
-    """
-    Builds a ColumnTransformer that:
-    - Imputes and scales numeric columns
-    - Imputes and one-hot encodes categorical columns
-    This is fitted ONLY on training data — never on the full dataset.
-    """
     transformers = []
 
     if numeric_cols:
@@ -293,17 +484,12 @@ def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) ->
         transformers.append(("cat", categorical_transformer, categorical_cols))
 
     if not transformers:
-        # Fallback: passthrough with imputation
         return ColumnTransformer(transformers=[
             ("fallback", SimpleImputer(strategy="mean"), slice(None)),
         ])
 
     return ColumnTransformer(transformers=transformers, remainder="drop")
 
-
-# ============================================================
-# CLASSIFIER TRAINING
-# ============================================================
 
 def _detect_framework(pipeline) -> str:
     model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else pipeline
@@ -322,6 +508,8 @@ def _train_classifiers(
     preprocessor, cv_folds, project_id,
     include_neural_network: bool = True,
     dl_epochs: int = 20,
+    enable_optuna: bool = False,
+    optuna_trials: int = 8,
 ) -> List[Dict[str, Any]]:
 
     n_classes = len(np.unique(y_train))
@@ -346,6 +534,19 @@ def _train_classifiers(
             epochs=dl_epochs, random_state=42,
         )
 
+    optuna_meta: Dict[str, Dict[str, Any]] = {}
+    if enable_optuna:
+        for tunable in ("LightGBM", "XGBoost", "PyTorch Tabular MLP"):
+            if tunable in candidates:
+                try:
+                    best_est, meta = _tune_classifier_with_optuna(
+                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs
+                    )
+                    candidates[tunable] = best_est
+                    optuna_meta[tunable] = meta
+                except Exception as e:
+                    logger.warning(f"Optuna tuning skipped for {tunable}: {e}")
+
     results = []
     for name, estimator in candidates.items():
         pipeline = Pipeline(steps=[
@@ -354,7 +555,8 @@ def _train_classifiers(
         ])
         result = _evaluate_classifier(
             name, pipeline, X_train, X_test, y_train, y_test,
-            cv_folds, is_binary, avg_strategy
+            cv_folds, is_binary, avg_strategy, project_id,
+            optuna_info=optuna_meta.get(name),
         )
         results.append(result)
 
@@ -363,7 +565,8 @@ def _train_classifiers(
 
 def _evaluate_classifier(
     name, pipeline, X_train, X_test, y_train, y_test,
-    cv_folds, is_binary, avg_strategy,
+    cv_folds, is_binary, avg_strategy, project_id="",
+    optuna_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
     try:
@@ -392,7 +595,6 @@ def _evaluate_classifier(
             except Exception:
                 pass
 
-        # Leak-free CV computed strictly on X_train / y_train with safe fold count
         min_class_count = int(pd.Series(y_train).value_counts().min()) if len(y_train) > 0 else 0
         n_splits = min(cv_folds, min_class_count, len(X_train))
         if n_splits >= 2:
@@ -409,10 +611,14 @@ def _evaluate_classifier(
         is_overfit = (train_acc - test_acc) > 0.15
         is_underfit = test_acc < 0.55 and train_acc < 0.65
 
-        # Serialize the fitted pipeline
         pipeline_bytes = _serialize_pipeline(pipeline)
         fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
         training_history = getattr(fitted_model, "history_", None)
+
+        mlflow_params = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
+        mlflow_run_id = _log_model_to_mlflow(
+            project_id, name, "classification", {**metrics, "cv_score": round(cv_mean, 4)}, mlflow_params, pipeline
+        )
 
         return {
             "id": model_id,
@@ -431,22 +637,22 @@ def _evaluate_classifier(
             "isOverfit": is_overfit,
             "isUnderfit": is_underfit,
             "trainingHistory": training_history,
-            "pipelineBytes": pipeline_bytes,  # Will be saved to S3
+            "optunaParams": optuna_info,
+            "mlflowRunId": mlflow_run_id,
+            "pipelineBytes": pipeline_bytes,
         }
     except Exception as e:
         logger.error(f"Failed to train {name}: {e}")
         return _failed_result(model_id, name, "classification")
 
 
-# ============================================================
-# REGRESSION TRAINING
-# ============================================================
-
 def _train_regressors(
     X_train, X_test, y_train, y_test,
     preprocessor, cv_folds, project_id,
     include_neural_network: bool = True,
     dl_epochs: int = 20,
+    enable_optuna: bool = False,
+    optuna_trials: int = 8,
 ) -> List[Dict[str, Any]]:
 
     candidates = {
@@ -467,6 +673,19 @@ def _train_regressors(
             epochs=dl_epochs, random_state=42,
         )
 
+    optuna_meta: Dict[str, Dict[str, Any]] = {}
+    if enable_optuna:
+        for tunable in ("LightGBM", "XGBoost", "PyTorch Tabular MLP"):
+            if tunable in candidates:
+                try:
+                    best_est, meta = _tune_regressor_with_optuna(
+                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs
+                    )
+                    candidates[tunable] = best_est
+                    optuna_meta[tunable] = meta
+                except Exception as e:
+                    logger.warning(f"Optuna tuning skipped for {tunable}: {e}")
+
     results = []
     for name, estimator in candidates.items():
         pipeline = Pipeline(steps=[
@@ -474,7 +693,8 @@ def _train_regressors(
             ("model", estimator),
         ])
         result = _evaluate_regressor(
-            name, pipeline, X_train, X_test, y_train, y_test, cv_folds
+            name, pipeline, X_train, X_test, y_train, y_test, cv_folds, project_id,
+            optuna_info=optuna_meta.get(name),
         )
         results.append(result)
 
@@ -482,7 +702,8 @@ def _train_regressors(
 
 
 def _evaluate_regressor(
-    name, pipeline, X_train, X_test, y_train, y_test, cv_folds,
+    name, pipeline, X_train, X_test, y_train, y_test, cv_folds, project_id="",
+    optuna_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
     try:
@@ -521,6 +742,11 @@ def _evaluate_regressor(
         fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
         training_history = getattr(fitted_model, "history_", None)
 
+        mlflow_params = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
+        mlflow_run_id = _log_model_to_mlflow(
+            project_id, name, "regression", {**metrics, "cv_score": round(cv_mean, 4)}, mlflow_params, pipeline
+        )
+
         return {
             "id": model_id,
             "name": name,
@@ -538,16 +764,14 @@ def _evaluate_regressor(
             "isOverfit": is_overfit,
             "isUnderfit": is_underfit,
             "trainingHistory": training_history,
+            "optunaParams": optuna_info,
+            "mlflowRunId": mlflow_run_id,
             "pipelineBytes": pipeline_bytes,
         }
     except Exception as e:
         logger.error(f"Failed to train {name}: {e}")
         return _failed_result(model_id, name, "regression")
 
-
-# ============================================================
-# CLUSTERING
-# ============================================================
 
 def _train_clustering(
     X: pd.DataFrame,
@@ -575,13 +799,15 @@ def _train_clustering(
             sil = float(silhouette_score(X_proc, labels)) if len(set(labels)) > 1 else 0.0
             km = pipeline.named_steps["model"]
             pipeline_bytes = _serialize_pipeline(pipeline)
+            metrics = {"silhouette": round(sil, 4), "inertia": round(float(km.inertia_), 2)}
+            mlflow_run_id = _log_model_to_mlflow(project_id, f"K-Means (k={k})", "clustering", metrics, {"n_clusters": k}, pipeline)
             results.append({
                 "id": model_id,
                 "name": f"K-Means (k={k})",
                 "algorithm": "KMeans",
                 "problemType": "clustering",
                 "status": "trained",
-                "metrics": {"silhouette": round(sil, 4), "inertia": round(float(km.inertia_), 2)},
+                "metrics": metrics,
                 "cvScore": round(sil, 4),
                 "cvStd": 0.0,
                 "trainScore": round(sil, 4),
@@ -590,6 +816,7 @@ def _train_clustering(
                 "isBest": False,
                 "isOverfit": False,
                 "isUnderfit": False,
+                "mlflowRunId": mlflow_run_id,
                 "pipelineBytes": pipeline_bytes,
             })
         except Exception as e:
@@ -599,19 +826,13 @@ def _train_clustering(
     return results
 
 
-# ============================================================
-# HELPERS
-# ============================================================
-
 def _serialize_pipeline(obj) -> bytes:
-    """Serialize a trained sklearn Pipeline to bytes for S3 storage."""
     buf = io.BytesIO()
     joblib.dump(obj, buf, compress=3)
     return buf.getvalue()
 
 
 def deserialize_pipeline(pipeline_bytes: bytes):
-    """Load a serialized sklearn Pipeline from bytes."""
     buf = io.BytesIO(pipeline_bytes)
     return joblib.load(buf)
 

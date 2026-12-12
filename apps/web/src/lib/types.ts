@@ -237,6 +237,8 @@ export interface ModelResult {
   isOverfit: boolean;
   isUnderfit: boolean;
   trainingHistory?: EpochHistoryPoint[];
+  optunaParams?: Record<string, any>;
+  mlflowRunId?: string;
   // serialized model key
   modelKey: string;
 }
@@ -339,6 +341,8 @@ export interface PredictionLog {
   latencyMs: number;
   status: "success" | "error";
   errorMessage?: string;
+  boxes?: Array<{ label: string; confidence: number; bbox: number[]; bbox_norm?: number[] }>;
+  imageSize?: [number, number];
 }
 
 // ============================================================
@@ -485,12 +489,16 @@ export interface User {
   name: string;
   role: UserRole;
   orgId: string;
+  apiKey?: string;
   createdAt: number;
 }
 
 export interface Organization {
   id: string;
   name: string;
+  planTier?: string;
+  role?: UserRole;
+  active?: boolean;
   createdAt: number;
 }
 

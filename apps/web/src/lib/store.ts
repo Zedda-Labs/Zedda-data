@@ -192,6 +192,8 @@ function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId 
       isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
       isUnderfit: false,
       trainingHistory: m.trainingHistory || m.training_history || undefined,
+      optunaParams: m.optunaParams || m.optuna_params || undefined,
+      mlflowRunId: m.mlflowRunId || m.mlflow_run_id || undefined,
       modelKey: m.id,
     })),
     bestModelId: run.bestModelId || (run.models || []).find((m: any) => m.isBest || m.is_best)?.id,
@@ -429,9 +431,11 @@ interface AutoSageStore {
   // Maps projectId → backend deployment info {id, apiKey, curlExample}
   backendDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]>;
 
-  // auth / org (simulated local-only)
+  // auth / org
   user: User | null;
   org: Organization | null;
+  organizations: Organization[];
+  planTier: string;
 
   // projects
   projects: Project[];
@@ -445,7 +449,14 @@ interface AutoSageStore {
   checkBackend: () => Promise<void>;
   setUser: (user: User) => void;
   initOrg: (name: string) => Organization;
+  hydrateAuth: () => Promise<void>;
+  loginUser: (email: string, password: string) => Promise<void>;
+  registerUser: (email: string, password: string, name?: string, orgName?: string) => Promise<void>;
+  logoutUser: () => void;
+  switchOrganization: (orgId: string) => Promise<void>;
+  rotatePersonalApiKey: () => Promise<string | null>;
   exportPythonScript: () => Promise<void>;
+  exportModelOnnx: (artifactId: string) => Promise<void>;
 
   createProject: (name: string, description?: string) => Promise<string>;
   deleteProject: (id: string) => Promise<void>;
@@ -482,7 +493,7 @@ interface AutoSageStore {
 
   // vision ingest
   uploadVisionDataset: (file: File) => Promise<{ success: boolean; profile?: any; error?: string }>;
-  loadSampleVisionDataset: () => Promise<{ success: boolean; profile?: any; error?: string }>;
+  loadSampleVisionDataset: (taskType?: "classification" | "object_detection") => Promise<{ success: boolean; profile?: any; error?: string }>;
 
   // train
   runAutoML: (
@@ -490,9 +501,17 @@ interface AutoSageStore {
     problemType: ProblemType,
     testSize: number,
     cvFolds: number,
-    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number; force?: boolean }
+    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number; force?: boolean; enableOptuna?: boolean; optunaTrials?: number }
   ) => Promise<void>;
-  runVisionTraining: (options?: { epochs?: number; imageSize?: number; learningRate?: number; testSize?: number }) => Promise<void>;
+  runVisionTraining: (options?: {
+    epochs?: number;
+    imageSize?: number;
+    learningRate?: number;
+    testSize?: number;
+    architecture?: "compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector";
+    pretrained?: boolean;
+    taskType?: "classification" | "object_detection";
+  }) => Promise<void>;
 
   // interpret
   runExplainability: (modelId: string, modelKey: string, problemType: string) => Promise<void>;
@@ -545,6 +564,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
   user: null,
   org: null,
+  organizations: [],
+  planTier: "free",
 
   projects: [],
   currentProjectId: null,
@@ -577,6 +598,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
     await get().checkBackend();
     if (!get().backendReady) return;
+    await get().hydrateAuth();
 
     try {
       const backendList = await api.listProjects();
@@ -644,6 +666,68 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     };
     set({ org });
     return org;
+  },
+  hydrateAuth: async () => {
+    if (!api.getAuthToken()) return;
+    try {
+      const me = await api.authMe();
+      set({
+        user: {
+          id: me.user_id,
+          email: me.email,
+          name: me.name || me.email,
+          role: me.role,
+          orgId: me.org_id || "",
+          apiKey: me.api_key,
+          createdAt: now(),
+        },
+        org: me.org_id ? { id: me.org_id, name: me.org_name || "Workspace", planTier: me.plan_tier, createdAt: now() } : null,
+        organizations: (me.organizations || []).map((o: any) => ({
+          id: o.id,
+          name: o.name,
+          planTier: o.plan_tier,
+          role: o.role,
+          active: o.active,
+          createdAt: now(),
+        })),
+        planTier: me.plan_tier || "free",
+      });
+    } catch {
+      api.setAuthToken(null);
+      set({ user: null, org: null, organizations: [], planTier: "free" });
+    }
+  },
+  loginUser: async (email, password) => {
+    const res = await api.authLogin({ email, password });
+    api.setAuthToken(res.access_token);
+    await get().hydrateAuth();
+    set({ bootstrapped: false });
+    await get().bootstrap();
+  },
+  registerUser: async (email, password, name, orgName) => {
+    const res = await api.authRegister({ email, password, name, org_name: orgName });
+    api.setAuthToken(res.access_token);
+    await get().hydrateAuth();
+    set({ bootstrapped: false });
+    await get().bootstrap();
+  },
+  logoutUser: () => {
+    api.setAuthToken(null);
+    set({ user: null, org: null, organizations: [], planTier: "free" });
+  },
+  switchOrganization: async (orgId) => {
+    const res = await api.switchOrg(orgId);
+    api.setAuthToken(res.access_token);
+    await get().hydrateAuth();
+    set({ bootstrapped: false });
+    await get().bootstrap();
+  },
+  rotatePersonalApiKey: async () => {
+    const res = await api.rotatePersonalApiKey();
+    set(state => ({
+      user: state.user ? { ...state.user, apiKey: res.api_key } : null,
+    }));
+    return res.api_key;
   },
 
   // ----------------------------------------------------------
@@ -1333,6 +1417,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         include_neural_network: options?.includeNeuralNetwork ?? true,
         dl_epochs: options?.dlEpochs ?? 20,
         force: options?.force ?? false,
+        enable_optuna: options?.enableOptuna ?? false,
+        optuna_trials: options?.optunaTrials ?? 8,
       });
 
       const pollDeadline = Date.now() + 10 * 60 * 1000;
@@ -1430,14 +1516,14 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
   },
 
-  loadSampleVisionDataset: async () => {
+  loadSampleVisionDataset: async (taskType = "classification") => {
     const pid = get().currentProjectId;
     if (!pid) return { success: false, error: "No active project" };
     const project = get().projects.find(p => p.id === pid);
     if (!project) return { success: false, error: "Project not found" };
     try {
       await ensureBackendProject(project);
-      const res = await api.createSampleVisionDataset(pid, 16);
+      const res = await api.createSampleVisionDataset(pid, 16, taskType);
       const ds = res.dataset;
       const prof = res.profile;
       const source: DataSource = {
@@ -1493,6 +1579,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       image_size: options?.imageSize ?? 48,
       learning_rate: options?.learningRate ?? 0.003,
       test_size: options?.testSize ?? 0.2,
+      architecture: options?.architecture ?? "compact_cnn",
+      pretrained: options?.pretrained ?? true,
+      task_type: options?.taskType ?? "classification",
     });
 
     const deadline = Date.now() + 10 * 60 * 1000;
@@ -1744,6 +1833,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         output: res.prediction,
         latencyMs: res.latency_ms,
         status: "success",
+        boxes: res.boxes,
+        imageSize: res.image_size,
       };
       await get().refreshProjectDetail();
       await get().log("audit", "deploy", `Vision CNN predicted '${res.prediction}' (${(res.probability * 100).toFixed(1)}%)`);
@@ -2277,6 +2368,23 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().log("audit", "export", `Exported Python pipeline script: ${filename}`);
     } catch (e: any) {
       toast.error(`Export failed: ${e?.message || e}`);
+    }
+  },
+
+  exportModelOnnx: async (artifactId) => {
+    try {
+      const blob = await api.exportModelOnnx(artifactId, false);
+      const filename = `autosage_model_${artifactId.slice(0, 8)}.onnx`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported ${filename}`);
+      await get().log("audit", "export", `Exported ONNX runtime model: ${filename}`);
+    } catch (e: any) {
+      toast.error(`ONNX export failed: ${e?.message || e}`);
     }
   },
 }));

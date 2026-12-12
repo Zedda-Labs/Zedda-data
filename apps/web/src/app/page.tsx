@@ -19,6 +19,8 @@ import { MonitorStage } from "@/components/workspace/stages/MonitorStage";
 import { EvolveStage } from "@/components/workspace/stages/EvolveStage";
 import { SystemLogPanel } from "@/components/workspace/SystemLogPanel";
 import { HomeDashboard } from "@/components/workspace/HomeDashboard";
+import { AuthBillingModal } from "@/components/workspace/AuthBillingModal";
+import { LLMOpsPanel } from "@/components/workspace/LLMOpsPanel";
 import {
   Database,
   Sparkles,
@@ -26,12 +28,14 @@ import {
   LayoutDashboard,
   Terminal,
   MessageSquare,
+  ShieldCheck,
+  Building2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-type WorkspaceTab = "home" | "mlops";
+type WorkspaceTab = "home" | "mlops" | "llm";
 
 const subscribeNoop = () => () => {};
 
@@ -42,6 +46,8 @@ export default function Home() {
   const [chatOpen, setChatOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalTab, setAuthModalTab] = useState<"account" | "orgs" | "billing">("account");
 
   const {
     bootstrapped,
@@ -54,6 +60,9 @@ export default function Home() {
     selectProject,
     navigateStage,
     refreshInsights,
+    user,
+    org,
+    planTier,
   } = useAutoSage();
 
   useEffect(() => {
@@ -140,6 +149,19 @@ export default function Home() {
             <Database className="w-3.5 h-3.5" />
             Data Intelligence & MLOps
           </button>
+
+          <button
+            onClick={() => setActiveTab("llm")}
+            className={cn(
+              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              activeTab === "llm"
+                ? "bg-indigo-700 text-white shadow-sm"
+                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+            )}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AI & LLM Ops
+          </button>
         </nav>
 
         {/* Project switcher (only in MLOps tab) */}
@@ -157,6 +179,25 @@ export default function Home() {
 
         {/* Right utilities */}
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => { setAuthModalTab(user ? "orgs" : "account"); setAuthModalOpen(true); }}
+            className="text-xs gap-1.5 h-8"
+          >
+            {user ? (
+              <>
+                <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="max-w-[120px] truncate">{org?.name || user.email}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono uppercase">{planTier}</span>
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Sign In / Org</span>
+              </>
+            )}
+          </Button>
           <Badge
             variant="outline"
             className={cn(
@@ -196,7 +237,11 @@ export default function Home() {
 
       {/* Main Workspace Body */}
       <div className="flex-1 flex overflow-hidden">
-        {activeTab === "home" ? (
+        {activeTab === "llm" ? (
+          <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
+            <LLMOpsPanel />
+          </div>
+        ) : activeTab === "home" ? (
           <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
             <HomeDashboard
               projects={projects}
@@ -257,6 +302,11 @@ export default function Home() {
 
       {/* Cortex Chat Panel */}
       {chatOpen && <CortexChat onClose={() => setChatOpen(false)} />}
+
+      {/* Auth / Org / SaaS Billing Modal */}
+      {authModalOpen && (
+        <AuthBillingModal initialTab={authModalTab} onClose={() => setAuthModalOpen(false)} />
+      )}
     </div>
   );
 }

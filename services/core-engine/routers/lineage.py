@@ -3,33 +3,40 @@ Lineage & SDK Pipeline Router
 Provides ZenML-style full project DAG lineage and @pipeline/@step execution persistence.
 """
 
+from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.orm_models import Project, PipelineRun, PipelineStepRun, generate_uuid, utc_now
+from models.orm_models import Project, PipelineRun, PipelineStepRun, User, generate_uuid, utc_now
 from schemas import PipelineRunReportRequest, ProjectLineageResponse
-from services import lineage_service
+from services import auth_service, lineage_service
 
 router = APIRouter(tags=["Lineage & Pipelines"])
 
 
 @router.get("/api/v1/projects/{project_id}/lineage", response_model=ProjectLineageResponse)
-async def get_project_lineage(project_id: str, db: AsyncSession = Depends(get_db)):
+async def get_project_lineage(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Return the validated artifact/execution DAG and timeline for a project."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
     return await lineage_service.build_project_lineage(db, project_id)
 
 
 @router.get("/api/v1/projects/{project_id}/pipelines")
-async def list_project_pipelines(project_id: str, db: AsyncSession = Depends(get_db)):
+async def list_project_pipelines(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """List persisted @pipeline runs and step executions for a project."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     runs = (
         await db.execute(
@@ -55,11 +62,14 @@ async def list_project_pipelines(project_id: str, db: AsyncSession = Depends(get
 
 
 @router.post("/api/v1/sdk/pipelines")
-async def record_sdk_pipeline(request: PipelineRunReportRequest, db: AsyncSession = Depends(get_db)):
+async def record_sdk_pipeline(
+    request: PipelineRunReportRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Persist an executed @pipeline DAG run and its @step executions from the Python SDK."""
     project = await db.get(Project, request.project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     now_ts = utc_now()
     pr_id = generate_uuid()

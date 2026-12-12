@@ -1,8 +1,9 @@
-from autosage.client import AutoSageClient, SDKRun
+from autosage.client import AutoSageClient, AutoSageOpenAIWrapper, SDKRun
 from autosage.exceptions import AutoSageError, AutoSageAPIError, GovernanceGateError
 from autosage.models import (
     BatchPredictionItem,
     BatchPredictionResult,
+    BoundingBox,
     PipelineExecutionResult,
     PipelineStepResult,
     PredictionResult,
@@ -10,11 +11,13 @@ from autosage.models import (
 )
 from autosage.pipeline import PipelineWrapper, StepWrapper, pipeline, step
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "AutoSageClient",
+    "AutoSageOpenAIWrapper",
     "SDKRun",
+    "BoundingBox",
     "PredictionResult",
     "BatchPredictionItem",
     "BatchPredictionResult",
