@@ -7,6 +7,11 @@ from routers.governance import router as governance_router
 from routers.bi import router as bi_router
 from routers.vision import router as vision_router
 from routers.sdk import router as sdk_router
+from routers.auth import router as auth_router
+from routers.billing import router as billing_router
+from routers.connectors import router as connectors_router
+from routers.scheduler import router as scheduler_router
+from routers.llm_ops import router as llm_ops_router
 
 __all__ = [
     "projects_router",
@@ -18,4 +23,9 @@ __all__ = [
     "bi_router",
     "vision_router",
     "sdk_router",
+    "auth_router",
+    "billing_router",
+    "connectors_router",
+    "scheduler_router",
+    "llm_ops_router",
 ]

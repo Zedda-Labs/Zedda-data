@@ -1,30 +1,36 @@
 """
 AutoSage Core Engine — FastAPI Application Entry Point
-Registers all routers, configures CORS, and runs startup tasks.
-
-Run locally:
-    cd mini-services/core-engine
-    pip install -r requirements.txt
-    cp .env.example .env          # Fill in your values
-    uvicorn main:app --reload --port 8000
-
-The interactive API docs will be at: http://localhost:8000/docs
+Registers all routers, configures CORS, initializes DB/buckets, and manages worker/scheduler lifecycle.
 """
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import database
 from config import settings
 from database import create_tables
 from storage import ensure_buckets_exist
-from routers import projects, datasets, training, inference, export, governance, bi, vision, sdk
-
-# ============================================================
-# LOGGING
-# ============================================================
+from routers import (
+    auth,
+    bi,
+    billing,
+    connectors,
+    datasets,
+    export,
+    governance,
+    inference,
+    llm_ops,
+    projects,
+    scheduler,
+    sdk,
+    training,
+    vision,
+)
+from services import quota_service, scheduler_service
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,62 +39,60 @@ logging.basicConfig(
 logger = logging.getLogger("autosage.core")
 
 
-# ============================================================
-# LIFESPAN — Startup & Shutdown
-# ============================================================
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    FastAPI lifespan context — runs setup on startup.
-    """
+    """FastAPI lifespan context — runs setup on startup and tears down cleanly."""
     logger.info("AutoSage Core Engine starting up...")
 
-    # Create database tables (dev mode — use Alembic for production)
     try:
         await create_tables()
-        logger.info("Database tables initialized.")
+        async with database.AsyncSessionLocal() as db:
+            await quota_service.ensure_default_plans(db)
+            await db.commit()
+        logger.info("Database tables and default SaaS plans initialized.")
     except Exception as e:
         logger.warning(f"Database setup warning (may already exist): {e}")
 
-    # Ensure S3/MinIO buckets exist
     try:
-        import asyncio
         await asyncio.to_thread(ensure_buckets_exist)
         logger.info("Storage buckets ready.")
     except Exception as e:
         logger.warning(f"Storage setup warning (MinIO may not be running): {e}")
+
+    stop_scheduler = asyncio.Event()
+    scheduler_task = None
+    if settings.ENABLE_SCHEDULER and settings.ENV != "test":
+        scheduler_task = asyncio.create_task(scheduler_service.scheduler_background_loop(stop_scheduler, interval_seconds=60))
 
     logger.info(f"AutoSage Core Engine running — ENV: {settings.ENV}")
     logger.info(f"API docs: http://{settings.HOST}:{settings.PORT}/docs")
 
     yield
 
+    stop_scheduler.set()
+    if scheduler_task is not None:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+
     await training.wait_for_active_jobs()
     logger.info("AutoSage Core Engine shutting down.")
 
 
-# ============================================================
-# FASTAPI APP
-# ============================================================
-
 app = FastAPI(
     title="AutoSage Core Engine",
     description=(
-        "Production-grade data intelligence and AutoML backend for AutoSage. "
-        "Provides REST APIs for dataset profiling, data cleaning, AutoML training, "
-        "model deployment, and drift monitoring."
+        "Multi-tenant Enterprise Data Intelligence, AutoML, Deep Learning, "
+        "Computer Vision, Model Governance & LLM Ops backend for AutoSage."
     ),
-    version="0.2.0",
+    version="0.4.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
-
-# ============================================================
-# CORS — Allow Next.js frontend to call this API
-# ============================================================
 
 app.add_middleware(
     CORSMiddleware,
@@ -99,13 +103,11 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-
-# ============================================================
-# ROUTERS
-# ============================================================
-
+app.include_router(auth.router)
+app.include_router(billing.router)
 app.include_router(projects.router)
 app.include_router(datasets.router)
+app.include_router(connectors.router)
 app.include_router(training.router)
 app.include_router(inference.router)
 app.include_router(export.router)
@@ -113,29 +115,24 @@ app.include_router(governance.router)
 app.include_router(bi.router)
 app.include_router(vision.router)
 app.include_router(sdk.router)
+app.include_router(scheduler.router)
+app.include_router(llm_ops.router)
 
-
-# ============================================================
-# HEALTH CHECK
-# ============================================================
 
 @app.get("/health", tags=["Health"])
 async def health_check():
-    """
-    Lightweight liveness probe for load balancers and CI/CD pipelines.
-    Returns 200 OK when the service is running.
-    """
+    """Lightweight liveness probe for load balancers and CI/CD pipelines."""
     return {
         "status": "ok",
         "service": "autosage-core-engine",
-        "version": "0.2.0",
+        "version": "0.4.0",
         "environment": settings.ENV,
+        "worker_mode": settings.WORKER_MODE,
     }
 
 
 @app.get("/", tags=["Root"])
 async def root():
-    """API root — redirects to interactive docs."""
     return {
         "message": "AutoSage Core Engine API",
         "docs": "/docs",

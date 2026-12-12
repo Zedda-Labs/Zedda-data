@@ -1,0 +1,136 @@
+"""
+AutoSage Core Engine — Prompt & RAG Evaluation Suite Service (Task 4.3)
+Scores (prompt, expected_output, reference_context) batches for exact match,
+semantic cosine similarity, context groundedness, p95 latency, and cost.
+"""
+
+import re
+import time
+from typing import Any, Dict, List, Optional
+
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+from services import llm_gateway_service
+
+
+def _normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower())
+
+
+def compute_semantic_similarity(text_a: str, text_b: str) -> float:
+    a = _normalize(text_a)
+    b = _normalize(text_b)
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    try:
+        vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4))
+        mat = vec.fit_transform([a, b])
+        sim = float(cosine_similarity(mat[0:1], mat[1:2])[0][0])
+        return round(max(0.0, min(1.0, sim)), 4)
+    except Exception:
+        toks_a, toks_b = set(a.split()), set(b.split())
+        if not toks_a or not toks_b:
+            return 0.0
+        return round(len(toks_a & toks_b) / len(toks_a | toks_b), 4)
+
+
+def compute_context_groundedness(output: str, reference_context: Optional[str]) -> Optional[float]:
+    if not reference_context or not reference_context.strip():
+        return None
+    out_toks = {t for t in re.findall(r"[a-z0-9]+", output.lower()) if len(t) > 2}
+    ctx_toks = {t for t in re.findall(r"[a-z0-9]+", reference_context.lower()) if len(t) > 2}
+    if not out_toks:
+        return 0.0
+    return round(len(out_toks & ctx_toks) / len(out_toks), 4)
+
+
+async def evaluate_cases(
+    cases: List[Dict[str, Any]],
+    *,
+    provider: str = "openai",
+    model: str = "gpt-4o-mini",
+    api_key: str = "",
+    base_url: Optional[str] = None,
+    use_gateway: bool = False,
+) -> Dict[str, Any]:
+    case_results: List[Dict[str, Any]] = []
+    latencies: List[float] = []
+    total_cost = 0.0
+    exact_hits = 0
+    sim_scores: List[float] = []
+
+    for idx, c in enumerate(cases):
+        prompt = str(c.get("prompt") or "")
+        expected = str(c.get("expected_output") or "")
+        ref_ctx = c.get("reference_context")
+        provided_actual = c.get("actual_output")
+
+        t0 = time.perf_counter()
+        if provided_actual is not None:
+            actual = str(provided_actual)
+            pt = llm_gateway_service.estimate_tokens(prompt + (f"\n{ref_ctx}" if ref_ctx else ""))
+            ct = llm_gateway_service.estimate_tokens(actual)
+            cost = llm_gateway_service.estimate_cost_usd(provider, model, pt, ct)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        elif use_gateway:
+            msgs = []
+            if ref_ctx:
+                msgs.append({"role": "system", "content": f"Answer strictly using context:\n{ref_ctx}"})
+            msgs.append({"role": "user", "content": prompt})
+            res = await llm_gateway_service.invoke_llm_provider(
+                provider, model, msgs, api_key=api_key, base_url=base_url, simulate_if_unconfigured=True
+            )
+            actual = res["choices"][0]["message"]["content"]
+            pt = res["usage"]["prompt_tokens"]
+            ct = res["usage"]["completion_tokens"]
+            cost = llm_gateway_service.estimate_cost_usd(provider, model, pt, ct)
+            latency_ms = float(res["latency_ms"])
+        else:
+            # Offline RAG reference-context extractive baseline when no actual_output is supplied
+            actual = ref_ctx.strip() if ref_ctx and ref_ctx.strip() else expected
+            pt = llm_gateway_service.estimate_tokens(prompt + (ref_ctx or ""))
+            ct = llm_gateway_service.estimate_tokens(actual)
+            cost = llm_gateway_service.estimate_cost_usd(provider, model, pt, ct)
+            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+        is_exact = _normalize(actual) == _normalize(expected)
+        if is_exact:
+            exact_hits += 1
+        sem_sim = compute_semantic_similarity(actual, expected)
+        grounded = compute_context_groundedness(actual, ref_ctx)
+
+        sim_scores.append(sem_sim)
+        latencies.append(latency_ms)
+        total_cost += cost
+
+        case_results.append({
+            "index": idx,
+            "prompt": prompt,
+            "expected_output": expected,
+            "actual_output": actual,
+            "reference_context": ref_ctx,
+            "exact_match": is_exact,
+            "semantic_similarity": sem_sim,
+            "context_groundedness": grounded,
+            "latency_ms": latency_ms,
+            "cost_usd": cost,
+        })
+
+    n = max(1, len(case_results))
+    p95 = round(float(np.percentile(np.asarray(latencies, dtype=float), 95)), 2) if latencies else 0.0
+
+    return {
+        "total_cases": len(case_results),
+        "exact_match_rate": round(exact_hits / n, 4),
+        "avg_semantic_similarity": round(float(np.mean(sim_scores)) if sim_scores else 0.0, 4),
+        "p95_latency_ms": p95,
+        "total_cost_usd": round(total_cost, 6),
+        "results": case_results,
+    }
+

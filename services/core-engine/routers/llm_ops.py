@@ -1,0 +1,658 @@
+"""
+AutoSage Core Engine — LLM Ops Gateway, Cost Intelligence, AI Security & Prompt Evals Router (Tasks 4.2 & 4.3)
+"""
+
+import csv
+import io
+import json
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from config import settings
+from database import get_db
+from models.orm_models import (
+    LLMEvalRun,
+    LLMRequestLog,
+    OrgLLMBudget,
+    OrgProviderKey,
+    Project,
+    User,
+    utc_now,
+)
+from schemas import (
+    AISecurityScanRequest,
+    LLMChatCompletionRequest,
+    LLMEvalRunRequest,
+    OrgLLMBudgetUpdateRequest,
+    OrgProviderKeyRequest,
+)
+from services import (
+    ai_security_service,
+    auth_service,
+    governance_service,
+    llm_eval_service,
+    llm_gateway_service,
+    quota_service,
+)
+
+router = APIRouter(prefix="/api/v1/llm", tags=["LLM Ops, Cost & Security"])
+
+
+def _month_start_utc() -> datetime:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _resolve_provider_credentials(
+    db: AsyncSession,
+    org_id: Optional[str],
+    provider: str,
+) -> tuple[str, Optional[str]]:
+    prov = provider.lower()
+    if org_id:
+        row = (
+            await db.execute(
+                select(OrgProviderKey)
+                .where(OrgProviderKey.org_id == org_id)
+                .where(OrgProviderKey.provider == prov)
+                .where(OrgProviderKey.is_active.is_(True))
+            )
+        ).scalar_one_or_none()
+        if row and row.encrypted_api_key:
+            return auth_service.decrypt_secret(row.encrypted_api_key), row.base_url
+
+    # Fallback to unscoped key or settings env vars
+    unscoped = (
+        await db.execute(
+            select(OrgProviderKey)
+            .where(OrgProviderKey.org_id.is_(None))
+            .where(OrgProviderKey.provider == prov)
+            .where(OrgProviderKey.is_active.is_(True))
+        )
+    ).scalar_one_or_none()
+    if unscoped and unscoped.encrypted_api_key:
+        return auth_service.decrypt_secret(unscoped.encrypted_api_key), unscoped.base_url
+
+    env_keys = {
+        "openai": (settings.OPENAI_API_KEY, settings.OPENAI_BASE_URL),
+        "anthropic": (settings.ANTHROPIC_API_KEY, None),
+        "gemini": (settings.GEMINI_API_KEY, None),
+        "groq": (settings.GROQ_API_KEY, None),
+        "ollama": ("", settings.OLLAMA_BASE_URL),
+    }
+    return env_keys.get(prov, ("", None))
+
+
+async def _get_or_init_budget(db: AsyncSession, org_id: Optional[str]) -> OrgLLMBudget:
+    stmt = select(OrgLLMBudget).where(OrgLLMBudget.org_id == org_id if org_id else OrgLLMBudget.org_id.is_(None))
+    budget = (await db.execute(stmt)).scalar_one_or_none()
+    if not budget:
+        budget = OrgLLMBudget(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            monthly_budget_usd=settings.DEFAULT_MONTHLY_LLM_BUDGET_USD,
+            alert_threshold_pct=80.0,
+            hard_cap_enabled=True,
+        )
+        db.add(budget)
+        await db.flush()
+    return budget
+
+
+async def _current_month_spend(db: AsyncSession, org_id: Optional[str]) -> float:
+    stmt = select(func.coalesce(func.sum(LLMRequestLog.estimated_cost_usd), 0.0)).where(
+        LLMRequestLog.created_at >= _month_start_utc()
+    )
+    if org_id:
+        stmt = stmt.where(LLMRequestLog.org_id == org_id)
+    else:
+        stmt = stmt.where(LLMRequestLog.org_id.is_(None))
+    return float((await db.execute(stmt)).scalar() or 0.0)
+
+
+@router.get("/pricing", response_model=dict)
+async def get_llm_pricing():
+    return {"providers": llm_gateway_service.PRICING_REGISTRY}
+
+
+@router.get("/keys", response_model=list)
+async def list_provider_keys(
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = user.org_id if user else None
+    stmt = select(OrgProviderKey).where(OrgProviderKey.org_id == org_id if org_id else OrgProviderKey.org_id.is_(None))
+    rows = (await db.execute(stmt)).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "provider": r.provider,
+            "baseUrl": r.base_url,
+            "defaultModel": r.default_model,
+            "isActive": r.is_active,
+            "configured": bool(r.encrypted_api_key),
+            "updatedAt": r.updated_at.isoformat() if r.updated_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/keys", response_model=dict)
+async def upsert_provider_key(
+    request: OrgProviderKeyRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if user is not None and (user.role or "viewer") not in ("admin", "data_scientist"):
+        raise HTTPException(status_code=403, detail="Only admin or data_scientist can configure provider API keys")
+    org_id = user.org_id if user else None
+    stmt = (
+        select(OrgProviderKey)
+        .where(OrgProviderKey.org_id == org_id if org_id else OrgProviderKey.org_id.is_(None))
+        .where(OrgProviderKey.provider == request.provider)
+    )
+    existing = (await db.execute(stmt)).scalar_one_or_none()
+    enc = auth_service.encrypt_secret(request.api_key) if request.api_key else ""
+    if existing:
+        if request.api_key:
+            existing.encrypted_api_key = enc
+        if request.base_url is not None:
+            existing.base_url = request.base_url
+        if request.default_model is not None:
+            existing.default_model = request.default_model
+        existing.is_active = True
+        existing.updated_at = utc_now()
+        row = existing
+    else:
+        row = OrgProviderKey(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            provider=request.provider,
+            encrypted_api_key=enc,
+            base_url=request.base_url,
+            default_model=request.default_model,
+            is_active=True,
+        )
+        db.add(row)
+    await db.flush()
+    return {"id": row.id, "provider": row.provider, "configured": True}
+
+
+@router.get("/budget", response_model=dict)
+async def get_llm_budget(
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = user.org_id if user else None
+    budget = await _get_or_init_budget(db, org_id)
+    spend = await _current_month_spend(db, org_id)
+    pct = round((spend / budget.monthly_budget_usd) * 100.0, 2) if budget.monthly_budget_usd > 0 else 0.0
+    return {
+        "monthly_budget_usd": budget.monthly_budget_usd,
+        "alert_threshold_pct": budget.alert_threshold_pct,
+        "hard_cap_enabled": budget.hard_cap_enabled,
+        "current_month_spend_usd": round(spend, 6),
+        "utilization_pct": pct,
+        "alert_triggered": pct >= budget.alert_threshold_pct,
+    }
+
+
+@router.put("/budget", response_model=dict)
+async def update_llm_budget(
+    request: OrgLLMBudgetUpdateRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if user is not None and (user.role or "viewer") not in ("admin", "data_scientist"):
+        raise HTTPException(status_code=403, detail="Only admin or data_scientist can update LLM budgets")
+    org_id = user.org_id if user else None
+    budget = await _get_or_init_budget(db, org_id)
+    budget.monthly_budget_usd = request.monthly_budget_usd
+    budget.alert_threshold_pct = request.alert_threshold_pct
+    budget.hard_cap_enabled = request.hard_cap_enabled
+    budget.updated_at = utc_now()
+    await db.flush()
+    return {
+        "monthly_budget_usd": budget.monthly_budget_usd,
+        "alert_threshold_pct": budget.alert_threshold_pct,
+        "hard_cap_enabled": budget.hard_cap_enabled,
+    }
+
+
+@router.post("/security/scan", response_model=dict)
+async def scan_text_security(request: AISecurityScanRequest):
+    """Test AI Security Guardrails (PII redaction + prompt injection risk classifier)."""
+    sanitized = request.text
+    pii_findings = []
+    if request.redact_pii:
+        sanitized, pii_findings = ai_security_service.redact_pii(request.text)
+    injection = (
+        ai_security_service.scan_prompt_injection(request.text)
+        if request.scan_injection
+        else {"is_blocked": False, "risk_score": 0.0, "risk_level": "low", "matched_rules": []}
+    )
+    return {
+        "sanitized_text": sanitized,
+        "pii_findings": pii_findings,
+        "injection": injection,
+    }
+
+
+@router.post("/chat/completions", response_model=dict)
+async def llm_chat_completions(
+    request: LLMChatCompletionRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Unified OpenAI-compatible LLM Proxy Gateway with:
+    1. Pre-flight Prompt Injection Guard & PII Redaction
+    2. Per-Org Monthly Budget Hard-Cap Enforcement
+    3. Multi-provider Routing (OpenAI, Anthropic, Gemini, Groq, Ollama)
+    4. Token, USD Cost & Latency Telemetry in LLMRequestLog
+    """
+    org_id = user.org_id if user else None
+    if request.project_id:
+        proj = await db.get(Project, request.project_id)
+        if proj:
+            auth_service.enforce_project_access(proj, user, require_write=False)
+            org_id = org_id or proj.org_id
+
+    raw_msgs = [{"role": m.role, "content": m.content} for m in request.messages]
+    sanitized_msgs, sec_flags = ai_security_service.inspect_messages(
+        raw_msgs,
+        redact=request.redact_pii,
+        scan_injection=request.block_injections,
+    )
+    prompt_preview = (sanitized_msgs[-1]["content"] if sanitized_msgs else "")[:300]
+
+    # 1. Security Guardrail Check
+    inj = sec_flags["injection_scan"]
+    if request.block_injections and inj["is_blocked"]:
+        log_entry = LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=request.project_id,
+            user_id=user.id if user else None,
+            provider=request.provider,
+            model=request.model,
+            status="blocked_security",
+            security_flags_json=sec_flags,
+            prompt_preview=prompt_preview,
+            error_message=f"Blocked prompt injection ({inj['risk_level']}, score={inj['risk_score']})",
+        )
+        db.add(log_entry)
+        if request.project_id:
+            governance_service.record_audit_log(
+                db,
+                request.project_id,
+                "llm_security",
+                log_entry.id,
+                "prompt_injection_blocked",
+                actor=user.email if user else "gateway",
+                details={"provider": request.provider, "model": request.model, **inj},
+            )
+        await db.commit()
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "error": "prompt_injection_blocked",
+                "risk_level": inj["risk_level"],
+                "risk_score": inj["risk_score"],
+                "matched_rules": inj["matched_rules"],
+                "message": "Request blocked by AutoSage AI Security Guardrails.",
+            },
+        )
+
+    # 2. Budget Hard-Cap Check
+    budget = await _get_or_init_budget(db, org_id)
+    spend = await _current_month_spend(db, org_id)
+    if budget.hard_cap_enabled and budget.monthly_budget_usd > 0 and spend >= budget.monthly_budget_usd:
+        log_entry = LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=request.project_id,
+            user_id=user.id if user else None,
+            provider=request.provider,
+            model=request.model,
+            status="blocked_budget",
+            security_flags_json=sec_flags,
+            prompt_preview=prompt_preview,
+            error_message=f"Monthly budget cap ${budget.monthly_budget_usd:.2f} exceeded (spent ${spend:.4f})",
+        )
+        db.add(log_entry)
+        await db.commit()
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": "llm_budget_exceeded",
+                "monthly_budget_usd": budget.monthly_budget_usd,
+                "current_spend_usd": round(spend, 6),
+                "message": "Monthly LLM budget hard cap reached.",
+            },
+        )
+
+    # 3. Route to Provider
+    api_key, base_url = await _resolve_provider_credentials(db, org_id, request.provider)
+    try:
+        res = await llm_gateway_service.invoke_llm_provider(
+            request.provider,
+            request.model,
+            sanitized_msgs,
+            api_key=api_key,
+            base_url=base_url,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens or 512,
+            simulate_if_unconfigured=request.simulate_if_unconfigured,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        log_entry = LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=request.project_id,
+            user_id=user.id if user else None,
+            provider=request.provider,
+            model=request.model,
+            status="error",
+            security_flags_json=sec_flags,
+            prompt_preview=prompt_preview,
+            error_message=str(e),
+        )
+        db.add(log_entry)
+        await db.commit()
+        raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
+
+    pt = int(res["usage"]["prompt_tokens"])
+    ct = int(res["usage"]["completion_tokens"])
+    tt = int(res["usage"]["total_tokens"])
+    cost_usd = llm_gateway_service.estimate_cost_usd(request.provider, request.model, pt, ct)
+    reply_text = res["choices"][0]["message"]["content"]
+
+    log_entry = LLMRequestLog(
+        id=str(uuid.uuid4()),
+        org_id=org_id,
+        project_id=request.project_id,
+        user_id=user.id if user else None,
+        provider=request.provider,
+        model=request.model,
+        prompt_tokens=pt,
+        completion_tokens=ct,
+        total_tokens=tt,
+        estimated_cost_usd=cost_usd,
+        latency_ms=float(res["latency_ms"]),
+        status="success",
+        security_flags_json=sec_flags,
+        prompt_preview=prompt_preview,
+        response_preview=reply_text[:300],
+    )
+    db.add(log_entry)
+    await quota_service.record_usage(db, org_id, "llm_tokens", tt, project_id=request.project_id)
+    await db.flush()
+
+    res["telemetry"] = {
+        "request_id": log_entry.id,
+        "estimated_cost_usd": cost_usd,
+        "security_flags": sec_flags,
+    }
+    return res
+
+
+@router.get("/analytics", response_model=dict)
+async def get_cost_intelligence_analytics(
+    project_id: Optional[str] = None,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return LLM Cost Intelligence: spend per model/provider/project/day, token efficiency, security blocks, and logs."""
+    org_id = user.org_id if user else None
+    stmt = select(LLMRequestLog).order_by(LLMRequestLog.created_at.desc())
+    if org_id:
+        stmt = stmt.where(LLMRequestLog.org_id == org_id)
+    if project_id:
+        stmt = stmt.where(LLMRequestLog.project_id == project_id)
+
+    logs = (await db.execute(stmt.limit(500))).scalars().all()
+    budget = await _get_or_init_budget(db, org_id)
+    month_spend = await _current_month_spend(db, org_id)
+
+    by_model: Dict[str, Dict[str, Any]] = {}
+    by_provider: Dict[str, Dict[str, Any]] = {}
+    by_project: Dict[str, float] = {}
+    by_day: Dict[str, float] = {}
+    total_cost = 0.0
+    total_tokens = 0
+    blocked_security = 0
+    blocked_budget = 0
+
+    for l in logs:
+        total_cost += float(l.estimated_cost_usd or 0.0)
+        total_tokens += int(l.total_tokens or 0)
+        if l.status == "blocked_security":
+            blocked_security += 1
+        elif l.status == "blocked_budget":
+            blocked_budget += 1
+
+        m_bucket = by_model.setdefault(l.model, {"model": l.model, "provider": l.provider, "calls": 0, "tokens": 0, "cost_usd": 0.0})
+        m_bucket["calls"] += 1
+        m_bucket["tokens"] += int(l.total_tokens or 0)
+        m_bucket["cost_usd"] = round(m_bucket["cost_usd"] + float(l.estimated_cost_usd or 0.0), 6)
+
+        p_bucket = by_provider.setdefault(l.provider, {"provider": l.provider, "calls": 0, "tokens": 0, "cost_usd": 0.0})
+        p_bucket["calls"] += 1
+        p_bucket["tokens"] += int(l.total_tokens or 0)
+        p_bucket["cost_usd"] = round(p_bucket["cost_usd"] + float(l.estimated_cost_usd or 0.0), 6)
+
+        pkey = l.project_id or "unassigned"
+        by_project[pkey] = round(by_project.get(pkey, 0.0) + float(l.estimated_cost_usd or 0.0), 6)
+
+        day_key = l.created_at.strftime("%Y-%m-%d") if l.created_at else "unknown"
+        by_day[day_key] = round(by_day.get(day_key, 0.0) + float(l.estimated_cost_usd or 0.0), 6)
+
+    util_pct = round((month_spend / budget.monthly_budget_usd) * 100.0, 2) if budget.monthly_budget_usd > 0 else 0.0
+
+    return {
+        "summary": {
+            "total_requests": len(logs),
+            "total_tokens": total_tokens,
+            "total_cost_usd": round(total_cost, 6),
+            "month_spend_usd": round(month_spend, 6),
+            "monthly_budget_usd": budget.monthly_budget_usd,
+            "budget_utilization_pct": util_pct,
+            "budget_alert": util_pct >= budget.alert_threshold_pct,
+            "blocked_security_count": blocked_security,
+            "blocked_budget_count": blocked_budget,
+        },
+        "by_model": list(by_model.values()),
+        "by_provider": list(by_provider.values()),
+        "by_project": [{"project_id": k, "cost_usd": v} for k, v in by_project.items()],
+        "by_day": [{"date": k, "cost_usd": v} for k, v in sorted(by_day.items())],
+        "recent_logs": [
+            {
+                "id": l.id,
+                "provider": l.provider,
+                "model": l.model,
+                "project_id": l.project_id,
+                "prompt_tokens": l.prompt_tokens,
+                "completion_tokens": l.completion_tokens,
+                "total_tokens": l.total_tokens,
+                "estimated_cost_usd": l.estimated_cost_usd,
+                "latency_ms": l.latency_ms,
+                "status": l.status,
+                "security_flags": l.security_flags_json,
+                "prompt_preview": l.prompt_preview,
+                "error_message": l.error_message,
+                "created_at": l.created_at.isoformat() if l.created_at else None,
+            }
+            for l in logs[:50]
+        ],
+    }
+
+
+@router.post("/evals/run", response_model=dict)
+async def run_prompt_eval(
+    request: LLMEvalRunRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run batch Prompt & RAG evaluation across (prompt, expected_output, reference_context) cases."""
+    org_id = user.org_id if user else None
+    api_key, base_url = await _resolve_provider_credentials(db, org_id, request.provider)
+    eval_res = await llm_eval_service.evaluate_cases(
+        [c.model_dump() for c in request.cases],
+        provider=request.provider,
+        model=request.model,
+        api_key=api_key,
+        base_url=base_url,
+        use_gateway=request.use_gateway,
+    )
+
+    run = LLMEvalRun(
+        id=str(uuid.uuid4()),
+        project_id=request.project_id,
+        org_id=org_id,
+        name=request.name.strip(),
+        provider=request.provider,
+        model=request.model,
+        total_cases=eval_res["total_cases"],
+        exact_match_rate=eval_res["exact_match_rate"],
+        avg_semantic_similarity=eval_res["avg_semantic_similarity"],
+        p95_latency_ms=eval_res["p95_latency_ms"],
+        total_cost_usd=eval_res["total_cost_usd"],
+        status="completed",
+        results_json=eval_res["results"],
+        created_at=utc_now(),
+    )
+    db.add(run)
+    await db.flush()
+
+    return {
+        "id": run.id,
+        "name": run.name,
+        "provider": run.provider,
+        "model": run.model,
+        "total_cases": run.total_cases,
+        "exact_match_rate": run.exact_match_rate,
+        "avg_semantic_similarity": run.avg_semantic_similarity,
+        "p95_latency_ms": run.p95_latency_ms,
+        "total_cost_usd": run.total_cost_usd,
+        "results": run.results_json,
+        "created_at": run.created_at.isoformat(),
+    }
+
+
+@router.post("/evals/upload", response_model=dict)
+async def upload_and_run_prompt_eval(
+    file: UploadFile = File(...),
+    name: str = Form(default="Uploaded Eval Dataset"),
+    project_id: Optional[str] = Form(default=None),
+    provider: str = Form(default="openai"),
+    model: str = Form(default="gpt-4o-mini"),
+    use_gateway: bool = Form(default=False),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Upload CSV or JSONL with columns (prompt, expected_output, reference_context[, actual_output]) and score batch."""
+    raw = (await file.read()).decode("utf-8", errors="ignore")
+    fname = (file.filename or "eval.csv").lower()
+    cases: List[Dict[str, Any]] = []
+    if fname.endswith(".jsonl") or fname.endswith(".json"):
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if isinstance(obj, list):
+                cases.extend(obj)
+            else:
+                cases.append(obj)
+    else:
+        reader = csv.DictReader(io.StringIO(raw))
+        for row in reader:
+            cases.append({
+                "prompt": row.get("prompt", ""),
+                "expected_output": row.get("expected_output", ""),
+                "reference_context": row.get("reference_context"),
+                "actual_output": row.get("actual_output") if row.get("actual_output") else None,
+            })
+
+    if not cases:
+        raise HTTPException(status_code=422, detail="No evaluation cases found in uploaded file")
+
+    org_id = user.org_id if user else None
+    api_key, base_url = await _resolve_provider_credentials(db, org_id, provider)
+    eval_res = await llm_eval_service.evaluate_cases(
+        cases, provider=provider, model=model, api_key=api_key, base_url=base_url, use_gateway=use_gateway
+    )
+
+    run = LLMEvalRun(
+        id=str(uuid.uuid4()),
+        project_id=project_id,
+        org_id=org_id,
+        name=name.strip(),
+        provider=provider,
+        model=model,
+        total_cases=eval_res["total_cases"],
+        exact_match_rate=eval_res["exact_match_rate"],
+        avg_semantic_similarity=eval_res["avg_semantic_similarity"],
+        p95_latency_ms=eval_res["p95_latency_ms"],
+        total_cost_usd=eval_res["total_cost_usd"],
+        status="completed",
+        results_json=eval_res["results"],
+        created_at=utc_now(),
+    )
+    db.add(run)
+    await db.flush()
+    return {
+        "id": run.id,
+        "name": run.name,
+        "provider": run.provider,
+        "model": run.model,
+        "total_cases": run.total_cases,
+        "exact_match_rate": run.exact_match_rate,
+        "avg_semantic_similarity": run.avg_semantic_similarity,
+        "p95_latency_ms": run.p95_latency_ms,
+        "total_cost_usd": run.total_cost_usd,
+        "results": run.results_json,
+        "created_at": run.created_at.isoformat(),
+    }
+
+
+@router.get("/evals", response_model=list)
+async def list_prompt_evals(
+    project_id: Optional[str] = None,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    org_id = user.org_id if user else None
+    stmt = select(LLMEvalRun).order_by(LLMEvalRun.created_at.desc())
+    if org_id:
+        stmt = stmt.where(LLMEvalRun.org_id == org_id)
+    if project_id:
+        stmt = stmt.where(LLMEvalRun.project_id == project_id)
+    runs = (await db.execute(stmt.limit(50))).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "name": r.name,
+            "project_id": r.project_id,
+            "provider": r.provider,
+            "model": r.model,
+            "total_cases": r.total_cases,
+            "exact_match_rate": r.exact_match_rate,
+            "avg_semantic_similarity": r.avg_semantic_similarity,
+            "p95_latency_ms": r.p95_latency_ms,
+            "total_cost_usd": r.total_cost_usd,
+            "status": r.status,
+            "results": r.results_json or [],
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in runs
+    ]
+
