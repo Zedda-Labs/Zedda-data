@@ -1,85 +1,91 @@
-# AutoSage Data — Open-Source Data Intelligence & MLOps Platform
+# AutoSage Data — Enterprise Data Intelligence, MLOps & AI Command Center
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**AutoSage Data** is an open-source, end-to-end **Data Intelligence & MLOps Workbench** — covering dataset ingestion, profiling, cleaning, feature engineering, EDA, zero-leakage AutoML, explainability, versioned REST deployment, and PSI drift monitoring.
+**AutoSage Data** is an end-to-end, multi-tenant **Data Intelligence, AutoML, Deep Learning, Computer Vision & LLM Ops Platform** — covering ingestion (local files + live Postgres/MySQL/S3/HTTP connectors), profiling, cleaning, feature engineering, PowerBI-style analytics, zero-leakage AutoML with Optuna HPO & MLflow, PyTorch Tabular MLP & Vision (CNN / ResNet18 / MobileNetV3 / YOLO Object Detection), ONNX runtime export, Model Governance & Registry, PSI drift monitoring with automated scheduled retraining, and unified LLM Ops with Cost Intelligence & AI Security Guardrails.
 
 ---
 
 ## Repository Structure
 
 ```text
-AutoSage-data/
+Zedda-data/
 ├── apps/
 │   └── web/                    # Next.js 16 + React 19 + Tailwind + shadcn/ui Workspace
 ├── services/
-│   ├── core-engine/            # FastAPI + Polars + DuckDB + Scikit-Learn / LightGBM / XGBoost
-│   └── ml-worker/              # (Roadmap) Async Workers for Deep Learning & Computer Vision (CV)
+│   ├── core-engine/            # FastAPI + Polars + DuckDB + Sklearn/LGBM/XGB/PyTorch/ONNX + Alembic
+│   └── ml-worker/              # Out-of-process Redis queue consumer & recurring drift/retrain scheduler
 ├── packages/
-│   └── sdk-python/             # (Roadmap) Developer Python SDK (predict, feedback, experiment tracking)
+│   └── sdk-python/             # Official `autosage` Python SDK (predict, predict_boxes, feedback, tracking, llm_chat)
 ├── docs/
-│   └── ARCHITECTURE.md         # System architecture & open-source roadmap
-├── docker-compose.yml          # Containerized local orchestration
+│   └── ARCHITECTURE.md         # System architecture & service topology
+├── docker-compose.yml          # PostgreSQL + MinIO + Redis + Core Engine + ML Worker + Web
 └── README.md
 ```
 
 ---
 
-## Current Core Modules (10-Stage Lifecycle)
+## Core Capabilities
 
-1. **Source** — Upload CSV, Excel, Parquet, or JSON datasets (or test built-in samples).
-2. **Profile** — Automated schema inference, quality scoring, missingness & correlation checks.
-3. **Refine** — Interactive and auto-generated cleaning pipeline with audit log.
-4. **Compose** — Feature engineering step builder.
-5. **Discover** — Exploratory Data Analysis (distributions, categoricals, correlations, time series).
-6. **Train** — Zero-leakage `Pipeline` AutoML across Scikit-Learn, LightGBM, XGBoost, and K-Means.
-7. **Interpret** — Feature importance, ROC/PR curves, confusion matrices, and residuals.
-8. **Deploy** — Versioned REST endpoints (`/api/v1/predict/{id}`) with API key authentication & standalone Python script export.
-9. **Monitor** — Population Stability Index (PSI) feature & prediction drift detection.
-10. **Evolve** — Continuous retraining workflows.
+### 10-Stage Data & MLOps Lifecycle
+1. **Source** — Upload CSV, Excel, Parquet, JSON, Labeled Image / YOLO Object Detection `.zip`, or connect live **PostgreSQL, MySQL, SQLite, S3 Parquet, and HTTP CSV** sources with Fernet-encrypted credentials and multi-table Relational Joins.
+2. **Profile** — Automated schema inference, quality scoring, missingness & correlation checks via DuckDB & Polars.
+3. **Refine** — Interactive and auto-generated cleaning pipeline with full audit log.
+4. **Compose** — Feature engineering step builder (`bin_numeric`, `one_hot_encode`, `log_transform`, interactions, date parts).
+5. **Discover & BI Studio** — Exploratory Data Analysis + PowerBI-style customizable analytics canvas (KPI cards, bar/line/donut/scatter/table widgets, DuckDB slicers, persistent dashboards).
+6. **Train** — Zero-leakage `Pipeline` AutoML across Scikit-Learn, LightGBM, XGBoost, PyTorch Tabular MLP, **Optuna Bayesian HPO**, **MLflow tracking**, and **Computer Vision** (`CompactVisionCNN`, `ResNet-18`, `MobileNetV3-Small`, and **YOLO Grid Object Detection**).
+7. **Interpret** — Permutation importance, SHAP explanations, ROC/PR curves, confusion matrices, residuals, and training epoch curves.
+8. **Deploy & Export** — Versioned REST endpoints (`/api/v1/predict/{id}`, `/api/v1/vision/predict/{id}` with bounding-box overlays), API key auth, standalone Python pipeline export, and **ONNX Runtime bundle export** (`.onnx`).
+9. **Monitor** — Population Stability Index (PSI) + 2-sample KS feature & prediction drift detection.
+10. **Evolve & Governance** — Model Registry (`Draft -> Staging -> Production -> Archived`), reviewer approval & overfit gates, RBAC enforcement, rollback, audit logs, and **automated recurring drift-triggered retraining**.
+
+### Enterprise SaaS & AI Command Center
+- **Multi-Tenant Auth & RBAC**: JWT authentication, personal API key rotation, Organizations & member invites/switching, role-based permissions (`admin`, `data_scientist`, `analyst`, `viewer`).
+- **SaaS Plans & Metering**: `Free`, `Pro`, and `Enterprise` tiers with monthly usage ledgering (rows ingested, training runs/minutes, predictions, BI queries, active deployments) and Stripe/LemonSqueezy billing webhook hooks.
+- **LLM Ops Gateway & Cost Intelligence**: OpenAI-compatible `/api/v1/llm/chat/completions` proxy across OpenAI, Anthropic, Gemini, Groq, and Ollama with per-org encrypted keys, pricing registry, token/USD spend analytics, and monthly budget hard-caps.
+- **AI Security & Evaluation Suite**: Pre-flight PII redaction (email, phone, credit card, SSN, Aadhaar) & prompt-injection/jailbreak blocking logged to `GovernanceAuditLog`, plus batch Prompt/RAG evaluation (`exact_match`, TF-IDF cosine similarity, p95 latency, cost).
 
 ---
 
-## Quick Start (Local Development)
+## Quick Start
 
-### 1. Start Python Core Engine (`services/core-engine`)
-
-```bash
-cd services/core-engine
-python -m venv .venv
-# Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-uvicorn main:app --reload --port 8000
-```
-
-API docs available at `http://localhost:8000/docs`.
-
-### 2. Start Next.js Web App (`apps/web`)
-
-```bash
-cd apps/web
-cp .env.example .env.local
-pnpm install
-pnpm dev
-```
-
-Open `http://localhost:3000`.
-
-### Or Run via Docker Compose
+### Docker Compose (Full Production Stack: Postgres + MinIO + Redis + Core Engine + ML Worker + Web)
 
 ```bash
 docker compose up --build
 ```
 
----
+### Local Development
 
-## Planned Open-Source Roadmap
+1. **Core Engine (`services/core-engine`)**:
+```bash
+cd services/core-engine
+pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+pip install -r requirements.txt
+cp .env.example .env
+alembic upgrade head
+uvicorn main:app --reload --port 8000
+```
+API docs: `http://localhost:8000/docs`.
 
-- [ ] Power BI-style customizable analytics canvas (drag-and-drop widgets, DuckDB slicers, ECharts)
-- [ ] Model Registry & Governance (`Draft -> Staging -> Production` promotion gates + Audit log)
-- [ ] Official Python Developer SDK (`pip install autosage`) for inference, feedback & run tracking
-- [ ] Async Deep Learning & Computer Vision (`PyTorch` / `YOLO` / `ONNX`) worker profile
+2. **ML Worker (`services/ml-worker`)** *(optional when `WORKER_MODE=redis`)*:
+```bash
+cd services/ml-worker
+python worker.py
+```
+
+3. **Python SDK (`packages/sdk-python`)**:
+```bash
+pip install -e packages/sdk-python
+```
+
+4. **Web App (`apps/web`)**:
+```bash
+cd apps/web
+pnpm install
+pnpm dev
+```
+Open `http://localhost:3000`.
 
 ---
 
