@@ -1,7 +1,7 @@
 """
-AutoSage Core Engine — Computer Vision Router
-Handles labeled image ZIP upload, built-in defect inspection sample generation,
-real PyTorch CNN async training, and multipart/base64 image inference.
+AutoSage Core Engine — Computer Vision Router (Task 4.1)
+Handles labeled image ZIP & YOLO bounding-box ZIP upload, sample generation,
+PyTorch CNN / ResNet18 / MobileNetV3 / YOLO async training, and multipart/base64 image inference.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ import uuid
 from collections import OrderedDict
 from typing import Optional
 
-from fastapi import APIRouter, File, Form, Header, HTTPException, UploadFile, Depends, Request, status
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import database
@@ -25,11 +25,12 @@ from models.orm_models import (
     PredictionLog,
     Project,
     TrainingRun,
+    User,
     utc_now,
 )
-from routers.training import _ACTIVE_TASKS, _TRAIN_EXECUTOR, _serialize_training_run
+from routers.training import _ACTIVE_TASKS, _TRAIN_EXECUTOR, _serialize_training_run, _try_enqueue_redis_job
 from schemas import VisionTrainRequest
-from services import cv_service
+from services import auth_service, cv_service, quota_service
 import storage as s3
 
 logger = logging.getLogger(__name__)
@@ -63,9 +64,10 @@ async def _persist_vision_dataset(
     original_filename: str,
     zip_bytes: bytes,
     db: AsyncSession,
+    task_type: Optional[str] = None,
 ) -> dict:
     try:
-        vision_profile = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes)
+        vision_profile = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes, task_type)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
@@ -95,10 +97,12 @@ async def _persist_vision_dataset(
         storage_key=storage_key,
         profile_json=vision_profile,
         metadata_json={
+            "taskType": vision_profile.get("taskType", "classification"),
             "classes": vision_profile["classes"],
             "classCounts": vision_profile["classCounts"],
             "avgWidth": vision_profile["avgWidth"],
             "avgHeight": vision_profile["avgHeight"],
+            "totalBoxes": vision_profile.get("totalBoxes"),
         },
         created_at=utc_now(),
     )
@@ -127,32 +131,46 @@ async def upload_vision_zip(
     project_id: str,
     file: UploadFile = File(...),
     name: Optional[str] = Form(default=None),
+    task_type: Optional[str] = Form(default=None),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Upload a .zip archive organized by class folders (class_a/*.png, class_b/*.jpg)."""
+    """Upload a .zip archive organized by class folders OR YOLO bounding-box format (`images/` + `labels/`)."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
 
     filename = file.filename or "vision_dataset.zip"
     if not filename.lower().endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Vision upload requires a .zip archive with class subfolders")
+        raise HTTPException(status_code=400, detail="Vision upload requires a .zip archive")
 
     zip_bytes = await file.read()
     clean_name = (name or "").strip() or filename.rsplit(".", 1)[0]
-    return await _persist_vision_dataset(project, clean_name, filename, zip_bytes, db)
+    return await _persist_vision_dataset(project, clean_name, filename, zip_bytes, db, task_type=task_type)
 
 
 @router.post("/{project_id}/datasets/sample", response_model=dict)
 async def create_sample_vision_dataset(
     project_id: str,
     samples_per_class: int = 16,
+    task_type: str = Query(default="classification", pattern="^(classification|object_detection)$"),
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a built-in 3-class industrial defect inspection image dataset for CV prototyping."""
+    """Create a built-in industrial defect inspection dataset (classification or YOLO object detection)."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
+
+    if task_type == "object_detection":
+        bounded = max(8, min(int(samples_per_class) * 2, 48))
+        zip_bytes = await asyncio.to_thread(cv_service.generate_synthetic_detection_zip, bounded, 64)
+        return await _persist_vision_dataset(
+            project,
+            "Defect Bounding Boxes (YOLO Sample)",
+            "defect_yolo_sample.zip",
+            zip_bytes,
+            db,
+            task_type="object_detection",
+        )
 
     bounded = max(4, min(int(samples_per_class), 40))
     zip_bytes = await asyncio.to_thread(cv_service.generate_synthetic_vision_zip, bounded, 48)
@@ -162,15 +180,22 @@ async def create_sample_vision_dataset(
         "surface_defects_sample.zip",
         zip_bytes,
         db,
+        task_type="classification",
     )
 
 
 @router.get("/datasets/{dataset_id}/preview", response_model=dict)
-async def preview_vision_dataset(dataset_id: str, db: AsyncSession = Depends(get_db)):
+async def preview_vision_dataset(
+    dataset_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """Return class counts and thumbnail previews for an image dataset."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset or dataset.modality != "vision":
         raise HTTPException(status_code=404, detail="Vision dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     if dataset.profile_json and dataset.profile_json.get("thumbnails"):
         return dataset.profile_json
@@ -190,6 +215,9 @@ async def _execute_vision_training_job(
     image_size: int,
     learning_rate: float,
     test_size: float,
+    architecture: str = "compact_cnn",
+    pretrained: bool = True,
+    task_type: str = "classification",
 ):
     async with database.AsyncSessionLocal() as db:
         try:
@@ -214,6 +242,9 @@ async def _execute_vision_training_job(
                 16,
                 test_size,
                 42,
+                architecture,
+                pretrained,
+                task_type,
             )
 
             artifact_id = res["id"]
@@ -232,7 +263,7 @@ async def _execute_vision_training_job(
                 name=res["name"],
                 algorithm=res["algorithm"],
                 problem_type="vision",
-                framework="pytorch",
+                framework=res.get("framework", "pytorch"),
                 artifact_format="torch_state",
                 training_history_json=res["trainingHistory"],
                 status="trained",
@@ -271,16 +302,21 @@ async def _execute_vision_training_job(
 async def start_vision_training(
     project_id: str,
     request: VisionTrainRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Queue a non-blocking PyTorch CNN training job for an uploaded Computer Vision dataset."""
+    """Queue a non-blocking PyTorch Vision (CNN / ResNet18 / MobileNetV3 / YOLO) training job."""
     project = await db.get(Project, project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    auth_service.enforce_project_access(project, user, require_write=True)
+    await quota_service.enforce_quota(db, project.org_id, "training_runs")
 
     dataset = await db.get(Dataset, request.dataset_id)
     if not dataset or dataset.project_id != project_id or dataset.modality != "vision":
         raise HTTPException(status_code=404, detail="Vision dataset not found")
+
+    inferred_task = (dataset.metadata_json or {}).get("taskType") or request.task_type
+    effective_arch = "yolo_detector" if inferred_task == "object_detection" else request.architecture
+    effective_task = "object_detection" if effective_arch == "yolo_detector" else request.task_type
 
     run_id = str(uuid.uuid4())
     run = TrainingRun(
@@ -292,25 +328,49 @@ async def start_vision_training(
         feature_columns=["image_rgb"],
         test_size=request.test_size,
         cv_folds=2,
+        config_json={
+            "architecture": effective_arch,
+            "pretrained": request.pretrained,
+            "task_type": effective_task,
+        },
         status="queued",
         started_at=utc_now(),
     )
     db.add(run)
+    await quota_service.record_usage(db, project.org_id, "training_runs", 1, project_id=project_id)
     await db.commit()
 
-    task = asyncio.create_task(
-        _execute_vision_training_job(
-            run_id=run_id,
-            dataset_id=dataset.id,
-            project_id=project_id,
-            epochs=request.epochs,
-            image_size=request.image_size,
-            learning_rate=request.learning_rate,
-            test_size=request.test_size,
+    dispatched_redis = _try_enqueue_redis_job({
+        "type": "vision_train",
+        "run_id": run_id,
+        "dataset_id": dataset.id,
+        "project_id": project_id,
+        "epochs": request.epochs,
+        "image_size": request.image_size,
+        "learning_rate": request.learning_rate,
+        "test_size": request.test_size,
+        "architecture": effective_arch,
+        "pretrained": request.pretrained,
+        "task_type": effective_task,
+    })
+
+    if not dispatched_redis:
+        task = asyncio.create_task(
+            _execute_vision_training_job(
+                run_id=run_id,
+                dataset_id=dataset.id,
+                project_id=project_id,
+                epochs=request.epochs,
+                image_size=request.image_size,
+                learning_rate=request.learning_rate,
+                test_size=request.test_size,
+                architecture=effective_arch,
+                pretrained=request.pretrained,
+                task_type=effective_task,
+            )
         )
-    )
-    _ACTIVE_TASKS.add(task)
-    task.add_done_callback(_ACTIVE_TASKS.discard)
+        _ACTIVE_TASKS.add(task)
+        task.add_done_callback(_ACTIVE_TASKS.discard)
 
     return _serialize_training_run(run, [])
 
@@ -324,8 +384,8 @@ async def predict_vision(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Run Computer Vision CNN inference from either multipart image upload (`file`)
-    or JSON `{"image_base64": "..."}` authenticated via Bearer API key.
+    Run Computer Vision inference (classification or YOLO bounding-box detection)
+    from either multipart image upload (`file`) or JSON `{"image_base64": "..."}`.
     """
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Invalid Authorization header format")
@@ -376,6 +436,7 @@ async def predict_vision(
         output_json={
             "prediction": pred_res["prediction"],
             "probability": pred_res["confidence"],
+            "boxes": pred_res.get("boxes"),
         },
         latency_ms=pred_res["latency_ms"],
     )
@@ -387,7 +448,7 @@ async def predict_vision(
     deployment.avg_latency_ms = round((prev_avg * (n - 1) + pred_res["latency_ms"]) / n, 2)
     await db.flush()
 
-    return {
+    resp = {
         "deployment_id": deployment.id,
         "prediction_id": pred_log_id,
         "model_version": deployment.version,
@@ -398,3 +459,7 @@ async def predict_vision(
         "latency_ms": pred_res["latency_ms"],
         "timestamp": utc_now().isoformat(),
     }
+    if "boxes" in pred_res:
+        resp["boxes"] = pred_res["boxes"]
+        resp["image_size"] = pred_res.get("image_size")
+    return resp
