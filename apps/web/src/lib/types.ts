@@ -251,6 +251,14 @@ export interface TrainingRun {
   featureColumns: string[];
   testSize: number;
   cvFolds: number;
+  status?: string;
+  error?: string | null;
+  durationMs?: number;
+  cacheHit?: boolean;
+  cacheKey?: string | null;
+  params?: Record<string, any>;
+  envSnapshot?: Record<string, any>;
+  mlflowRunId?: string | null;
   models: ModelResult[];
   bestModelId?: string;
   leaderboard: Array<{ name: string; score: number; metric: string }>;
@@ -421,6 +429,7 @@ export interface Project {
   cleaning?: CleaningResult;
   featureSteps: FeatureStep[];
   trainingRun?: TrainingRun;
+  trainingRuns?: TrainingRun[];
   explainability?: Record<string, ExplainabilityResult>; // keyed by modelId
   deployments: Deployment[];
   driftReports: DriftReport[];

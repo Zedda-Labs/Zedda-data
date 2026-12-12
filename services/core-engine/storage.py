@@ -134,3 +134,18 @@ def delete_file(bucket: str, object_key: str) -> None:
     local_path = _get_local_storage_dir() / bucket / object_key
     if local_path.exists():
         local_path.unlink()
+
+
+def file_exists(bucket: str, object_key: str) -> bool:
+    """Verify whether an object exists in S3/MinIO or local fallback storage."""
+    if not object_key:
+        return False
+    if _s3_configured():
+        try:
+            client = _get_s3_client()
+            client.head_object(Bucket=bucket, Key=object_key)
+            return True
+        except Exception:
+            pass
+    local_path = _get_local_storage_dir() / bucket / object_key
+    return local_path.exists()

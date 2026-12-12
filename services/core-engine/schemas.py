@@ -121,6 +121,9 @@ class CleaningResponse(BaseModel):
     after_quality: float
     log: List[str]
     clean_dataset_id: str
+    cached: bool = False
+    cache_key: Optional[str] = None
+    duration_ms: float = 0.0
     profile: Optional[Dict[str, Any]] = None
 
 
@@ -147,6 +150,9 @@ class FeatureEngineeringResponse(BaseModel):
     before_col_count: int
     after_col_count: int
     log: List[str]
+    cached: bool = False
+    cache_key: Optional[str] = None
+    duration_ms: float = 0.0
     profile: Optional[Dict[str, Any]] = None
 
 
@@ -163,6 +169,7 @@ class TrainingRequest(BaseModel):
     feature_columns: Optional[List[str]] = None
     include_neural_network: bool = True
     dl_epochs: int = Field(default=20, ge=3, le=100)
+    force: bool = False
 
 
 class VisionTrainRequest(BaseModel):

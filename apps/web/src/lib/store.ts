@@ -155,6 +155,52 @@ function mapBackendDriftReport(r: any, defaultBaselineRows = 0): DriftReport {
   };
 }
 
+function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId = ""): TrainingRun {
+  return {
+    id: run.id,
+    projectId,
+    startedAt: toTs(run.startedAt),
+    completedAt: toTs(run.completedAt),
+    problemType: (run.problemType || "classification") as ProblemType,
+    targetColumn: run.targetColumn || "",
+    featureColumns: run.featureColumns || [],
+    testSize: run.testSize ?? 0.2,
+    cvFolds: run.cvFolds ?? 5,
+    status: run.status,
+    error: run.error ?? null,
+    durationMs: Number(run.durationMs ?? 0),
+    cacheHit: Boolean(run.cacheHit),
+    cacheKey: run.cacheKey ?? null,
+    params: run.params || {},
+    envSnapshot: run.envSnapshot || {},
+    mlflowRunId: run.mlflowRunId ?? null,
+    models: (run.models || []).map((m: any) => ({
+      id: m.id,
+      name: m.name,
+      algorithm: m.algorithm || m.name,
+      framework: m.framework || "sklearn",
+      problemType: (m.problemType || m.problem_type || run.problemType || "classification") as ProblemType,
+      status: m.status === "failed" ? "failed" : "trained",
+      metrics: m.metrics || {},
+      cvScore: m.cvScore ?? m.cv_score ?? 0,
+      cvStd: m.cvStd ?? m.cv_std ?? 0,
+      trainScore: m.trainScore ?? m.train_score ?? 0,
+      testScore: m.testScore ?? m.test_score ?? 0,
+      fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
+      params: {},
+      isBest: Boolean(m.isBest ?? m.is_best),
+      isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
+      isUnderfit: false,
+      trainingHistory: m.trainingHistory || m.training_history || undefined,
+      modelKey: m.id,
+    })),
+    bestModelId: run.bestModelId || (run.models || []).find((m: any) => m.isBest || m.is_best)?.id,
+    leaderboard: run.leaderboard || [],
+    datasetVersionId: run.datasetId || fallbackDatasetId,
+  };
+}
+
+
 function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Project): Project {
   const bp = detail.project;
   const datasets = detail.datasets || [];
@@ -217,43 +263,10 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
       }
     : existing?.cleaning;
 
-  const latestRun = detail.training_runs?.[0];
-  const trainingRun: TrainingRun | undefined = latestRun
-    ? {
-        id: latestRun.id,
-        projectId: bp.id,
-        startedAt: toTs(latestRun.startedAt),
-        completedAt: toTs(latestRun.completedAt),
-        problemType: (latestRun.problemType || "classification") as ProblemType,
-        targetColumn: latestRun.targetColumn || "",
-        featureColumns: latestRun.featureColumns || [],
-        testSize: latestRun.testSize ?? 0.2,
-        cvFolds: latestRun.cvFolds ?? 5,
-        models: (latestRun.models || []).map((m: any) => ({
-          id: m.id,
-          name: m.name,
-          algorithm: m.algorithm || m.name,
-          framework: m.framework || "sklearn",
-          problemType: (m.problemType || m.problem_type || latestRun.problemType || "classification") as ProblemType,
-          status: m.status === "failed" ? "failed" : "trained",
-          metrics: m.metrics || {},
-          cvScore: m.cvScore ?? m.cv_score ?? 0,
-          cvStd: m.cvStd ?? m.cv_std ?? 0,
-          trainScore: m.trainScore ?? m.train_score ?? 0,
-          testScore: m.testScore ?? m.test_score ?? 0,
-          fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
-          params: {},
-          isBest: Boolean(m.isBest ?? m.is_best),
-          isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
-          isUnderfit: false,
-          trainingHistory: m.trainingHistory || m.training_history || undefined,
-          modelKey: m.id,
-        })),
-        bestModelId: latestRun.bestModelId || undefined,
-        leaderboard: latestRun.leaderboard || [],
-        datasetVersionId: latestRun.datasetId || latestDs?.id || "",
-      }
-    : existing?.trainingRun;
+  const hydratedRuns: TrainingRun[] = (detail.training_runs || []).map(r =>
+    mapBackendRunToFrontend(r, bp.id, latestDs?.id || "")
+  );
+  const trainingRun: TrainingRun | undefined = hydratedRuns[0] || existing?.trainingRun;
 
   const predictionLogs: PredictionLog[] = (detail.prediction_logs || []).map((pl: any) => ({
     id: pl.id,
@@ -334,7 +347,8 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
   const hydratedExplainability: Record<string, ExplainabilityResult> = {
     ...(existing?.explainability || {}),
   };
-  for (const m of latestRun?.models || []) {
+  const latestRunRaw = detail.training_runs?.[0];
+  for (const m of latestRunRaw?.models || []) {
     if (m.explainability && m.id) {
       hydratedExplainability[m.id] = m.explainability;
     }
@@ -372,6 +386,7 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
     cleaning,
     featureSteps: hydratedFeatureSteps.length > 0 ? hydratedFeatureSteps : (existing?.featureSteps || []),
     trainingRun,
+    trainingRuns: hydratedRuns.length > 0 ? hydratedRuns : (existing?.trainingRuns || (trainingRun ? [trainingRun] : [])),
     explainability: hydratedExplainability,
     deployments: deployments.length > 0 ? deployments : (existing?.deployments || []),
     driftReports: driftReports.length > 0 ? driftReports : (existing?.driftReports || []),
@@ -475,7 +490,7 @@ interface AutoSageStore {
     problemType: ProblemType,
     testSize: number,
     cvFolds: number,
-    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number }
+    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number; force?: boolean }
   ) => Promise<void>;
   runVisionTraining: (options?: { epochs?: number; imageSize?: number; learningRate?: number; testSize?: number }) => Promise<void>;
 
@@ -1317,6 +1332,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         cv_folds: cvFolds,
         include_neural_network: options?.includeNeuralNetwork ?? true,
         dl_epochs: options?.dlEpochs ?? 20,
+        force: options?.force ?? false,
       });
 
       const pollDeadline = Date.now() + 10 * 60 * 1000;
@@ -1336,40 +1352,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         throw new Error("Backend training completed without returning any trained models.");
       }
 
-      trainingRun = {
-        id: result.id,
-        projectId: pid,
-        startedAt: result.startedAt ? new Date(result.startedAt).getTime() : now(),
-        completedAt: result.completedAt ? new Date(result.completedAt).getTime() : now(),
-        problemType: (result.problemType || problemType) as ProblemType,
-        targetColumn: result.targetColumn || targetColumn || "",
-        featureColumns: result.featureColumns || [],
-        testSize,
-        cvFolds,
-        models: result.models.map((m: any) => ({
-          id: m.id,
-          name: m.name,
-          algorithm: m.algorithm || m.name,
-          framework: m.framework || "sklearn",
-          problemType: (m.problem_type || m.problemType || problemType) as ProblemType,
-          status: (m.status || "trained") as any,
-          metrics: m.metrics || {},
-          cvScore: m.cv_score ?? m.cvScore ?? 0,
-          cvStd: m.cv_std ?? m.cvStd ?? 0,
-          trainScore: m.train_score ?? m.trainScore ?? 0,
-          testScore: m.test_score ?? m.testScore ?? 0,
-          fitTimeMs: m.fit_time_ms ?? m.fitTimeMs ?? 0,
-          params: {},
-          isBest: Boolean(m.is_best ?? m.isBest),
-          isOverfit: Boolean(m.is_overfit ?? m.isOverfit),
-          isUnderfit: false,
-          trainingHistory: m.training_history || m.trainingHistory || undefined,
-          modelKey: m.id,
-        })),
-        bestModelId: result.models.find((m: any) => m.is_best || m.isBest)?.id,
-        leaderboard: result.leaderboard || [],
-        datasetVersionId: datasetId,
-      };
+      trainingRun = mapBackendRunToFrontend({ ...result, datasetId }, pid, datasetId);
     } catch (e: any) {
       await get().log("error", "train", `AutoML training failed: ${e?.message || e}`);
       throw e;
@@ -1381,6 +1364,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           ? {
               ...p,
               trainingRun,
+              trainingRuns: [trainingRun, ...(p.trainingRuns || []).filter(r => r.id !== trainingRun.id)],
               explainability: {},
               stages: p.stages.map(s => s.id === "train" ? { ...s, status: "completed", completedAt: now() } : s),
               currentStage: p.currentStage === "train" ? "train" : p.currentStage,
@@ -1887,7 +1871,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       project.trainingRun.targetColumn,
       project.trainingRun.problemType,
       project.trainingRun.testSize,
-      project.trainingRun.cvFolds
+      project.trainingRun.cvFolds,
+      { force: true }
     );
     const afterProj = get().projects.find(p => p.id === pid);
     const newBest = afterProj?.trainingRun?.models.find(m => m.isBest) || afterProj?.trainingRun?.models[0];

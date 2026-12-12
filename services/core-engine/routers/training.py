@@ -6,6 +6,7 @@ Handles AutoML training runs, experiment tracking, and model artifact storage.
 import uuid
 import asyncio
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional, Set
@@ -19,7 +20,7 @@ import database
 from database import get_db
 from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, utc_now
 from schemas import TrainingRequest, ModelResultResponse
-from services import ml_service, explain_service
+from services import ml_service, explain_service, cache_service
 from config import settings
 import storage as s3
 
@@ -61,11 +62,20 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
     return {
         "id": run.id,
         "projectId": run.project_id,
+        "datasetId": run.dataset_id,
         "problemType": run.problem_type,
         "targetColumn": run.target_column or "",
         "featureColumns": run.feature_columns or [],
+        "testSize": run.test_size,
+        "cvFolds": run.cv_folds,
         "status": run.status,
         "error": run.error_message,
+        "durationMs": run.duration_ms or 0.0,
+        "cacheHit": bool(run.cache_hit),
+        "cacheKey": run.cache_key,
+        "params": run.params_json or {},
+        "envSnapshot": run.env_snapshot_json or {},
+        "mlflowRunId": run.mlflow_run_id,
         "models": model_responses,
         "leaderboard": run.leaderboard_json or [],
         "startedAt": run.started_at.isoformat() if run.started_at else None,
@@ -84,8 +94,10 @@ async def _execute_training_job(
     feature_columns: Optional[list],
     include_neural_network: bool = True,
     dl_epochs: int = 20,
+    cache_key: Optional[str] = None,
 ):
     """Run AutoML asynchronously without blocking the API event loop."""
+    t0 = time.perf_counter()
     async with database.AsyncSessionLocal() as db:
         try:
             run = await db.get(TrainingRun, run_id)
@@ -172,12 +184,25 @@ async def _execute_training_job(
                 if model_result["isBest"]:
                     best_model_db_id = artifact_id
 
+            duration_ms = round((time.perf_counter() - t0) * 1000, 2)
             run.feature_columns = result["featureColumns"]
             run.status = "completed"
             run.completed_at = utc_now()
+            run.duration_ms = duration_ms
+            run.mlflow_run_id = result.get("mlflowRunId")
             run.leaderboard_json = result["leaderboard"]
             run.best_model_id = best_model_db_id
             run.error_message = None
+            if cache_key:
+                run.cache_key = cache_key
+                await cache_service.upsert_cache_entry(
+                    db,
+                    cache_key=cache_key,
+                    project_id=project_id,
+                    step_type="train",
+                    output_entity_id=run.id,
+                    duration_ms=duration_ms,
+                )
             project.updated_at = utc_now()
             await db.commit()
         except Exception as e:
@@ -213,6 +238,47 @@ async def start_training_run(
     if not dataset or dataset.project_id != project_id:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
+    run_params = {
+        "target_column": request.target_column or "",
+        "problem_type": request.problem_type,
+        "test_size": request.test_size,
+        "cv_folds": request.cv_folds,
+        "feature_columns": sorted(request.feature_columns) if request.feature_columns else None,
+        "include_neural_network": request.include_neural_network,
+        "dl_epochs": request.dl_epochs,
+    }
+    cache_key = cache_service.compute_step_cache_key(
+        project_id,
+        "train",
+        cache_service.dataset_fingerprint(dataset),
+        run_params,
+    )
+
+    if not request.force:
+        hit = await cache_service.get_cache_entry(db, cache_key)
+        if hit:
+            cached_run = await db.get(TrainingRun, hit.output_entity_id)
+            if cached_run and cached_run.project_id == project_id and cached_run.status == "completed":
+                arts_res = await db.execute(
+                    select(ModelArtifact).where(ModelArtifact.training_run_id == cached_run.id)
+                )
+                cached_arts = arts_res.scalars().all()
+                all_exist = bool(cached_arts) and all(bool(a.storage_key) for a in cached_arts)
+                if all_exist:
+                    exists_flags = await asyncio.gather(
+                        *(
+                            asyncio.to_thread(s3.file_exists, settings.S3_BUCKET_MODELS, a.storage_key)
+                            for a in cached_arts
+                        )
+                    )
+                    all_exist = all(exists_flags)
+                if all_exist:
+                    payload = _serialize_training_run(cached_run, cached_arts)
+                    payload["cacheHit"] = True
+                    return payload
+            await cache_service.invalidate_cache_entry(db, cache_key)
+
+    env_snap = cache_service.collect_env_snapshot(run_params)
     run_id = str(uuid.uuid4())
     run = TrainingRun(
         id=run_id,
@@ -224,6 +290,10 @@ async def start_training_run(
         test_size=request.test_size,
         cv_folds=request.cv_folds,
         status="queued",
+        cache_key=cache_key,
+        cache_hit=False,
+        params_json=run_params,
+        env_snapshot_json=env_snap,
         started_at=utc_now(),
     )
     db.add(run)
@@ -241,6 +311,7 @@ async def start_training_run(
             feature_columns=request.feature_columns,
             include_neural_network=request.include_neural_network,
             dl_epochs=request.dl_epochs,
+            cache_key=cache_key,
         )
     )
     _ACTIVE_TASKS.add(task)

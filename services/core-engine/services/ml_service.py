@@ -46,6 +46,7 @@ import mlflow.sklearn
 
 from config import settings
 from services.dl_service import PyTorchTabularClassifier, PyTorchTabularRegressor
+from services import cache_service
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +199,17 @@ def run_automl(
         "target_classes": target_classes,
     })
 
+    mlflow_run_id = _try_log_to_mlflow(
+        project_id=project_id,
+        problem_type=problem_type,
+        target_column=target_column or "",
+        test_size=test_size,
+        cv_folds=cv_folds,
+        feature_cols=feature_cols,
+        best=best if results else None,
+        include_neural_network=include_neural_network,
+    )
+
     return {
         "id": str(uuid.uuid4()),
         "problemType": problem_type,
@@ -205,6 +217,7 @@ def run_automl(
         "featureColumns": feature_cols,
         "testSize": test_size,
         "cvFolds": cv_folds,
+        "mlflowRunId": mlflow_run_id,
         "models": results,
         "leaderboard": leaderboard,
         "targetClasses": target_classes,
@@ -212,6 +225,44 @@ def run_automl(
         "featureNumericalCols": numeric_cols,
         "featureCategoricalCols": categorical_cols,
     }
+
+
+def _try_log_to_mlflow(
+    project_id: str,
+    problem_type: str,
+    target_column: str,
+    test_size: float,
+    cv_folds: int,
+    feature_cols: List[str],
+    best: Optional[Dict[str, Any]],
+    include_neural_network: bool,
+) -> Optional[str]:
+    """Safely log AutoML run metrics & params to MLflow only when tracking backend is reachable."""
+    if not cache_service.is_mlflow_reachable(timeout_s=0.2):
+        return None
+    try:
+        mlflow.set_tracking_uri(settings.MLFLOW_TRACKING_URI)
+        mlflow.set_experiment(settings.MLFLOW_EXPERIMENT_NAME)
+        with mlflow.start_run(run_name=f"proj-{project_id[:8]}-{problem_type}") as run:
+            mlflow.log_params({
+                "project_id": project_id,
+                "problem_type": problem_type,
+                "target_column": target_column,
+                "test_size": test_size,
+                "cv_folds": cv_folds,
+                "feature_count": len(feature_cols),
+                "include_neural_network": include_neural_network,
+            })
+            if best:
+                mlflow.set_tag("best_algorithm", best.get("algorithm", ""))
+                for k, v in (best.get("metrics") or {}).items():
+                    if isinstance(v, (int, float)):
+                        mlflow.log_metric(k, float(v))
+                mlflow.log_metric("cv_score", float(best.get("cvScore", 0.0)))
+            return run.info.run_id
+    except Exception as e:
+        logger.debug(f"MLflow sync skipped: {e}")
+        return None
 
 
 # ============================================================

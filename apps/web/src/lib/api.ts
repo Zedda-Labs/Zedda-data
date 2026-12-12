@@ -70,6 +70,13 @@ export interface BackendProjectDetail {
     testSize: number;
     cvFolds: number;
     status: string;
+    error?: string | null;
+    durationMs?: number;
+    cacheHit?: boolean;
+    cacheKey?: string | null;
+    params?: Record<string, any>;
+    envSnapshot?: Record<string, any>;
+    mlflowRunId?: string | null;
     bestModelId?: string | null;
     leaderboard: Array<{ name: string; score: number; metric: string }>;
     startedAt?: string | null;
@@ -253,6 +260,7 @@ export async function startTrainingRun(
     feature_columns?: string[];
     include_neural_network?: boolean;
     dl_epochs?: number;
+    force?: boolean;
   }
 ): Promise<any> {
   return requestJson(`/api/v1/training/${encodeURIComponent(projectId)}/run`, {

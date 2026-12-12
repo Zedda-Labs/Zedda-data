@@ -77,6 +77,7 @@ class Project(Base):
     registered_models = relationship("RegisteredModel", back_populates="project", cascade="all, delete-orphan")
     bi_dashboards = relationship("BIDashboard", back_populates="project", cascade="all, delete-orphan")
     audit_logs = relationship("GovernanceAuditLog", back_populates="project", cascade="all, delete-orphan")
+    step_caches = relationship("StepExecutionCache", back_populates="project", cascade="all, delete-orphan")
 
 
 # ============================================================
@@ -97,6 +98,9 @@ class Dataset(Base):
     row_count = Column(Integer, default=0)
     col_count = Column(Integer, default=0)
     storage_key = Column(String, nullable=True)     # S3/MinIO object key
+    parent_dataset_id = Column(String, nullable=True)
+    duration_ms = Column(Float, default=0.0)
+    cache_key = Column(String, nullable=True, index=True)
     profile_json = Column(JSON, nullable=True)      # Full profiling results
     cleaning_log_json = Column(JSON, nullable=True) # Applied cleaning steps
     metadata_json = Column(JSON, nullable=True)     # Vision / multi-table metadata
@@ -125,6 +129,11 @@ class TrainingRun(Base):
     leaderboard_json = Column(JSON, nullable=True)
     best_model_id = Column(String, nullable=True)
     error_message = Column(Text, nullable=True)
+    duration_ms = Column(Float, default=0.0)
+    cache_key = Column(String, nullable=True, index=True)
+    cache_hit = Column(Boolean, default=False)
+    params_json = Column(JSON, nullable=True)
+    env_snapshot_json = Column(JSON, nullable=True)
     started_at = Column(DateTime, default=utc_now)
     completed_at = Column(DateTime, nullable=True)
 
@@ -315,3 +324,21 @@ class BIDashboard(Base):
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     project = relationship("Project", back_populates="bi_dashboards")
+
+
+# ============================================================
+# ZENML-STYLE CONTENT-HASH STEP EXECUTION CACHE
+# ============================================================
+
+class StepExecutionCache(Base):
+    __tablename__ = "step_execution_cache"
+
+    cache_key = Column(String, primary_key=True)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
+    step_type = Column(String, nullable=False)       # profile, clean, features, train, sdk_step
+    output_entity_id = Column(String, nullable=False)
+    output_payload_json = Column(JSON, nullable=True)
+    duration_ms = Column(Float, default=0.0)
+    created_at = Column(DateTime, default=utc_now)
+
+    project = relationship("Project", back_populates="step_caches")
