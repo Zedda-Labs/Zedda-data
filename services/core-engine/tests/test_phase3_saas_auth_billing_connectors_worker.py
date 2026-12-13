@@ -206,7 +206,7 @@ def test_auth_rbac_tenant_isolation_and_api_key_rotation(isolated_env):
     assert sw.json()["role"] == "analyst"
 
 
-def test_saas_plans_quotas_and_billing_webhook(isolated_env):
+def test_saas_plans_quotas_and_billing_webhook(isolated_env, monkeypatch):
     """Task 3.2: Free tier quota enforcement (HTTP 402) and Stripe/LemonSqueezy webhook upgrade."""
     client, _, _, _ = isolated_env
 
@@ -256,12 +256,21 @@ def test_saas_plans_quotas_and_billing_webhook(isolated_env):
     assert blocked.status_code == 402, blocked.text
     assert blocked.json()["detail"]["error"] == "quota_exceeded"
 
-    # Upgrade org via Stripe webhook
+    # Unsigned / forged Stripe webhook MUST be rejected with 401
+    from config import settings
+    import hmac, hashlib, json
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_audit_stripe_secret")
+    wh_payload = json.dumps({"provider": "stripe", "org_id": org_id, "plan_id": "pro", "external_customer_id": "cus_123"}).encode("utf-8")
+    assert client.post("/api/v1/billing/webhook", content=wh_payload, headers={"Content-Type": "application/json", "X-Webhook-Signature": "bad_sig"}).status_code == 401
+
+    # Properly HMAC-signed Stripe webhook succeeds and upgrades org to Pro
+    good_sig = hmac.new(b"whsec_audit_stripe_secret", wh_payload, hashlib.sha256).hexdigest()
     wh = client.post(
         "/api/v1/billing/webhook",
-        json={"provider": "stripe", "org_id": org_id, "plan_id": "pro", "external_customer_id": "cus_123"},
+        content=wh_payload,
+        headers={"Content-Type": "application/json", "X-Webhook-Signature": good_sig},
     )
-    assert wh.status_code == 200
+    assert wh.status_code == 200, wh.text
     assert wh.json()["plan_tier"] == "pro"
 
     # Now 3rd deployment succeeds!
