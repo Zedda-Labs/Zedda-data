@@ -58,6 +58,7 @@ async def evaluate_cases(
     api_key: str = "",
     base_url: Optional[str] = None,
     use_gateway: bool = False,
+    simulate_if_unconfigured: bool = False,
 ) -> Dict[str, Any]:
     case_results: List[Dict[str, Any]] = []
     latencies: List[float] = []
@@ -84,7 +85,12 @@ async def evaluate_cases(
                 msgs.append({"role": "system", "content": f"Answer strictly using context:\n{ref_ctx}"})
             msgs.append({"role": "user", "content": prompt})
             res = await llm_gateway_service.invoke_llm_provider(
-                provider, model, msgs, api_key=api_key, base_url=base_url, simulate_if_unconfigured=True
+                provider,
+                model,
+                msgs,
+                api_key=api_key,
+                base_url=base_url,
+                simulate_if_unconfigured=simulate_if_unconfigured,
             )
             actual = res["choices"][0]["message"]["content"]
             pt = res["usage"]["prompt_tokens"]
@@ -92,12 +98,10 @@ async def evaluate_cases(
             cost = llm_gateway_service.estimate_cost_usd(provider, model, pt, ct)
             latency_ms = float(res["latency_ms"])
         else:
-            # Offline RAG reference-context extractive baseline when no actual_output is supplied
-            actual = ref_ctx.strip() if ref_ctx and ref_ctx.strip() else expected
-            pt = llm_gateway_service.estimate_tokens(prompt + (ref_ctx or ""))
-            ct = llm_gateway_service.estimate_tokens(actual)
-            cost = llm_gateway_service.estimate_cost_usd(provider, model, pt, ct)
-            latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+            raise ValueError(
+                f"Evaluation case #{idx} has no 'actual_output' and use_gateway=False. "
+                "Provide actual model outputs or enable use_gateway=True with configured provider credentials."
+            )
 
         is_exact = _normalize(actual) == _normalize(expected)
         if is_exact:
