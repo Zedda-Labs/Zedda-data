@@ -652,3 +652,4 @@ class LLMEvalRunRequest(BaseModel):
     model: str = Field(default="gpt-4o-mini")
     cases: List[LLMEvalCaseInput] = Field(..., min_length=1)
     use_gateway: bool = False
+    simulate_if_unconfigured: bool = False
