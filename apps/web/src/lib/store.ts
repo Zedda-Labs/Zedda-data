@@ -482,7 +482,7 @@ interface AutoSageStore {
   saveBIDashboard: (name: string, layout: { widgets: any[]; accentColor?: string }, existingId?: string) => Promise<void>;
 
   // profile
-  runProfile: () => Promise<void>;
+  runProfile: (options?: { force?: boolean; stayOnStage?: boolean }) => Promise<void>;
 
   // refine
   applyCleaning: (steps: CleaningStep[]) => Promise<CleaningResult | null>;
@@ -1067,7 +1067,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   // ----------------------------------------------------------
   // PROFILE
   // ----------------------------------------------------------
-  runProfile: async () => {
+  runProfile: async (options) => {
     const pid = get().currentProjectId;
     if (!pid) return;
     const project = get().projects.find(p => p.id === pid);
@@ -1079,10 +1079,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return;
     }
 
-    await get().log("info", "profile", "Running dataset profiling via DuckDB backend...");
+    await get().log("info", "profile", options?.force ? "Re-profiling dataset (cache bypassed)..." : "Running dataset profiling via DuckDB backend...");
     try {
       // Sub-second profiling via DuckDB SQL on the backend
-      const profile = await api.profileDataset(datasetId);
+      const profile = await api.profileDataset(datasetId, Boolean(options?.force));
       set(state => ({
         projects: state.projects.map(p =>
           p.id === pid
@@ -1090,7 +1090,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
                 ...p,
                 profile,
                 stages: p.stages.map(s => s.id === "profile" ? { ...s, status: "completed", completedAt: now() } : s),
-                currentStage: "refine",
+                currentStage: options?.stayOnStage ? p.currentStage : "refine",
                 updatedAt: now(),
               }
             : p

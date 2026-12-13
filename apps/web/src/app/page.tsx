@@ -22,8 +22,7 @@ import { HomeDashboard } from "@/components/workspace/HomeDashboard";
 import { AuthBillingModal } from "@/components/workspace/AuthBillingModal";
 import { LLMOpsPanel } from "@/components/workspace/LLMOpsPanel";
 import { CommandCenter } from "@/components/workspace/CommandCenter";
-import * as api from "@/lib/api";
-import type { ProjectLineage } from "@/lib/types";
+import { LineageCanvas } from "@/components/workspace/LineageCanvas";
 import {
   Database,
   Sparkles,
@@ -34,8 +33,6 @@ import {
   ShieldCheck,
   Building2,
   Search,
-  GitBranch,
-  Layers2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -322,9 +319,12 @@ export default function Home() {
 
               <div className="flex-1 overflow-y-auto p-5 md:p-6 max-w-7xl w-full mx-auto">
                 {studioMode === "lineage" ? (
-                  <LineageSummaryBridge
+                  <LineageCanvas
                     project={currentProject}
-                    onSwitchToStages={() => setStudioMode("stage")}
+                    onSwitchToStages={(targetStage) => {
+                      setStudioMode("stage");
+                      if (targetStage) navigateStage(targetStage);
+                    }}
                   />
                 ) : (
                   <StageContent project={currentProject} />
@@ -465,98 +465,4 @@ function StageContent({ project }: { project: Project }) {
     default:
       return null;
   }
-}
-
-function LineageSummaryBridge({
-  project,
-  onSwitchToStages,
-}: {
-  project: Project;
-  onSwitchToStages: () => void;
-}) {
-  const fetchKey = `${project.id}:${project.updatedAt}`;
-  const [state, setState] = useState<{ key: string; data: ProjectLineage | null }>({ key: "", data: null });
-  const loading = state.key !== fetchKey;
-  const lineage = state.key === fetchKey ? state.data : null;
-
-  useEffect(() => {
-    let active = true;
-    api
-      .fetchProjectLineage(project.id)
-      .then((res) => {
-        if (active) setState({ key: fetchKey, data: res });
-      })
-      .catch(() => {
-        if (active) setState({ key: fetchKey, data: null });
-      });
-    return () => {
-      active = false;
-    };
-  }, [project.id, fetchKey]);
-
-  return (
-    <div className="bi-card p-6 space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-stone-900 flex items-center gap-2">
-            <GitBranch className="w-4 h-4 text-indigo-600" />
-            Live Project Lineage — {project.name}
-          </h2>
-          <p className="text-xs text-stone-500 mt-0.5">
-            Real persisted artifact graph from Core Engine (`GET /api/v1/projects/{project.id.slice(0, 8)}.../lineage`)
-          </p>
-        </div>
-        <button
-          onClick={onSwitchToStages}
-          className="text-xs px-3 py-1.5 rounded bg-stone-900 text-white hover:bg-stone-800 flex items-center gap-1.5"
-        >
-          <Layers2 className="w-3.5 h-3.5" />
-          Back to Lifecycle Studio
-        </button>
-      </div>
-
-      {loading ? (
-        <p className="text-xs text-stone-400 py-4">Loading live lineage graph…</p>
-      ) : !lineage || lineage.nodes.length === 0 ? (
-        <div className="border border-dashed border-stone-200 rounded-lg p-6 text-center text-xs text-stone-500">
-          Upload a dataset or run an SDK `@pipeline` to populate lineage nodes.
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
-              <p className="text-[10px] uppercase text-stone-500">Nodes</p>
-              <p className="text-xl font-bold font-mono text-stone-900">{lineage.summary.totalNodes ?? lineage.nodes.length}</p>
-            </div>
-            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
-              <p className="text-[10px] uppercase text-stone-500">Edges</p>
-              <p className="text-xl font-bold font-mono text-indigo-700">{lineage.summary.totalEdges ?? lineage.edges.length}</p>
-            </div>
-            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
-              <p className="text-[10px] uppercase text-stone-500">Training Runs</p>
-              <p className="text-xl font-bold font-mono text-stone-900">{lineage.summary.trainingRuns ?? 0}</p>
-            </div>
-            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
-              <p className="text-[10px] uppercase text-stone-500">SDK Pipelines</p>
-              <p className="text-xl font-bold font-mono text-emerald-700">{lineage.summary.pipelineRuns ?? 0}</p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            {lineage.nodes.slice(0, 12).map((n) => (
-              <div key={n.id} className="border border-stone-200 rounded-md px-3 py-2 bg-white flex items-center justify-between text-xs">
-                <div className="min-w-0">
-                  <p className="font-medium text-stone-900 truncate">{n.label}</p>
-                  <p className="text-[10px] font-mono text-stone-400">{n.nodeType}</p>
-                </div>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 text-stone-700 shrink-0">
-                  {n.status}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
 }

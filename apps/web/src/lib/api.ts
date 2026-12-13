@@ -201,8 +201,9 @@ export async function uploadDataset(file: File, projectId: string): Promise<Uplo
   });
 }
 
-export async function profileDataset(datasetId: string): Promise<DatasetProfile> {
-  return requestJson<DatasetProfile>(`/api/v1/datasets/${encodeURIComponent(datasetId)}/profile`, {
+export async function profileDataset(datasetId: string, force = false): Promise<DatasetProfile> {
+  const qs = force ? "?force=true" : "";
+  return requestJson<DatasetProfile>(`/api/v1/datasets/${encodeURIComponent(datasetId)}/profile${qs}`, {
     method: "POST",
   });
 }
