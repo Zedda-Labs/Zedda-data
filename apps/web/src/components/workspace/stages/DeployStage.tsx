@@ -417,7 +417,7 @@ result = client.predict_image(
 print(result.prediction, result.probability, result.probabilities)
 
 # Or score up to 64 images in one vectorized micro-batch:
-# batch = client.predict_vision_batch(deployment_id="${latestDep?.id || "deployment-id"}", images=["img1.png", "img2.png"])
+# batch = client.predict_images_batch(deployment_id="${latestDep?.id || "deployment-id"}", images=["img1.png", "img2.png"])
 
 client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=result.prediction_id)`
               : `from autosage import AutoSageClient
