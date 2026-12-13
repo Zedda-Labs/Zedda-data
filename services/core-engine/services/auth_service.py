@@ -43,6 +43,11 @@ def generate_personal_api_key() -> str:
     return f"asg_{secrets.token_urlsafe(32)}"
 
 
+def hash_personal_api_key(plaintext_key: str) -> str:
+    """Store only SHA-256 digests of personal `asg_` API keys in the database."""
+    return "sha256:" + hashlib.sha256(plaintext_key.encode("utf-8")).hexdigest()
+
+
 def _get_fernet() -> Fernet:
     digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
@@ -118,7 +123,8 @@ async def get_optional_user(
         return None
 
     if token.startswith("asg_"):
-        res = await db.execute(select(User).where(User.api_key == token))
+        key_hash = hash_personal_api_key(token)
+        res = await db.execute(select(User).where(User.api_key.in_([key_hash, token])))
         user = res.scalar_one_or_none()
         if not user or not user.is_active:
             raise HTTPException(
