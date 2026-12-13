@@ -55,33 +55,41 @@ class CompactVisionCNN(nn.Module):
         return self.classifier(self.features(x))
 
 
-def _build_classification_backbone(architecture: str, num_classes: int, pretrained: bool = True) -> nn.Module:
+def _build_classification_backbone(architecture: str, num_classes: int, pretrained: bool = True) -> Tuple[nn.Module, bool, Optional[str]]:
     if architecture == "resnet18":
-        weights = None
+        used_pretrained = False
+        warning_msg: Optional[str] = None
         if pretrained:
             try:
-                weights = tv_models.ResNet18_Weights.DEFAULT
-                model = tv_models.resnet18(weights=weights)
-            except Exception:
+                model = tv_models.resnet18(weights=tv_models.ResNet18_Weights.DEFAULT)
+                used_pretrained = True
+            except Exception as e:
                 model = tv_models.resnet18(weights=None)
+                warning_msg = f"ResNet18 pretrained weights unavailable ({e}); initialized from scratch."
+                logger.warning(warning_msg)
         else:
             model = tv_models.resnet18(weights=None)
         model.fc = nn.Linear(model.fc.in_features, num_classes)
-        return model
+        return model, used_pretrained, warning_msg
 
     if architecture == "mobilenet_v3_small":
+        used_pretrained = False
+        warning_msg = None
         if pretrained:
             try:
                 model = tv_models.mobilenet_v3_small(weights=tv_models.MobileNet_V3_Small_Weights.DEFAULT)
-            except Exception:
+                used_pretrained = True
+            except Exception as e:
                 model = tv_models.mobilenet_v3_small(weights=None)
+                warning_msg = f"MobileNetV3 pretrained weights unavailable ({e}); initialized from scratch."
+                logger.warning(warning_msg)
         else:
             model = tv_models.mobilenet_v3_small(weights=None)
         in_f = model.classifier[-1].in_features
         model.classifier[-1] = nn.Linear(in_f, num_classes)
-        return model
+        return model, used_pretrained, warning_msg
 
-    return CompactVisionCNN(num_classes=num_classes)
+    return CompactVisionCNN(num_classes=num_classes), False, None
 
 
 class CompactYOLODetector(nn.Module):
@@ -464,7 +472,9 @@ def train_vision_cnn(
     train_loader = DataLoader(train_ds, batch_size=bs, shuffle=True)
     test_loader = DataLoader(test_ds, batch_size=max(2, len(test_ds)), shuffle=False)
 
-    model = _build_classification_backbone(architecture, num_classes=len(class_names), pretrained=pretrained)
+    model, used_pretrained, pretrained_warning = _build_classification_backbone(
+        architecture, num_classes=len(class_names), pretrained=pretrained
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(lr), weight_decay=1e-4)
     criterion = nn.CrossEntropyLoss()
 
@@ -545,6 +555,8 @@ def train_vision_cnn(
     cm = confusion_matrix(test_true, test_preds, labels=list(range(len(class_names))))
     explainability = {
         "modelId": "",
+        "usedPretrainedWeights": used_pretrained,
+        "pretrainedWarning": pretrained_warning,
         "featureImportance": [],
         "permutationImportance": [],
         "shapSummary": [],
@@ -788,7 +800,7 @@ def load_vision_checkpoint(checkpoint_bytes: bytes) -> Dict[str, Any]:
         model = CompactYOLODetector(num_classes=len(class_names), grid_size=grid_size)
     else:
         arch_key = architecture if architecture in ("compact_cnn", "resnet18", "mobilenet_v3_small") else "compact_cnn"
-        model = _build_classification_backbone(arch_key, num_classes=len(class_names), pretrained=False)
+        model, _, _ = _build_classification_backbone(arch_key, num_classes=len(class_names), pretrained=False)
 
     model.load_state_dict(ckpt["state_dict"])
     model.eval()

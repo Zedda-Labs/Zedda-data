@@ -48,7 +48,21 @@ def test_llm_gateway_cost_intelligence_budget_cap_and_sdk(isolated_env):
     )
     assert bres.status_code == 200
 
-    # Call gateway via SDK & OpenAI drop-in wrapper
+    # Strict check: without API key and simulate_if_unconfigured=False, must fail honestly with 400
+    strict_fail = client.post(
+        "/api/v1/llm/chat/completions",
+        headers=hdr,
+        json={
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "Real key check"}],
+            "project_id": pid,
+            "simulate_if_unconfigured": False,
+        },
+    )
+    assert strict_fail.status_code == 400
+
+    # Call gateway via SDK & OpenAI drop-in wrapper (explicit offline test simulation opt-in)
     sdk = AutoSageClient(base_url="http://testserver", api_key=tok, project_id=pid, http_client=client)
     res1 = sdk.llm_chat(
         [{"role": "user", "content": "Explain feature drift cleanly."}],
@@ -199,3 +213,15 @@ def test_ai_security_pii_injection_guard_and_prompt_rag_evals(isolated_env):
     assert up_ev.status_code == 200, up_ev.text
     assert up_ev.json()["exact_match_rate"] == 1.0
     assert len(client.get(f"/api/v1/llm/evals?project_id={pid}").json()) == 2
+
+    # Strict check: eval without actual_output and use_gateway=False must fail honestly (no fake self-compare)
+    fake_eval_attempt = client.post(
+        "/api/v1/llm/evals/run",
+        json={
+            "name": "No Actual Output Should Reject",
+            "project_id": pid,
+            "cases": [{"prompt": "Q", "expected_output": "Answer"}],
+            "use_gateway": False,
+        },
+    )
+    assert fake_eval_attempt.status_code == 400

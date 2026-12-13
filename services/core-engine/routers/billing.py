@@ -1,18 +1,58 @@
 """
 AutoSage Core Engine — SaaS Plans, Usage Metering & Billing Hooks Router (Task 3.2)
+Enforces real HMAC webhook signature verification, live Stripe Checkout creation when configured,
+and environment-gated manual upgrades (disabled in production without billing verification).
 """
 
+import hashlib
+import hmac
+import json
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Header
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from database import get_db
 from models.orm_models import Organization, OrgSubscription, PlanTier, User, utc_now
 from schemas import BillingWebhookRequest, CheckoutRequest, PlanUpgradeRequest
 from services import auth_service, quota_service
 
 router = APIRouter(prefix="/api/v1/billing", tags=["Billing & Quotas"])
+
+
+def _verify_webhook_hmac(provider: str, raw_body: bytes, signature: str | None) -> None:
+    """Strictly verify Stripe or LemonSqueezy HMAC-SHA256 webhook signatures."""
+    secret = (
+        settings.STRIPE_WEBHOOK_SECRET if provider == "stripe" else settings.LEMONSQUEEZY_WEBHOOK_SECRET
+    ).strip()
+    if not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Webhook secret for '{provider}' is not configured on this server.",
+        )
+    if not signature or not signature.strip():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing webhook signature header.",
+        )
+
+    sig_clean = signature.strip()
+    if provider == "stripe" and "t=" in sig_clean and "v1=" in sig_clean:
+        parts = dict(item.split("=", 1) for item in sig_clean.split(",") if "=" in item)
+        ts = parts.get("t", "")
+        v1 = parts.get("v1", "")
+        signed_payload = f"{ts}.".encode("utf-8") + raw_body
+        expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        if not v1 or not hmac.compare_digest(expected, v1):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Stripe webhook signature")
+        return
+
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    provided = sig_clean.removeprefix("sha256=")
+    if not hmac.compare_digest(expected, provided):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid webhook signature")
 
 
 @router.get("/plans", response_model=list)
@@ -74,7 +114,7 @@ async def create_checkout_session(
     user: User = Depends(auth_service.require_role(["admin"])),
     db: AsyncSession = Depends(get_db),
 ):
-    """Generate a Stripe / LemonSqueezy checkout payload ready for hosted billing redirects."""
+    """Create a real hosted Stripe Checkout session when STRIPE_API_KEY is configured."""
     if not user.org_id:
         raise HTTPException(status_code=400, detail="User is not attached to an organization")
     await quota_service.ensure_default_plans(db)
@@ -82,20 +122,47 @@ async def create_checkout_session(
     if not plan:
         raise HTTPException(status_code=404, detail="Plan tier not found")
 
-    session_id = f"cs_{request.provider}_{uuid.uuid4().hex[:16]}"
-    checkout_url = (
-        f"https://checkout.stripe.com/pay/{session_id}"
-        if request.provider == "stripe"
-        else f"https://autosage.lemonsqueezy.com/checkout/buy/{request.plan_id}?session={session_id}"
+    if request.provider == "stripe":
+        stripe_key = (settings.STRIPE_API_KEY or "").strip()
+        if not stripe_key:
+            raise HTTPException(
+                status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                detail="Live Stripe checkout is not configured (set STRIPE_API_KEY).",
+            )
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                "https://api.stripe.com/v1/checkout/sessions",
+                auth=(stripe_key, ""),
+                data={
+                    "mode": "subscription",
+                    "success_url": request.success_url or f"{settings.PUBLIC_API_URL}/?checkout=success",
+                    "cancel_url": request.cancel_url or f"{settings.PUBLIC_API_URL}/?checkout=cancel",
+                    "client_reference_id": user.org_id,
+                    "line_items[0][price_data][currency]": "usd",
+                    "line_items[0][price_data][product_data][name]": f"AutoSage {plan.name}",
+                    "line_items[0][price_data][unit_amount]": str(int(round(plan.price_monthly_usd * 100))),
+                    "line_items[0][price_data][recurring][interval]": "month",
+                    "line_items[0][quantity]": "1",
+                    "metadata[org_id]": user.org_id,
+                    "metadata[plan_id]": plan.id,
+                },
+            )
+        if resp.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Stripe checkout creation failed: {resp.text[:300]}")
+        data = resp.json()
+        return {
+            "session_id": data.get("id"),
+            "provider": "stripe",
+            "plan_id": plan.id,
+            "amount_usd": plan.price_monthly_usd,
+            "checkout_url": data.get("url"),
+            "org_id": user.org_id,
+        }
+
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=f"Hosted checkout for provider '{request.provider}' requires live billing API credentials.",
     )
-    return {
-        "session_id": session_id,
-        "provider": request.provider,
-        "plan_id": plan.id,
-        "amount_usd": plan.price_monthly_usd,
-        "checkout_url": checkout_url,
-        "org_id": user.org_id,
-    }
 
 
 @router.post("/upgrade", response_model=dict)
@@ -104,7 +171,12 @@ async def upgrade_org_plan(
     user: User = Depends(auth_service.require_role(["admin"])),
     db: AsyncSession = Depends(get_db),
 ):
-    """Switch or upgrade the organization's plan tier (admin only)."""
+    """Switch org plan directly in development/test mode; disabled in production without signed webhook."""
+    if settings.ENV == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Direct plan upgrades without payment verification are disabled in production; complete billing checkout.",
+        )
     if not user.org_id:
         raise HTTPException(status_code=400, detail="User is not attached to an organization")
     await quota_service.ensure_default_plans(db)
@@ -140,11 +212,23 @@ async def upgrade_org_plan(
 
 @router.post("/webhook", response_model=dict)
 async def billing_webhook(
-    request: BillingWebhookRequest,
+    raw_req: Request,
+    stripe_signature: str | None = Header(default=None),
+    x_signature: str | None = Header(default=None),
     x_webhook_signature: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    """Stripe / LemonSqueezy webhook endpoint updating OrgSubscription & Organization.plan_tier."""
+    """HMAC-verified Stripe / LemonSqueezy webhook updating OrgSubscription & Organization.plan_tier."""
+    raw_body = await raw_req.body()
+    try:
+        payload_dict = json.loads(raw_body.decode("utf-8"))
+        request = BillingWebhookRequest(**payload_dict)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid webhook JSON payload: {e}")
+
+    sig_header = stripe_signature or x_signature or x_webhook_signature
+    _verify_webhook_hmac(request.provider, raw_body, sig_header)
+
     await quota_service.ensure_default_plans(db)
     org = await db.get(Organization, request.org_id)
     if not org:
@@ -187,4 +271,3 @@ async def billing_webhook(
         "plan_tier": org.plan_tier,
         "status": sub.status,
     }
-
