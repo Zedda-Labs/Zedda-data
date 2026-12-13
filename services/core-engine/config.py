@@ -46,7 +46,9 @@ class Settings(BaseSettings):
     REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
 
     # Billing / Webhooks
+    STRIPE_API_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
+    LEMONSQUEEZY_API_KEY: str = ""
     LEMONSQUEEZY_WEBHOOK_SECRET: str = ""
 
     # LLM Ops Gateway (Optional platform fallback keys; org keys stored encrypted in DB)
