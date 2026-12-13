@@ -21,6 +21,7 @@ export function MonitorStage() {
   const project = projects.find(p => p.id === currentProjectId);
   const [running, setRunning] = useState(false);
   const [quickDeploying, setQuickDeploying] = useState(false);
+  const [selectedDepId, setSelectedDepId] = useState<string>("");
 
   if (!project) return null;
 
@@ -100,10 +101,16 @@ export function MonitorStage() {
     );
   }
 
+  const activeDep = activeDeployments.find(d => d.id === selectedDepId) || activeDeployments[0];
+  const latestReport = project.driftReports[project.driftReports.length - 1];
+  const depFeedbacks = (project.feedbacks || []).filter(f => f.deploymentId === activeDep.id);
+  const evalFb = depFeedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
+  const fbCorrect = evalFb.filter(f => f.isCorrect).length;
+
   const handleRunDrift = async () => {
     setRunning(true);
     try {
-      await runDriftCheck(activeDeployments[0].id);
+      await runDriftCheck(activeDep.id);
       toast.success("Live drift report generated");
     } catch (e: any) {
       toast.error(`Drift check failed: ${e?.message || e}`);
@@ -111,9 +118,6 @@ export function MonitorStage() {
       setRunning(false);
     }
   };
-
-  const activeDep = activeDeployments[0];
-  const latestReport = project.driftReports[project.driftReports.length - 1];
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -123,21 +127,49 @@ export function MonitorStage() {
       </div>
 
       {/* Live drift analysis control */}
-      <div className="border border-stone-200 rounded-md p-4 flex items-center gap-4">
-        <div>
+      <div className="border border-stone-200 rounded-md p-4 flex flex-wrap items-center gap-3">
+        <div className="min-w-0">
           <p className="text-[10px] text-stone-500 uppercase tracking-wider">Live Statistical Drift Monitor</p>
           <p className="text-xs text-stone-600 mt-0.5">
-            Active deployment <span className="font-mono font-medium">{activeDep.version}</span> ({activeDep.predictionCount} logged predictions) compared against training baseline.
+            Active deployment <span className="font-mono font-medium">{activeDep.version}</span> ({activeDep.stage || "production"} · {activeDep.predictionCount} logged predictions) compared against training baseline.
           </p>
         </div>
-        <button
-          onClick={handleRunDrift}
-          disabled={running}
-          className="ml-auto text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50 shrink-0"
-        >
-          {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-          {running ? "Analyzing…" : "Run Drift Check"}
-        </button>
+
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {activeDeployments.length > 1 && (
+            <select
+              value={activeDep.id}
+              onChange={e => setSelectedDepId(e.target.value)}
+              className="text-xs px-2.5 py-1.5 border border-stone-300 rounded bg-white font-mono"
+              aria-label="Select monitored deployment"
+            >
+              {activeDeployments.map(d => (
+                <option key={d.id} value={d.id}>
+                  {d.version} · {d.modelName} ({d.stage || "production"})
+                </option>
+              ))}
+            </select>
+          )}
+          {evalFb.length > 0 && (
+            <span className="text-[11px] font-mono px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
+              Ground-Truth Accuracy: {((fbCorrect / evalFb.length) * 100).toFixed(1)}% ({fbCorrect}/{evalFb.length})
+            </span>
+          )}
+          <button
+            onClick={() => navigateStage("evolve")}
+            className="text-xs px-2.5 py-1.5 border border-stone-300 rounded hover:bg-stone-100 text-stone-700"
+          >
+            Registry →
+          </button>
+          <button
+            onClick={handleRunDrift}
+            disabled={running}
+            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+          >
+            {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+            {running ? "Analyzing…" : "Run Drift Check"}
+          </button>
+        </div>
       </div>
 
       {/* Latest report summary */}
@@ -258,7 +290,7 @@ export function MonitorStage() {
                 <p className="text-xs text-amber-700 mt-0.5">Continue to the Evolve stage to retrain on the latest data.</p>
               </div>
               <button
-                onClick={() => useAutoSage.getState().navigateStage("evolve")}
+                onClick={() => navigateStage("evolve")}
                 className="ml-auto text-xs px-3 py-1.5 bg-amber-600 text-white rounded hover:bg-amber-700"
               >
                 Go to Evolve →

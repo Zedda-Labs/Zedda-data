@@ -670,6 +670,8 @@ export interface BatchPredictionResponse {
     probability?: number | null;
     probabilities?: Record<string, number> | null;
     filename?: string;
+    boxes?: Array<{ label: string; confidence: number; bbox: number[]; bbox_norm?: number[] }>;
+    image_size?: [number, number];
   }[];
   timestamp: string;
 }
