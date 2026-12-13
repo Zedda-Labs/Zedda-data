@@ -261,7 +261,7 @@ export function AuthBillingModal({
                   </div>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 text-[11px] font-mono bg-stone-900 text-emerald-400 px-3 py-1.5 rounded truncate">
-                      {user.apiKey || "asg_..."}
+                      {user.apiKey || "Hashed at rest (click Rotate Key to reveal a new secret once)"}
                     </code>
                     <button
                       onClick={() => { if (user.apiKey) { navigator.clipboard.writeText(user.apiKey); toast.success("API key copied"); } }}

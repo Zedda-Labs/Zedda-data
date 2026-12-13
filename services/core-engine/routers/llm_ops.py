@@ -504,14 +504,18 @@ async def run_prompt_eval(
     """Run batch Prompt & RAG evaluation across (prompt, expected_output, reference_context) cases."""
     org_id = user.org_id if user else None
     api_key, base_url = await _resolve_provider_credentials(db, org_id, request.provider)
-    eval_res = await llm_eval_service.evaluate_cases(
-        [c.model_dump() for c in request.cases],
-        provider=request.provider,
-        model=request.model,
-        api_key=api_key,
-        base_url=base_url,
-        use_gateway=request.use_gateway,
-    )
+    try:
+        eval_res = await llm_eval_service.evaluate_cases(
+            [c.model_dump() for c in request.cases],
+            provider=request.provider,
+            model=request.model,
+            api_key=api_key,
+            base_url=base_url,
+            use_gateway=request.use_gateway,
+            simulate_if_unconfigured=request.simulate_if_unconfigured,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     run = LLMEvalRun(
         id=str(uuid.uuid4()),
@@ -587,9 +591,12 @@ async def upload_and_run_prompt_eval(
 
     org_id = user.org_id if user else None
     api_key, base_url = await _resolve_provider_credentials(db, org_id, provider)
-    eval_res = await llm_eval_service.evaluate_cases(
-        cases, provider=provider, model=model, api_key=api_key, base_url=base_url, use_gateway=use_gateway
-    )
+    try:
+        eval_res = await llm_eval_service.evaluate_cases(
+            cases, provider=provider, model=model, api_key=api_key, base_url=base_url, use_gateway=use_gateway
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     run = LLMEvalRun(
         id=str(uuid.uuid4()),

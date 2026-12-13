@@ -57,7 +57,7 @@ async def register(request: UserRegisterRequest, db: AsyncSession = Depends(get_
         name=(request.name or request.email.split("@")[0]).strip(),
         hashed_password=auth_service.hash_password(request.password),
         role=role,
-        api_key=api_key,
+        api_key=auth_service.hash_personal_api_key(api_key),
         org_id=org_id,
         is_active=True,
         created_at=utc_now(),
@@ -95,7 +95,7 @@ async def register(request: UserRegisterRequest, db: AsyncSession = Depends(get_
         role=user.role,
         org_id=org.id,
         org_name=org.name,
-        api_key=user.api_key,
+        api_key=api_key,
         plan_tier=org.plan_tier,
     )
 
@@ -125,7 +125,7 @@ async def login(request: UserLoginRequest, db: AsyncSession = Depends(get_db)):
         role=user.role or "admin",
         org_id=user.org_id,
         org_name=org.name if org else None,
-        api_key=user.api_key,
+        api_key=None if (user.api_key or "").startswith("sha256:") else user.api_key,
         plan_tier=plan.id if plan else "free",
     )
 
@@ -163,7 +163,7 @@ async def get_me(
         org_id=user.org_id,
         org_name=org.name if org else None,
         plan_tier=plan.id if plan else "free",
-        api_key=user.api_key,
+        api_key=None if (user.api_key or "").startswith("sha256:") else user.api_key,
         organizations=orgs,
     )
 
@@ -175,7 +175,7 @@ async def rotate_personal_api_key(
 ):
     """Rotate personal API key (`asg_...`), immediately revoking the previous key."""
     new_key = auth_service.generate_personal_api_key()
-    user.api_key = new_key
+    user.api_key = auth_service.hash_personal_api_key(new_key)
     user.updated_at = utc_now()
     await db.flush()
     return {"api_key": new_key, "user_id": user.id}

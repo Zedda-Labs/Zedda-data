@@ -112,7 +112,7 @@ export function LLMOpsPanel() {
         project_id: currentProjectId || undefined,
         redact_pii: true,
         block_injections: true,
-        simulate_if_unconfigured: true,
+        simulate_if_unconfigured: false,
       });
       setChatReply(res);
       toast.success("LLM Gateway call logged");
