@@ -1,27 +1,23 @@
 "use client";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import { GitCompareArrows, Loader2, Brain, Zap, Eye, Activity } from "lucide-react";
-import { toast } from "sonner";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip,
-  LineChart, Line, AreaChart, Area, ScatterChart, Scatter, ZAxis, ReferenceLine,
+  LineChart, Line, ScatterChart, Scatter, ReferenceLine,
 } from "recharts";
 
 export function InterpretStage() {
-  const { currentProjectId, projects, runExplainability, navigateStage } = useAutoSage();
+  const { currentProjectId, projects, runExplainability, selectActiveTrainingRun, navigateStage } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
-  const [loading, setLoading] = useState(false);
+  const [fetchingModelId, setFetchingModelId] = useState<string | null>(null);
   const attemptedRef = useRef<Set<string>>(new Set());
 
   const training = project?.trainingRun;
-  const rawModels = training?.models;
-  const trainedModels = useMemo(
-    () => (rawModels || []).filter(m => m.status === "trained"),
-    [rawModels]
-  );
+  const allRuns = project?.trainingRuns?.length ? project.trainingRuns : training ? [training] : [];
+  const trainedModels = (training?.models || []).filter(m => m.status === "trained");
   const defaultModelId = (trainedModels.find(m => m.isBest) || trainedModels[0])?.id || "";
   const activeModelId =
     selectedModelId && trainedModels.some(m => m.id === selectedModelId)
@@ -33,35 +29,62 @@ export function InterpretStage() {
     if (!activeModelId || !training) return;
     const existing = project?.explainability?.[activeModelId];
     if (existing || attemptedRef.current.has(activeModelId)) return;
-    const model = trainedModels.find(m => m.id === activeModelId);
+    const model = (training.models || []).find(m => m.id === activeModelId && m.status === "trained");
     if (!model) return;
     attemptedRef.current.add(activeModelId);
-    (async () => {
-      setLoading(true);
+    let active = true;
+    Promise.resolve().then(async () => {
+      if (active) setFetchingModelId(activeModelId);
       await runExplainability(model.id, model.modelKey, training.problemType);
-      setLoading(false);
-    })();
-  }, [activeModelId, training, project?.explainability, trainedModels, runExplainability]);
+      if (active) setFetchingModelId(prev => (prev === activeModelId ? null : prev));
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeModelId, training, project?.explainability, runExplainability]);
 
   if (!project || !training) {
     return <div className="text-sm text-stone-500">Train a model first.</div>;
   }
 
   const explainability = project.explainability?.[activeModelId];
+  const loading = fetchingModelId === activeModelId && !explainability;
 
   return (
     <div className="space-y-6 max-w-6xl">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-lg font-semibold">Model Interpretation</h2>
-          <p className="text-sm text-stone-500 mt-0.5">Understand why your model makes the predictions it does.</p>
+          <p className="text-sm text-stone-500 mt-0.5">Understand why your model makes the predictions it does across any experiment run.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {allRuns.length > 1 && (
+            <>
+              <label className="text-xs text-stone-500">Run:</label>
+              <select
+                value={training.id}
+                onChange={e => {
+                  selectActiveTrainingRun(e.target.value);
+                  setSelectedModelId("");
+                }}
+                className="text-xs px-2 py-1 border border-stone-300 rounded bg-white font-mono"
+              >
+                {allRuns.map((r, idx) => {
+                  const best = r.models.find(m => m.isBest) || r.models[0];
+                  return (
+                    <option key={r.id} value={r.id}>
+                      Run #{allRuns.length - idx}: {best?.algorithm || r.problemType} ({(best?.testScore ?? 0).toFixed(3)})
+                    </option>
+                  );
+                })}
+              </select>
+            </>
+          )}
           <label className="text-xs text-stone-500">Model:</label>
           <select
             value={activeModelId}
             onChange={e => setSelectedModelId(e.target.value)}
-            className="text-xs px-2 py-1 border border-stone-300 rounded"
+            className="text-xs px-2 py-1 border border-stone-300 rounded bg-white"
           >
             {trainedModels.map(m => (
               <option key={m.id} value={m.id}>{m.name}{m.isBest ? " (best)" : ""}</option>
@@ -85,13 +108,13 @@ export function InterpretStage() {
       )}
 
       {!loading && explainability && (
-        <ExplainabilityView explainability={explainability} problemType={training.problemType} />
+        <ExplainabilityView explainability={explainability} />
       )}
     </div>
   );
 }
 
-function ExplainabilityView({ explainability, problemType }: any) {
+function ExplainabilityView({ explainability }: any) {
   return (
     <div className="space-y-4">
       {/* Feature Importance */}

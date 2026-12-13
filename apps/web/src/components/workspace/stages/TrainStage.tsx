@@ -2,16 +2,25 @@
 
 import { useState, Fragment } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon } from "lucide-react";
+import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon, Zap, GitCompareArrows, Clock, Terminal } from "lucide-react";
 import type { ProblemType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { RunComparisonDrawer } from "@/components/workspace/RunComparisonDrawer";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Cell, Legend,
 } from "recharts";
 
 export function TrainStage() {
-  const { currentProjectId, projects, runAutoML, runVisionTraining, navigateStage } = useAutoSage();
+  const {
+    currentProjectId,
+    projects,
+    runAutoML,
+    runVisionTraining,
+    selectActiveTrainingRun,
+    registerModelVersion,
+    navigateStage,
+  } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
 
   const [targetCol, setTargetCol] = useState<string>("");
@@ -25,8 +34,11 @@ export function TrainStage() {
   const [visionArch, setVisionArch] = useState<"compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector">("compact_cnn");
   const [enableOptuna, setEnableOptuna] = useState(false);
   const [optunaTrials, setOptunaTrials] = useState(6);
+  const [forceRun, setForceRun] = useState(false);
   const [running, setRunning] = useState(false);
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [showEnv, setShowEnv] = useState(false);
 
   const profile = project?.profile;
   const isVision = project?.source?.modality === "vision";
@@ -74,7 +86,7 @@ export function TrainStage() {
           problemType,
           testSize,
           cvFolds,
-          { includeNeuralNetwork: includeNN, dlEpochs, enableOptuna, optunaTrials }
+          { includeNeuralNetwork: includeNN, dlEpochs, force: forceRun, enableOptuna, optunaTrials }
         );
         toast.success("AutoML + Neural Network training complete");
       }
@@ -86,10 +98,15 @@ export function TrainStage() {
   };
 
   const training = project.trainingRun;
+  const allRuns = project.trainingRuns?.length
+    ? project.trainingRuns
+    : training
+    ? [training]
+    : [];
 
   return (
     <div className="space-y-6 max-w-6xl">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="text-lg font-semibold flex items-center gap-2">
             {isVision ? <ImageIcon className="w-5 h-5 text-indigo-600" /> : <Brain className="w-5 h-5 text-indigo-600" />}
@@ -97,18 +114,29 @@ export function TrainStage() {
           </h2>
           <p className="text-sm text-stone-500 mt-0.5">
             {isVision
-              ? "Train a real convolutional neural network directly on your labeled image archive with validation tracking."
-              : "Train Scikit-Learn, LightGBM, XGBoost, and PyTorch Neural Network pipelines with leak-free validation."}
+              ? "Train ResNet-18, MobileNetV3, CompactCNN, or YOLO detector directly on your labeled image archive."
+              : "Train Scikit-Learn, LightGBM, XGBoost, Optuna HPO, and PyTorch MLP pipelines with SHA-256 step caching."}
           </p>
         </div>
-        {training && (
-          <button
-            onClick={() => navigateStage(isVision ? "deploy" : "interpret")}
-            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
-          >
-            {isVision ? "Continue to Deploy →" : "Continue to Interpret →"}
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {allRuns.length >= 2 && (
+            <button
+              onClick={() => setCompareOpen(true)}
+              className="text-xs px-3 py-1.5 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1.5 font-medium"
+            >
+              <GitCompareArrows className="w-3.5 h-3.5" />
+              Compare Runs ({allRuns.length})
+            </button>
+          )}
+          {training && (
+            <button
+              onClick={() => navigateStage(isVision ? "deploy" : "interpret")}
+              className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
+            >
+              {isVision ? "Continue to Deploy →" : "Continue to Interpret →"}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Config */}
@@ -277,6 +305,16 @@ export function TrainStage() {
                   />
                 </div>
               )}
+              <label className="flex items-center gap-1.5 cursor-pointer text-stone-600 border-l border-stone-200 pl-4">
+                <input
+                  type="checkbox"
+                  checked={forceRun}
+                  onChange={e => setForceRun(e.target.checked)}
+                  className="rounded border-stone-300"
+                />
+                <Zap className="w-3 h-3 text-amber-500" />
+                <span>Force Re-run (bypass SHA-256 cache)</span>
+              </label>
             </div>
           )}
 
@@ -291,9 +329,100 @@ export function TrainStage() {
         </div>
       )}
 
+      {/* Multi-Run History Switcher (ClearML-style) */}
+      {allRuns.length > 0 && (
+        <div className="bi-card p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-indigo-600" />
+              Experiment Runs History ({allRuns.length})
+            </span>
+            <div className="flex items-center gap-2">
+              {training?.envSnapshot && Object.keys(training.envSnapshot).length > 0 && (
+                <button
+                  onClick={() => setShowEnv(v => !v)}
+                  className="text-[11px] font-mono px-2 py-0.5 border border-stone-200 rounded bg-white hover:bg-stone-50 flex items-center gap-1 text-stone-600"
+                >
+                  <Terminal className="w-3 h-3" />
+                  {showEnv ? "Hide Env" : "Env Snapshot"}
+                </button>
+              )}
+              {allRuns.length >= 2 && (
+                <button
+                  onClick={() => setCompareOpen(true)}
+                  className="text-[11px] font-medium px-2.5 py-0.5 rounded bg-indigo-600 text-white hover:bg-indigo-700"
+                >
+                  Side-by-Side Diff →
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {allRuns.map((r, idx) => {
+              const runNum = allRuns.length - idx;
+              const bestM = r.models.find(m => m.isBest) || r.models[0];
+              const isSelected = training?.id === r.id;
+              return (
+                <button
+                  key={r.id}
+                  onClick={() => selectActiveTrainingRun(r.id)}
+                  className={cn(
+                    "shrink-0 text-left border rounded-md px-3 py-2 text-xs transition min-w-[190px]",
+                    isSelected
+                      ? "border-stone-900 bg-stone-900 text-white shadow-xs"
+                      : "border-stone-200 bg-white hover:border-stone-400 text-stone-800"
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold">Run #{runNum}</span>
+                    {r.cacheHit ? (
+                      <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-500 flex items-center gap-0.5">
+                        <Zap className="w-2.5 h-2.5" /> cached
+                      </span>
+                    ) : (
+                      <span className={cn("text-[9px] font-mono", isSelected ? "text-stone-300" : "text-stone-400")}>
+                        {r.durationMs ? `${Math.round(r.durationMs)}ms` : `${((r.completedAt - r.startedAt) / 1000).toFixed(1)}s`}
+                      </span>
+                    )}
+                  </div>
+                  <p className="font-medium truncate mt-0.5">{bestM?.algorithm || r.problemType}</p>
+                  <p className={cn("text-[10px] font-mono mt-0.5", isSelected ? "text-emerald-300" : "text-emerald-700")}>
+                    score {(bestM?.testScore ?? 0).toFixed(4)}
+                    {r.mlflowRunId ? " • MLflow ✓" : ""}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {showEnv && training?.envSnapshot && (
+            <div className="bg-stone-50 border border-stone-200 rounded p-2.5 flex flex-wrap gap-2 text-[10px] font-mono text-stone-700">
+              {Object.entries(training.envSnapshot).map(([k, v]) => (
+                <span key={k} className="bg-white border border-stone-200 px-2 py-0.5 rounded">
+                  {k}: {String(v)}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Results */}
       {training && (
         <TrainingResults training={training} expandedModel={expandedModel} setExpandedModel={setExpandedModel} />
+      )}
+
+      {compareOpen && allRuns.length >= 2 && (
+        <RunComparisonDrawer
+          runs={allRuns}
+          onClose={() => setCompareOpen(false)}
+          onRegisterWinner={async (artifactId, note) => {
+            await registerModelVersion(artifactId, `${project.name} Classifier`, "staging", note);
+            toast.success("Registered winning model to Staging Registry ✓");
+            setCompareOpen(false);
+          }}
+        />
       )}
     </div>
   );
@@ -482,9 +611,14 @@ function TrainingResults({ training, expandedModel, setExpandedModel }: any) {
                           <div>
                             <p className="text-[10px] text-stone-500 uppercase mb-1">Algorithm Parameters</p>
                             <pre className="text-[10px] font-mono bg-white p-2 border border-stone-200 rounded overflow-x-auto max-h-32">
-                              {JSON.stringify(m.params, null, 2)}
+                              {JSON.stringify(m.optunaParams || m.params, null, 2)}
                             </pre>
                           </div>
+                          {m.mlflowRunId && (
+                            <div className="text-[10px] font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-1 rounded inline-block">
+                              MLflow Run ID: {m.mlflowRunId}
+                            </div>
+                          )}
                           <div>
                             <p className="text-[10px] text-stone-500 uppercase mb-1">All Metrics</p>
                             <div className="flex flex-wrap gap-2">
