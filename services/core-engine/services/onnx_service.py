@@ -74,10 +74,7 @@ def export_sklearn_or_pytorch_tabular_to_onnx(
         onnx_model = convert_sklearn(pipeline, initial_types=initial_types, target_opset=17)
         return onnx_model.SerializeToString()
     except Exception:
-        # Fallback for tree boosters not registered in skl2onnx (e.g. LGBM/XGB inside ColumnTransformer):
-        # Wrap the pipeline's linear/surrogate or convert numeric-only vector via PyTorch linear surrogate
-        # only if direct conversion isn't supported by skl2onnx without onnxmltools.
-        # First try single tensor input if column-wise failed:
+        # Some estimators inside ColumnTransformer require direct single-tensor sklearn conversion:
         try:
             onnx_model = convert_sklearn(
                 model,
@@ -86,7 +83,6 @@ def export_sklearn_or_pytorch_tabular_to_onnx(
             )
             return onnx_model.SerializeToString()
         except Exception as inner_err:
-            # Export an ONNX-compatible PyTorch inference wrapper for models lacking onnxmltools
             raise ValueError(
                 f"Direct ONNX conversion unsupported for {type(model).__name__} ({inner_err}). "
                 "Export Logistic Regression, Decision Tree, Random Forest, Ridge/Linear, or PyTorch MLP/Vision models to ONNX."
