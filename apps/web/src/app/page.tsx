@@ -21,6 +21,9 @@ import { SystemLogPanel } from "@/components/workspace/SystemLogPanel";
 import { HomeDashboard } from "@/components/workspace/HomeDashboard";
 import { AuthBillingModal } from "@/components/workspace/AuthBillingModal";
 import { LLMOpsPanel } from "@/components/workspace/LLMOpsPanel";
+import { CommandCenter } from "@/components/workspace/CommandCenter";
+import * as api from "@/lib/api";
+import type { ProjectLineage } from "@/lib/types";
 import {
   Database,
   Sparkles,
@@ -30,6 +33,9 @@ import {
   MessageSquare,
   ShieldCheck,
   Building2,
+  Search,
+  GitBranch,
+  Layers2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +48,8 @@ const subscribeNoop = () => () => {};
 export default function Home() {
   const mounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("home");
+  const [studioMode, setStudioMode] = useState<"stage" | "lineage">("stage");
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [cortexOpen, setCortexOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -82,13 +90,16 @@ export default function Home() {
   }, [backendReady, checkBackend]);
 
   const currentProject = projects.find(p => p.id === currentProjectId) || projects[0];
+  const hasCurrentProject = Boolean(currentProject);
+  const currentProjectStage = currentProject?.currentStage;
+  const currentProjectUpdatedAt = currentProject?.updatedAt;
 
   // Refresh insights when project or stage changes
   useEffect(() => {
-    if (currentProject) {
+    if (hasCurrentProject) {
       refreshInsights();
     }
-  }, [currentProjectId, currentProject?.currentStage, currentProject?.updatedAt, refreshInsights]);
+  }, [hasCurrentProject, currentProjectId, currentProjectStage, currentProjectUpdatedAt, refreshInsights]);
 
   const handleOpenMlOps = async () => {
     let pid = currentProjectId;
@@ -182,6 +193,19 @@ export default function Home() {
           <Button
             size="sm"
             variant="outline"
+            onClick={() => setCmdOpen(true)}
+            className="text-xs gap-1.5 h-8 text-stone-600"
+            title="Open Command Palette (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Search</span>
+            <kbd className="text-[10px] font-mono px-1 py-0.2 bg-stone-100 border border-stone-200 rounded">
+              ⌘K
+            </kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => { setAuthModalTab(user ? "orgs" : "account"); setAuthModalOpen(true); }}
             className="text-xs gap-1.5 h-8"
           >
@@ -248,13 +272,22 @@ export default function Home() {
               onNewDataset={async () => {
                 const pid = await createProject(`Dataset Project ${projects.length + 1}`);
                 selectProject(pid);
+                setStudioMode("stage");
                 setActiveTab("mlops");
               }}
               onOpenProject={(pid) => {
                 selectProject(pid);
+                setStudioMode("stage");
+                setActiveTab("mlops");
+              }}
+              onOpenProjectDag={(pid) => {
+                selectProject(pid);
+                setStudioMode("lineage");
                 setActiveTab("mlops");
               }}
               onOpenMlOps={handleOpenMlOps}
+              onOpenLlmOps={() => setActiveTab("llm")}
+              onOpenCommandPalette={() => setCmdOpen(true)}
             />
           </div>
         ) : currentProject ? (
@@ -270,7 +303,10 @@ export default function Home() {
                 project={currentProject}
                 collapsed={railCollapsed}
                 onToggleCollapse={() => setRailCollapsed(!railCollapsed)}
-                onNavigate={(stage) => navigateStage(stage)}
+                onNavigate={(stage) => {
+                  setStudioMode("stage");
+                  navigateStage(stage);
+                }}
               />
             </div>
 
@@ -278,12 +314,21 @@ export default function Home() {
             <main className="flex-1 flex flex-col min-w-0 bi-canvas overflow-hidden">
               <StageHeader
                 project={currentProject}
+                studioMode={studioMode}
+                onChangeStudioMode={setStudioMode}
                 cortexOpen={cortexOpen}
                 onToggleCortex={() => setCortexOpen(!cortexOpen)}
               />
 
               <div className="flex-1 overflow-y-auto p-5 md:p-6 max-w-7xl w-full mx-auto">
-                <StageContent project={currentProject} />
+                {studioMode === "lineage" ? (
+                  <LineageSummaryBridge
+                    project={currentProject}
+                    onSwitchToStages={() => setStudioMode("stage")}
+                  />
+                ) : (
+                  <StageContent project={currentProject} />
+                )}
               </div>
             </main>
 
@@ -307,6 +352,24 @@ export default function Home() {
       {authModalOpen && (
         <AuthBillingModal initialTab={authModalTab} onClose={() => setAuthModalOpen(false)} />
       )}
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandCenter
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        activeTab={activeTab}
+        studioMode={studioMode}
+        currentProject={currentProject}
+        onSelectTab={setActiveTab}
+        onSelectStudioMode={setStudioMode}
+        onOpenAuthModal={() => {
+          setAuthModalTab(user ? "orgs" : "account");
+          setAuthModalOpen(true);
+        }}
+        onToggleLogs={() => setLogsOpen(v => !v)}
+        onToggleChat={() => setChatOpen(v => !v)}
+        onToggleCortex={() => setCortexOpen(v => !v)}
+      />
     </div>
   );
 }
@@ -402,4 +465,98 @@ function StageContent({ project }: { project: Project }) {
     default:
       return null;
   }
+}
+
+function LineageSummaryBridge({
+  project,
+  onSwitchToStages,
+}: {
+  project: Project;
+  onSwitchToStages: () => void;
+}) {
+  const fetchKey = `${project.id}:${project.updatedAt}`;
+  const [state, setState] = useState<{ key: string; data: ProjectLineage | null }>({ key: "", data: null });
+  const loading = state.key !== fetchKey;
+  const lineage = state.key === fetchKey ? state.data : null;
+
+  useEffect(() => {
+    let active = true;
+    api
+      .fetchProjectLineage(project.id)
+      .then((res) => {
+        if (active) setState({ key: fetchKey, data: res });
+      })
+      .catch(() => {
+        if (active) setState({ key: fetchKey, data: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [project.id, fetchKey]);
+
+  return (
+    <div className="bi-card p-6 space-y-4">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-stone-900 flex items-center gap-2">
+            <GitBranch className="w-4 h-4 text-indigo-600" />
+            Live Project Lineage — {project.name}
+          </h2>
+          <p className="text-xs text-stone-500 mt-0.5">
+            Real persisted artifact graph from Core Engine (`GET /api/v1/projects/{project.id.slice(0, 8)}.../lineage`)
+          </p>
+        </div>
+        <button
+          onClick={onSwitchToStages}
+          className="text-xs px-3 py-1.5 rounded bg-stone-900 text-white hover:bg-stone-800 flex items-center gap-1.5"
+        >
+          <Layers2 className="w-3.5 h-3.5" />
+          Back to Lifecycle Studio
+        </button>
+      </div>
+
+      {loading ? (
+        <p className="text-xs text-stone-400 py-4">Loading live lineage graph…</p>
+      ) : !lineage || lineage.nodes.length === 0 ? (
+        <div className="border border-dashed border-stone-200 rounded-lg p-6 text-center text-xs text-stone-500">
+          Upload a dataset or run an SDK `@pipeline` to populate lineage nodes.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
+              <p className="text-[10px] uppercase text-stone-500">Nodes</p>
+              <p className="text-xl font-bold font-mono text-stone-900">{lineage.summary.totalNodes ?? lineage.nodes.length}</p>
+            </div>
+            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
+              <p className="text-[10px] uppercase text-stone-500">Edges</p>
+              <p className="text-xl font-bold font-mono text-indigo-700">{lineage.summary.totalEdges ?? lineage.edges.length}</p>
+            </div>
+            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
+              <p className="text-[10px] uppercase text-stone-500">Training Runs</p>
+              <p className="text-xl font-bold font-mono text-stone-900">{lineage.summary.trainingRuns ?? 0}</p>
+            </div>
+            <div className="border border-stone-200 rounded-lg p-3 bg-stone-50">
+              <p className="text-[10px] uppercase text-stone-500">SDK Pipelines</p>
+              <p className="text-xl font-bold font-mono text-emerald-700">{lineage.summary.pipelineRuns ?? 0}</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {lineage.nodes.slice(0, 12).map((n) => (
+              <div key={n.id} className="border border-stone-200 rounded-md px-3 py-2 bg-white flex items-center justify-between text-xs">
+                <div className="min-w-0">
+                  <p className="font-medium text-stone-900 truncate">{n.label}</p>
+                  <p className="text-[10px] font-mono text-stone-400">{n.nodeType}</p>
+                </div>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 text-stone-700 shrink-0">
+                  {n.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
