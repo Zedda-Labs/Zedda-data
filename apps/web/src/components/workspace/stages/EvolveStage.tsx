@@ -3,10 +3,11 @@
 import { useEffect, useState, useCallback } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
-import type { ModelVersionRecord } from "@/lib/types";
+import type { ModelVersionRecord, RegisteredModelRecord } from "@/lib/types";
+import { ModelVersionTraceDrawer } from "@/components/workspace/ModelVersionTraceDrawer";
 import {
   RefreshCw, Loader2, GitCompareArrows, History, Zap,
-  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play,
+  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play, GitBranch,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -26,6 +27,7 @@ export function EvolveStage() {
     approveModelVersion,
     promoteModelVersion,
     rollbackModelVersion,
+    navigateStage,
   } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
 
@@ -37,6 +39,7 @@ export function EvolveStage() {
   const [busyVersionId, setBusyVersionId] = useState<string | null>(null);
   const [overrideTargetId, setOverrideTargetId] = useState<string | null>(null);
   const [overrideReason, setOverrideReason] = useState<string>("");
+  const [inspectedTrace, setInspectedTrace] = useState<{ rm: RegisteredModelRecord; v: ModelVersionRecord } | null>(null);
   const [schedules, setSchedules] = useState<any[]>([]);
   const [schedPsi, setSchedPsi] = useState(0.2);
   const [schedInterval, setSchedInterval] = useState(60);
@@ -271,6 +274,12 @@ export function EvolveStage() {
                   <p className="text-[11px] text-stone-500">
                     {v.algorithm} ({v.framework}) · {v.isApproved ? "Approved for Prod" : "Awaiting reviewer approval"}
                   </p>
+                  <button
+                    onClick={() => navigateStage("deploy")}
+                    className="text-[11px] text-amber-800 underline hover:text-amber-950 font-medium"
+                  >
+                    Open Deploy & Shadow Compare →
+                  </button>
                 </div>
               );
             })
@@ -390,6 +399,13 @@ export function EvolveStage() {
 
                       {/* Action Buttons */}
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          onClick={() => setInspectedTrace({ rm, v })}
+                          className="text-[11px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
+                        >
+                          <GitBranch className="w-3 h-3" /> Inspect Trace
+                        </button>
+
                         <button
                           onClick={() => handleApprove(v)}
                           disabled={isBusy}
@@ -570,6 +586,16 @@ export function EvolveStage() {
           </div>
         )}
       </div>
+
+      {inspectedTrace && (
+        <ModelVersionTraceDrawer
+          project={project}
+          registeredModel={inspectedTrace.rm}
+          version={inspectedTrace.v}
+          onClose={() => setInspectedTrace(null)}
+          onNavigateStage={s => navigateStage(s)}
+        />
+      )}
     </div>
   );
 }

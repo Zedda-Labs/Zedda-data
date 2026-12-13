@@ -21,6 +21,8 @@ import { SystemLogPanel } from "@/components/workspace/SystemLogPanel";
 import { HomeDashboard } from "@/components/workspace/HomeDashboard";
 import { AuthBillingModal } from "@/components/workspace/AuthBillingModal";
 import { LLMOpsPanel } from "@/components/workspace/LLMOpsPanel";
+import { CommandCenter } from "@/components/workspace/CommandCenter";
+import { LineageCanvas } from "@/components/workspace/LineageCanvas";
 import {
   Database,
   Sparkles,
@@ -30,6 +32,7 @@ import {
   MessageSquare,
   ShieldCheck,
   Building2,
+  Search,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +45,8 @@ const subscribeNoop = () => () => {};
 export default function Home() {
   const mounted = useSyncExternalStore(subscribeNoop, () => true, () => false);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("home");
+  const [studioMode, setStudioMode] = useState<"stage" | "lineage">("stage");
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [cortexOpen, setCortexOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -82,13 +87,16 @@ export default function Home() {
   }, [backendReady, checkBackend]);
 
   const currentProject = projects.find(p => p.id === currentProjectId) || projects[0];
+  const hasCurrentProject = Boolean(currentProject);
+  const currentProjectStage = currentProject?.currentStage;
+  const currentProjectUpdatedAt = currentProject?.updatedAt;
 
   // Refresh insights when project or stage changes
   useEffect(() => {
-    if (currentProject) {
+    if (hasCurrentProject) {
       refreshInsights();
     }
-  }, [currentProjectId, currentProject?.currentStage, currentProject?.updatedAt, refreshInsights]);
+  }, [hasCurrentProject, currentProjectId, currentProjectStage, currentProjectUpdatedAt, refreshInsights]);
 
   const handleOpenMlOps = async () => {
     let pid = currentProjectId;
@@ -182,6 +190,19 @@ export default function Home() {
           <Button
             size="sm"
             variant="outline"
+            onClick={() => setCmdOpen(true)}
+            className="text-xs gap-1.5 h-8 text-stone-600"
+            title="Open Command Palette (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Search</span>
+            <kbd className="text-[10px] font-mono px-1 py-0.2 bg-stone-100 border border-stone-200 rounded">
+              ⌘K
+            </kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
             onClick={() => { setAuthModalTab(user ? "orgs" : "account"); setAuthModalOpen(true); }}
             className="text-xs gap-1.5 h-8"
           >
@@ -248,13 +269,22 @@ export default function Home() {
               onNewDataset={async () => {
                 const pid = await createProject(`Dataset Project ${projects.length + 1}`);
                 selectProject(pid);
+                setStudioMode("stage");
                 setActiveTab("mlops");
               }}
               onOpenProject={(pid) => {
                 selectProject(pid);
+                setStudioMode("stage");
+                setActiveTab("mlops");
+              }}
+              onOpenProjectDag={(pid) => {
+                selectProject(pid);
+                setStudioMode("lineage");
                 setActiveTab("mlops");
               }}
               onOpenMlOps={handleOpenMlOps}
+              onOpenLlmOps={() => setActiveTab("llm")}
+              onOpenCommandPalette={() => setCmdOpen(true)}
             />
           </div>
         ) : currentProject ? (
@@ -270,7 +300,10 @@ export default function Home() {
                 project={currentProject}
                 collapsed={railCollapsed}
                 onToggleCollapse={() => setRailCollapsed(!railCollapsed)}
-                onNavigate={(stage) => navigateStage(stage)}
+                onNavigate={(stage) => {
+                  setStudioMode("stage");
+                  navigateStage(stage);
+                }}
               />
             </div>
 
@@ -278,12 +311,24 @@ export default function Home() {
             <main className="flex-1 flex flex-col min-w-0 bi-canvas overflow-hidden">
               <StageHeader
                 project={currentProject}
+                studioMode={studioMode}
+                onChangeStudioMode={setStudioMode}
                 cortexOpen={cortexOpen}
                 onToggleCortex={() => setCortexOpen(!cortexOpen)}
               />
 
               <div className="flex-1 overflow-y-auto p-5 md:p-6 max-w-7xl w-full mx-auto">
-                <StageContent project={currentProject} />
+                {studioMode === "lineage" ? (
+                  <LineageCanvas
+                    project={currentProject}
+                    onSwitchToStages={(targetStage) => {
+                      setStudioMode("stage");
+                      if (targetStage) navigateStage(targetStage);
+                    }}
+                  />
+                ) : (
+                  <StageContent project={currentProject} />
+                )}
               </div>
             </main>
 
@@ -307,6 +352,24 @@ export default function Home() {
       {authModalOpen && (
         <AuthBillingModal initialTab={authModalTab} onClose={() => setAuthModalOpen(false)} />
       )}
+
+      {/* Global Ctrl+K Command Palette */}
+      <CommandCenter
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        activeTab={activeTab}
+        studioMode={studioMode}
+        currentProject={currentProject}
+        onSelectTab={setActiveTab}
+        onSelectStudioMode={setStudioMode}
+        onOpenAuthModal={() => {
+          setAuthModalTab(user ? "orgs" : "account");
+          setAuthModalOpen(true);
+        }}
+        onToggleLogs={() => setLogsOpen(v => !v)}
+        onToggleChat={() => setChatOpen(v => !v)}
+        onToggleCortex={() => setCortexOpen(v => !v)}
+      />
     </div>
   );
 }

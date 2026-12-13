@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2 } from "lucide-react";
+import { BatchShadowWorkbench } from "@/components/workspace/BatchShadowWorkbench";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
-  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, exportPythonScript, exportModelOnnx } = useAutoSage();
+  const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, refreshProjectDetail, exportPythonScript, exportModelOnnx } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
-  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "curl" | "sdk" | "logs">("deployments");
+  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "batch" | "shadow" | "curl" | "sdk" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
   const [testImageFile, setTestImageFile] = useState<File | null>(null);
   const [testImageUrl, setTestImageUrl] = useState<string | null>(null);
@@ -177,6 +178,8 @@ export function DeployStage() {
           { id: "curl", label: "cURL / API Key", icon: Terminal },
           { id: "sdk", label: "Python SDK", icon: Code2 },
           { id: "test", label: "Test Endpoint", icon: Play },
+          { id: "batch", label: "Batch Benchmark", icon: Layers },
+          { id: "shadow", label: "Shadow Compare", icon: Split },
           { id: "logs", label: "Prediction Logs", icon: Clock },
         ].map(t => {
           const Icon = t.icon;
@@ -413,6 +416,9 @@ result = client.predict_image(
 )
 print(result.prediction, result.probability, result.probabilities)
 
+# Or score up to 64 images in one vectorized micro-batch:
+# batch = client.predict_images_batch(deployment_id="${latestDep?.id || "deployment-id"}", images=["img1.png", "img2.png"])
+
 client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=result.prediction_id)`
               : `from autosage import AutoSageClient
 
@@ -428,6 +434,12 @@ result = client.predict(
     inputs=${JSON.stringify(featSample)},
 )
 print("Prediction:", result.prediction, "Confidence:", result.probability)
+
+# Vectorized micro-batch (up to 500 records per request):
+# batch = client.predict_batch(
+#     ${latestDep?.id ? `deployment_id="${latestDep.id}",` : `model="${regName}", stage="production",`}
+#     records=[${JSON.stringify(featSample)}],
+# )
 
 # Close production monitoring loop with ground-truth feedback
 client.log_feedback(
@@ -632,6 +644,17 @@ client.log_feedback(
             </div>
           )}
         </div>
+      )}
+
+      {(activeTab === "batch" || activeTab === "shadow") && (
+        <BatchShadowWorkbench
+          mode={activeTab}
+          project={project}
+          isVisionModel={isVisionModel}
+          backendDeps={backendDeps}
+          onRefreshProject={refreshProjectDetail}
+          onNavigateStage={s => navigateStage(s)}
+        />
       )}
     </div>
   );

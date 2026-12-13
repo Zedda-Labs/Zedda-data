@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Sparkles,
   Upload,
   Database,
   ArrowRight,
@@ -10,8 +9,12 @@ import {
   Rocket,
   Activity,
   FolderOpen,
+  GitBranch,
+  Search,
+  Sparkles,
 } from "lucide-react";
 import type { Project } from "@/lib/types";
+import { STAGE_NAMES } from "@/lib/store";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -19,38 +22,73 @@ interface HomeDashboardProps {
   projects?: Project[];
   onNewDataset?: () => void;
   onOpenProject?: (projectId: string) => void;
+  onOpenProjectDag?: (projectId: string) => void;
   onOpenMlOps?: () => void;
+  onOpenLlmOps?: () => void;
+  onOpenCommandPalette?: () => void;
 }
+
+const DRIFT_BADGE: Record<string, string> = {
+  none: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  low: "bg-amber-50 text-amber-700 border-amber-200",
+  medium: "bg-orange-50 text-orange-700 border-orange-200",
+  high: "bg-rose-50 text-rose-700 border-rose-200",
+};
 
 export function HomeDashboard({
   projects = [],
   onNewDataset,
   onOpenProject,
+  onOpenProjectDag,
   onOpenMlOps,
+  onOpenLlmOps,
+  onOpenCommandPalette,
 }: HomeDashboardProps) {
+  const totalPredictions = projects.reduce(
+    (sum, p) => sum + p.deployments.reduce((acc, d) => acc + (d.predictionCount || 0), 0),
+    0
+  );
+  const totalRuns = projects.reduce(
+    (sum, p) => sum + (p.trainingRuns?.length || (p.trainingRun ? 1 : 0)),
+    0
+  );
+
   return (
     <div className="min-h-full bg-stone-50/50 p-6 md:p-10 space-y-8 max-w-7xl mx-auto">
-      {/* 1. WELCOME HEADER */}
+      {/* 1. STUDIO LAUNCHPAD HEADER */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200/80 pb-6">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600">
-              Enterprise BI & MLOps Studio
+              Unified Data Intelligence, MLOps & LLM Studio
             </span>
             <span className="text-slate-300">•</span>
             <Badge variant="outline" className="text-[10px] font-mono border-slate-300 text-slate-700 bg-white">
               Zedda Data v0.4.0
             </Badge>
           </div>
-          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-slate-900 flex items-center gap-2">
-            AutoSage Data
+          <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-slate-900 flex items-center gap-2 flex-wrap">
+            Zedda Studio
             <span className="text-sm font-normal text-slate-500 tracking-normal border-l border-slate-200 pl-2 ml-1">
-              Data Intelligence, Neural Nets & Model Governance
+              Lineage DAGs, Experiment Compare, Batch Serving & AI Security
             </span>
           </h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {onOpenCommandPalette && (
+            <Button
+              onClick={onOpenCommandPalette}
+              variant="outline"
+              className="text-xs gap-2 border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>Command Bar</span>
+              <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-stone-100 border border-stone-200 rounded">
+                ⌘K
+              </kbd>
+            </Button>
+          )}
           <Button
             onClick={onNewDataset}
             className="bg-slate-900 hover:bg-slate-800 text-white text-xs gap-1.5 shadow-sm"
@@ -66,26 +104,38 @@ export function HomeDashboard({
             <Database className="w-3.5 h-3.5 text-indigo-600" />
             Open Studio
           </Button>
+          {onOpenLlmOps && (
+            <Button
+              onClick={onOpenLlmOps}
+              variant="outline"
+              className="text-xs gap-1.5 border-indigo-200 hover:bg-indigo-50 text-indigo-700 bg-white"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              LLM Ops
+            </Button>
+          )}
         </div>
       </div>
 
       {/* LIVE WORKSPACE KPI STRIP */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <div className="bi-card p-3.5">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Projects</p>
           <p className="text-2xl font-bold text-slate-900 bi-kpi-value mt-1">{projects.length}</p>
         </div>
         <div className="bi-card p-3.5">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Trained Pipelines</p>
-          <p className="text-2xl font-bold text-indigo-600 bi-kpi-value mt-1">
-            {projects.filter(p => Boolean(p.trainingRun)).length}
-          </p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Experiment Runs</p>
+          <p className="text-2xl font-bold text-indigo-600 bi-kpi-value mt-1">{totalRuns}</p>
         </div>
         <div className="bi-card p-3.5">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Active Endpoints</p>
           <p className="text-2xl font-bold text-emerald-600 bi-kpi-value mt-1">
             {projects.reduce((acc, p) => acc + p.deployments.filter(d => d.status === "active").length, 0)}
           </p>
+        </div>
+        <div className="bi-card p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Served Predictions</p>
+          <p className="text-2xl font-bold text-slate-900 bi-kpi-value mt-1">{totalPredictions.toLocaleString()}</p>
         </div>
         <div className="bi-card p-3.5">
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Registered Versions</p>
@@ -95,91 +145,19 @@ export function HomeDashboard({
         </div>
       </div>
 
-      {/* 2. QUICK ACTIONS */}
+      {/* 2. PROJECT HEALTH MATRIX & QUICK RESUME */}
       <div className="space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-          Core Lifecycle Capabilities
-        </h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div
-            onClick={onNewDataset}
-            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
-          >
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
-                <BarChart3 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
-                  Data Profiling & Analytics
-                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
-                </h3>
-                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                  Ingest CSV, Parquet, Excel, or JSON. Run automated schema profiling, cleaning, feature engineering, and EDA.
-                </p>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-[11px] text-stone-500 font-medium">
-              <span>Source → Profile → Refine → Discover</span>
-              <span className="text-stone-900 font-semibold group-hover:underline">Start →</span>
-            </div>
-          </div>
-
-          <div
-            onClick={onOpenMlOps}
-            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
-          >
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
-                <Brain className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
-                  AutoML & Interpretability
-                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
-                </h3>
-                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                  Train Scikit-Learn, LightGBM, and XGBoost pipelines with zero preprocessing leakage and inspect model behavior.
-                </p>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-[11px] text-stone-500 font-medium">
-              <span>Train → Interpret</span>
-              <span className="text-stone-900 font-semibold group-hover:underline">Open →</span>
-            </div>
-          </div>
-
-          <div
-            onClick={onOpenMlOps}
-            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
-          >
-            <div className="space-y-3">
-              <div className="w-10 h-10 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
-                <Rocket className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
-                  Deploy, Monitor & Export
-                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
-                </h3>
-                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-                  Serve REST prediction endpoints with API keys, monitor PSI feature drift, retrain, or export standalone Python code.
-                </p>
-              </div>
-            </div>
-            <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-[11px] text-stone-500 font-medium">
-              <span>Deploy → Monitor → Evolve</span>
-              <span className="text-stone-900 font-semibold group-hover:underline">Open →</span>
-            </div>
-          </div>
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+            Workspace Projects ({projects.length})
+          </h2>
+          {projects.length > 0 && (
+            <span className="text-[11px] text-stone-400">
+              Resume any lifecycle stage or inspect its live lineage DAG
+            </span>
+          )}
         </div>
-      </div>
 
-      {/* 3. EXISTING PROJECTS */}
-      <div className="space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-          Your Projects ({projects.length})
-        </h2>
         {projects.length === 0 ? (
           <div className="border border-stone-200 rounded-xl bg-white p-12 text-center flex flex-col items-center justify-center space-y-3">
             <div className="w-12 h-12 rounded-full bg-stone-100 flex items-center justify-center text-stone-400">
@@ -188,7 +166,7 @@ export function HomeDashboard({
             <div className="max-w-md space-y-1">
               <h3 className="text-sm font-medium text-stone-900">No projects yet</h3>
               <p className="text-xs text-stone-500 leading-relaxed">
-                Create your first dataset project to start profiling, cleaning, training AutoML models, and deploying REST endpoints.
+                Upload a dataset or connect Postgres/MySQL/S3 to launch profiling, AutoML + Optuna training, interactive lineage DAGs, and batch serving.
               </p>
             </div>
             <div className="pt-2">
@@ -202,31 +180,166 @@ export function HomeDashboard({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {projects.map((p) => (
-              <button
-                key={p.id}
-                onClick={() => onOpenProject?.(p.id)}
-                className="text-left border border-stone-200 rounded-xl bg-white p-4 hover:border-stone-400 transition space-y-2"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FolderOpen className="w-4 h-4 text-stone-500 shrink-0" />
-                    <span className="text-sm font-semibold text-stone-900 truncate">{p.name}</span>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            {projects.map((p) => {
+              const runs = p.trainingRuns?.length ? p.trainingRuns : p.trainingRun ? [p.trainingRun] : [];
+              const latestRun = runs[0];
+              const bestModel = latestRun?.models.find(m => m.isBest) || latestRun?.models[0];
+              const activeDeps = p.deployments.filter(d => d.status === "active");
+              const latestDrift = p.driftReports[p.driftReports.length - 1];
+              const completedCount = p.stages.filter(s => s.status === "completed").length;
+
+              return (
+                <div
+                  key={p.id}
+                  className="border border-stone-200 rounded-xl bg-white p-4 hover:border-stone-400 hover:shadow-sm transition flex flex-col justify-between space-y-3"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        onClick={() => onOpenProject?.(p.id)}
+                        className="flex items-center gap-2 min-w-0 text-left group"
+                      >
+                        <FolderOpen className="w-4 h-4 text-indigo-600 shrink-0" />
+                        <span className="text-sm font-semibold text-stone-900 truncate group-hover:underline">
+                          {p.name}
+                        </span>
+                      </button>
+                      <Badge variant="outline" className="text-[10px] font-mono shrink-0">
+                        {STAGE_NAMES[p.currentStage]} ({completedCount}/10)
+                      </Badge>
+                    </div>
+
+                    <p className="text-xs text-stone-500 truncate">
+                      {p.source
+                        ? `${p.source.name} • ${p.source.rowCount.toLocaleString()} rows × ${p.source.colCount} cols`
+                        : "No dataset attached yet"}
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 text-stone-700">
+                        {runs.length} run{runs.length !== 1 ? "s" : ""}
+                      </span>
+                      {bestModel && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                          {bestModel.algorithm}: {bestModel.testScore.toFixed(3)}
+                        </span>
+                      )}
+                      {activeDeps.length > 0 && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                          {activeDeps.length} live API
+                        </span>
+                      )}
+                      {latestDrift && (
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                            DRIFT_BADGE[latestDrift.predictionDrift?.driftLevel || (latestDrift.driftDetected ? "medium" : "none")] || DRIFT_BADGE.none
+                          }`}
+                        >
+                          drift: {latestDrift.predictionDrift?.driftLevel || (latestDrift.driftDetected ? "detected" : "none")}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <Badge variant="outline" className="text-[10px] font-mono">
-                    {p.currentStage}
-                  </Badge>
+
+                  <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => onOpenProject?.(p.id)}
+                      className="text-[11px] font-medium text-stone-800 hover:text-indigo-700 flex items-center gap-1"
+                    >
+                      Open Studio <ArrowRight className="w-3 h-3" />
+                    </button>
+                    {onOpenProjectDag && (
+                      <button
+                        onClick={() => onOpenProjectDag(p.id)}
+                        className="text-[11px] font-medium text-indigo-600 hover:text-indigo-800 flex items-center gap-1 px-2 py-0.5 rounded hover:bg-indigo-50"
+                      >
+                        <GitBranch className="w-3 h-3" /> Lineage DAG
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <p className="text-xs text-stone-500">
-                  {p.source
-                    ? `${p.source.name} (${p.source.rowCount.toLocaleString()} rows × ${p.source.colCount} cols)`
-                    : "No dataset uploaded yet"}
-                </p>
-              </button>
-            ))}
+              );
+            })}
           </div>
         )}
+      </div>
+
+      {/* 3. CORE LIFECYCLE WORKFLOWS */}
+      <div className="space-y-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+          Platform Capabilities
+        </h2>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div
+            onClick={onNewDataset}
+            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
+          >
+            <div className="space-y-2.5">
+              <div className="w-9 h-9 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
+                <BarChart3 className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
+                  SQL Joins, Cleaning & BI
+                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
+                </h3>
+                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                  Ingest files or encrypted DB connectors with SHA-256 cached profiling, Polars feature transforms, and multi-table joins.
+                </p>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-stone-100 text-[11px] text-stone-500 font-medium">
+              Source → Profile → Refine → Compose → Discover
+            </div>
+          </div>
+
+          <div
+            onClick={onOpenMlOps}
+            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
+          >
+            <div className="space-y-2.5">
+              <div className="w-9 h-9 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
+                <Brain className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
+                  AutoML, Optuna & PyTorch DL/YOLO
+                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
+                </h3>
+                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                  Train leak-free Sklearn, LightGBM, XGBoost, Optuna HPO, PyTorch Tabular MLP, ResNet, and YOLO models with MLflow tracking.
+                </p>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-stone-100 text-[11px] text-stone-500 font-medium">
+              Train → Interpret → Side-by-Side Diff
+            </div>
+          </div>
+
+          <div
+            onClick={onOpenMlOps}
+            className="group border border-stone-200 rounded-xl bg-white p-5 hover:border-stone-400 hover:shadow-md transition cursor-pointer flex flex-col justify-between space-y-4"
+          >
+            <div className="space-y-2.5">
+              <div className="w-9 h-9 rounded-lg bg-stone-100 group-hover:bg-stone-900 group-hover:text-white flex items-center justify-center transition text-stone-800">
+                <Rocket className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-stone-900 flex items-center justify-between">
+                  Batch Serving, Governance & SDK
+                  <ArrowRight className="w-4 h-4 text-stone-400 group-hover:translate-x-0.5 transition" />
+                </h3>
+                <p className="text-xs text-stone-500 mt-1 leading-relaxed">
+                  Micro-batch REST endpoints, ONNX runtime export, approval gates, PSI drift auto-retrain, and `@pipeline`/`@step` Python SDK.
+                </p>
+              </div>
+            </div>
+            <div className="pt-2 border-t border-stone-100 text-[11px] text-stone-500 font-medium">
+              Deploy → Monitor → Evolve
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   );
