@@ -99,6 +99,9 @@ async def create_tables():
                 "training_history_json": "JSON",
                 "onnx_storage_key": "VARCHAR",
                 "optuna_params_json": "JSON",
+                "params_json": "JSON",
+                "decision_threshold": "FLOAT",
+                "label_map_json": "JSON",
             })
             await _ensure_sqlite_columns(conn, "training_runs", {
                 "error_message": "TEXT",
@@ -112,4 +115,7 @@ async def create_tables():
             await _ensure_sqlite_columns(conn, "deployments", {
                 "stage": "VARCHAR DEFAULT 'production'",
                 "model_version_id": "VARCHAR",
+            })
+            await _ensure_sqlite_columns(conn, "llm_request_logs", {
+                "project_tag": "VARCHAR",
             })

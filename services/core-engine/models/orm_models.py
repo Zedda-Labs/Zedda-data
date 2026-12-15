@@ -255,6 +255,9 @@ class ModelArtifact(Base):
     artifact_format = Column(String, default="joblib")  # joblib, torch_state, json
     training_history_json = Column(JSON, nullable=True) # Per-epoch loss/accuracy history for DL/CV
     optuna_params_json = Column(JSON, nullable=True)
+    params_json = Column(JSON, nullable=True)
+    decision_threshold = Column(Float, nullable=True)
+    label_map_json = Column(JSON, nullable=True)
     target_classes_json = Column(JSON, nullable=True)
     explainability_json = Column(JSON, nullable=True)
     mlflow_run_id = Column(String, nullable=True)
@@ -548,6 +551,7 @@ class LLMRequestLog(Base):
     id = Column(String, primary_key=True, default=generate_uuid)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
     project_id = Column(String, nullable=True, index=True)
+    project_tag = Column(String, nullable=True, index=True)
     user_id = Column(String, nullable=True)
     provider = Column(String, nullable=False)
     model = Column(String, nullable=False)
@@ -580,4 +584,24 @@ class LLMEvalRun(Base):
     total_cost_usd = Column(Float, default=0.0)
     status = Column(String, default="completed")
     results_json = Column(JSON, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+
+# ============================================================
+# OUTBOUND ALERT CHANNELS (Phase A — Slack / Discord / Webhooks)
+# ============================================================
+
+class AlertChannel(Base):
+    __tablename__ = "alert_channels"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    channel_type = Column(String, default="slack")  # slack, discord, webhook
+    encrypted_url = Column(Text, nullable=False)
+    events_json = Column(JSON, nullable=True)       # ["drift", "budget_cap", "retrain_failed"]
+    enabled = Column(Boolean, default=True)
+    last_triggered_at = Column(DateTime, nullable=True)
+    last_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now)

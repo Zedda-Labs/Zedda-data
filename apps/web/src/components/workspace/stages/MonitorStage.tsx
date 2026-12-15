@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
+import { AlertChannelsCard } from "@/components/workspace/AlertChannelsCard";
 import { Activity, Loader2, AlertTriangle, CheckCircle2, Play, TrendingUp, Zap, Rocket, ArrowRight } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -321,6 +322,8 @@ export function MonitorStage() {
           </div>
         </div>
       )}
+
+      <AlertChannelsCard projectId={project.id} />
     </div>
   );
 }

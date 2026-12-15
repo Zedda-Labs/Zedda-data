@@ -3,8 +3,8 @@ AutoSage Core Engine — Pydantic Request/Response Schemas
 Used by FastAPI routes for request validation and response serialization.
 """
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from typing import Optional, List, Dict, Any, Union
 from datetime import datetime
 
 
@@ -264,6 +264,66 @@ class FeatureEngineeringResponse(BaseModel):
 # TRAINING (Updated for Tasks 4.0 & 4.1)
 # ============================================================
 
+def _validate_bounded_params(params: Optional[Dict[str, Union[int, float]]], bounds: Dict[str, tuple[float, float]]) -> Optional[Dict[str, Union[int, float]]]:
+    if params is None:
+        return None
+    cleaned: Dict[str, Union[int, float]] = {}
+    for k, v in params.items():
+        if k not in bounds:
+            raise ValueError(f"Unsupported hyperparameter override '{k}'. Allowed: {sorted(bounds.keys())}")
+        lo, hi = bounds[k]
+        num = float(v)
+        if num < lo or num > hi:
+            raise ValueError(f"Parameter '{k}'={num} must be within [{lo}, {hi}]")
+        cleaned[k] = int(num) if isinstance(v, int) and k in ("n_estimators", "num_leaves", "max_depth") else num
+    return cleaned
+
+
+class CustomTrainingConfig(BaseModel):
+    """Bounded declarative Low-Code training overrides (zero arbitrary code execution)."""
+    mlp_hidden_dims: Optional[List[int]] = Field(default=None, min_length=1, max_length=5)
+    mlp_dropout: Optional[float] = Field(default=None, ge=0.0, le=0.6)
+    mlp_learning_rate: Optional[float] = Field(default=None, ge=1e-5, le=0.1)
+    lgbm_params: Optional[Dict[str, Union[int, float]]] = None
+    xgb_params: Optional[Dict[str, Union[int, float]]] = None
+    class_weight_balanced: bool = False
+    decision_threshold: Optional[float] = Field(default=None, ge=0.05, le=0.95)
+    label_map: Optional[Dict[str, Any]] = None
+    optuna_search_space: Optional[Dict[str, Any]] = None
+
+    @field_validator("mlp_hidden_dims")
+    @classmethod
+    def _validate_hidden_dims(cls, v: Optional[List[int]]) -> Optional[List[int]]:
+        if v is None:
+            return None
+        for h in v:
+            if h < 8 or h > 512:
+                raise ValueError("Each MLP hidden layer dimension must be between 8 and 512")
+        return v
+
+    @field_validator("lgbm_params")
+    @classmethod
+    def _validate_lgbm(cls, v: Optional[Dict[str, Union[int, float]]]):
+        return _validate_bounded_params(v, {
+            "n_estimators": (5, 300),
+            "learning_rate": (0.005, 0.5),
+            "num_leaves": (4, 128),
+            "max_depth": (-1, 16),
+            "subsample": (0.3, 1.0),
+        })
+
+    @field_validator("xgb_params")
+    @classmethod
+    def _validate_xgb(cls, v: Optional[Dict[str, Union[int, float]]]):
+        return _validate_bounded_params(v, {
+            "n_estimators": (5, 300),
+            "learning_rate": (0.005, 0.5),
+            "max_depth": (2, 12),
+            "subsample": (0.3, 1.0),
+            "colsample_bytree": (0.3, 1.0),
+        })
+
+
 class TrainingRequest(BaseModel):
     dataset_id: str
     target_column: Optional[str] = None
@@ -276,6 +336,44 @@ class TrainingRequest(BaseModel):
     force: bool = False
     enable_optuna: bool = False
     optuna_trials: int = Field(default=8, ge=3, le=50)
+    custom_config: Optional[CustomTrainingConfig] = None
+
+
+class VisualJoinNodeSchema(BaseModel):
+    dataset_id: str
+    alias: Optional[str] = None
+    selected_columns: Optional[List[str]] = None
+
+
+class VisualJoinEdgeSchema(BaseModel):
+    left_alias: str
+    left_key: str
+    right_alias: str
+    right_key: str
+    join_type: str = Field(default="inner", pattern="^(inner|left|right|outer|full)$")
+
+
+class VisualJoinFilterSchema(BaseModel):
+    alias: str
+    column: str
+    op: str = Field(default="eq", pattern="^(eq|neq|gt|gte|lt|lte|contains)$")
+    value: Any = None
+
+
+class VisualComputedColumnSchema(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    expression: str = Field(..., min_length=1, max_length=500)
+
+
+class VisualJoinCompileRequest(BaseModel):
+    project_id: str
+    nodes: List[VisualJoinNodeSchema] = Field(..., min_length=1, max_length=8)
+    edges: List[VisualJoinEdgeSchema] = Field(default_factory=list)
+    filters: List[VisualJoinFilterSchema] = Field(default_factory=list)
+    computed_columns: List[VisualComputedColumnSchema] = Field(default_factory=list)
+    output_name: Optional[str] = None
+    dry_run: bool = True
+    preview_limit: int = Field(default=10, ge=1, le=200)
 
 
 class VisionTrainRequest(BaseModel):
@@ -309,6 +407,9 @@ class ModelResultResponse(BaseModel):
     is_overfit: bool
     training_history: Optional[List[Dict[str, Any]]] = None
     optuna_params: Optional[Dict[str, Any]] = None
+    params: Optional[Dict[str, Any]] = None
+    decision_threshold: Optional[float] = None
+    label_map: Optional[Dict[str, Any]] = None
     mlflow_run_id: Optional[str] = None
 
 
@@ -614,6 +715,7 @@ class LLMChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     max_tokens: Optional[int] = Field(default=512, ge=1, le=32768)
     project_id: Optional[str] = None
+    project_tag: Optional[str] = Field(default=None, max_length=100)
     redact_pii: bool = True
     block_injections: bool = True
     simulate_if_unconfigured: bool = False
@@ -653,3 +755,34 @@ class LLMEvalRunRequest(BaseModel):
     cases: List[LLMEvalCaseInput] = Field(..., min_length=1)
     use_gateway: bool = False
     simulate_if_unconfigured: bool = False
+
+
+# ============================================================
+# PHASE A: EDGE TELEMETRY INGESTION & ALERT CHANNELS
+# ============================================================
+
+class TelemetryRecordInput(BaseModel):
+    input: Dict[str, Any] = Field(default_factory=dict)
+    prediction: Any
+    probability: Optional[float] = None
+    latency_ms: float = Field(default=0.0, ge=0.0)
+    source: str = Field(default="sdk", max_length=40)
+
+
+class TelemetryBatchRequest(BaseModel):
+    deployment_id: Optional[str] = None
+    records: List[TelemetryRecordInput] = Field(..., min_length=1, max_length=1000)
+
+
+class AlertChannelCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    channel_type: str = Field(default="slack", pattern="^(slack|discord|webhook)$")
+    webhook_url: str = Field(..., min_length=8, max_length=1024)
+    project_id: Optional[str] = None
+    events: List[str] = Field(default_factory=lambda: ["drift", "budget_cap", "retrain_failed"])
+    enabled: bool = True
+
+
+class PostProcessingUpdateRequest(BaseModel):
+    decision_threshold: Optional[float] = Field(default=None, ge=0.05, le=0.95)
+    label_map: Optional[Dict[str, Any]] = None

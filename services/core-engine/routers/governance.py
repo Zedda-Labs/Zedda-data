@@ -6,7 +6,7 @@ Handles model versioning, promotion gates (Draft -> Staging -> Production), roll
 import uuid
 from typing import Dict, Any, Optional, List
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
@@ -521,4 +521,86 @@ async def rollback_to_version(
         "version": governance_service.serialize_version(mv),
         "registeredModel": governance_service.serialize_registered_model(rm, all_versions),
         "deployment": deployment_payload,
+    }
+
+
+@router.get("/registry/resolve", response_model=dict)
+async def resolve_registered_model(
+    request: Request,
+    model: str = Query(..., min_length=1),
+    stage: str = Query(default="production", pattern="^(draft|staging|production|archived)$"),
+    project_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Resolve a registered model name + stage into artifact metadata, ONNX download path, and deployment ID."""
+    user, token_dep = await auth_service.resolve_deployment_or_user(request, db)
+    effective_pid = project_id or (token_dep.project_id if token_dep is not None else None)
+    if token_dep is not None and effective_pid != token_dep.project_id:
+        raise HTTPException(status_code=403, detail="Deployment key does not belong to requested project_id")
+
+    stmt = select(RegisteredModel).where(RegisteredModel.name == model)
+    if effective_pid:
+        stmt = stmt.where(RegisteredModel.project_id == effective_pid)
+    rms = (await db.execute(stmt.order_by(RegisteredModel.updated_at.desc()))).scalars().all()
+    if not rms:
+        raise HTTPException(status_code=404, detail=f"Registered model '{model}' not found")
+
+    rm: Optional[RegisteredModel] = None
+    for candidate in rms:
+        proj = await db.get(Project, candidate.project_id)
+        if token_dep is not None:
+            if candidate.project_id == token_dep.project_id:
+                rm = candidate
+                break
+        else:
+            if proj and (proj.org_id is None or (user is not None and proj.org_id == user.org_id)):
+                rm = candidate
+                break
+    if rm is None:
+        raise HTTPException(status_code=403, detail="Access denied to registered model")
+
+    mv_res = await db.execute(
+        select(ModelVersion)
+        .where(ModelVersion.registered_model_id == rm.id)
+        .where(ModelVersion.stage == stage)
+        .order_by(ModelVersion.version.desc())
+    )
+    mv = mv_res.scalars().first()
+    if not mv:
+        raise HTTPException(status_code=404, detail=f"No '{stage}' version found for '{model}'")
+
+    artifact = await db.get(ModelArtifact, mv.model_artifact_id) if mv.model_artifact_id else None
+    run = await db.get(TrainingRun, artifact.training_run_id) if artifact else None
+    dep = await db.get(Deployment, mv.deployment_id) if mv.deployment_id else None
+    if dep is None and artifact is not None:
+        dep = (
+            await db.execute(
+                select(Deployment)
+                .where(Deployment.project_id == rm.project_id)
+                .where(Deployment.model_artifact_id == artifact.id)
+                .where(Deployment.status == "active")
+                .order_by(Deployment.created_at.desc())
+            )
+        ).scalars().first()
+
+    return {
+        "project_id": rm.project_id,
+        "registered_model_id": rm.id,
+        "registered_model_name": rm.name,
+        "version_id": mv.id,
+        "version": mv.version,
+        "stage": mv.stage,
+        "artifact_id": artifact.id if artifact else None,
+        "algorithm": artifact.algorithm if artifact else mv.algorithm,
+        "framework": artifact.framework if artifact else mv.framework,
+        "problem_type": artifact.problem_type if artifact else "classification",
+        "target_column": run.target_column if run else None,
+        "feature_columns": (run.feature_columns if run else None) or (dep.feature_columns if dep else []),
+        "target_classes": artifact.target_classes_json if artifact else None,
+        "decision_threshold": artifact.decision_threshold if artifact else None,
+        "label_map": artifact.label_map_json if artifact else None,
+        "deployment_id": dep.id if dep else None,
+        "endpoint_path": dep.endpoint_path if dep else None,
+        "onnx_download_url": f"/api/v1/export/models/{artifact.id}/onnx" if artifact else None,
+        "onnx_cached": bool(artifact and artifact.onnx_storage_key),
     }

@@ -6,7 +6,7 @@ Generates standalone Python scripts AND ONNX runtime model bundles.
 import asyncio
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -112,11 +112,12 @@ async def export_python_script(
 @router.get("/models/{artifact_id}/onnx")
 async def export_model_onnx(
     artifact_id: str,
+    request: Request,
     bundle: bool = Query(default=False, description="When true, returns a .zip bundle with model.onnx + metadata.json"),
-    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Export a trained tabular or Vision model artifact to ONNX Runtime format (.onnx or .zip bundle)."""
+    user, token_dep = await auth_service.resolve_deployment_or_user(request, db)
     artifact = await db.get(ModelArtifact, artifact_id)
     if not artifact or not artifact.storage_key:
         raise HTTPException(status_code=404, detail="Model artifact not found or has no serialized weights")
@@ -124,7 +125,11 @@ async def export_model_onnx(
     if not run:
         raise HTTPException(status_code=404, detail="Parent training run not found")
     project = await db.get(Project, run.project_id)
-    auth_service.enforce_project_access(project, user, require_write=False)
+    if token_dep is not None:
+        if token_dep.project_id != run.project_id:
+            raise HTTPException(status_code=403, detail="Deployment API key cannot access this artifact")
+    else:
+        auth_service.enforce_project_access(project, user, require_write=False)
 
     # Check cached ONNX bytes first
     onnx_bytes: Optional[bytes] = None

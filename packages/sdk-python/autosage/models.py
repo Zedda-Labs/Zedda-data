@@ -2,8 +2,26 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
+class _DictAccessMixin:
+    """Allows dataclass instances to support both attribute and dict-like key lookups for backwards compatibility."""
+
+    def __getitem__(self, key: str) -> Any:
+        if hasattr(self, key):
+            return getattr(self, key)
+        raise KeyError(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return getattr(self, key, default)
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and hasattr(self, key)
+
+    def keys(self):
+        return self.__dict__.keys()
+
+
 @dataclass
-class BoundingBox:
+class BoundingBox(_DictAccessMixin):
     label: str
     confidence: float
     bbox: List[float]
@@ -20,7 +38,7 @@ class BoundingBox:
 
 
 @dataclass
-class PredictionResult:
+class PredictionResult(_DictAccessMixin):
     deployment_id: str
     prediction: Any
     prediction_id: Optional[str] = None
@@ -32,6 +50,8 @@ class PredictionResult:
     stage: Optional[str] = None
     latency_ms: float = 0.0
     timestamp: Optional[str] = None
+    source: str = "remote"
+    telemetry_queued: bool = False
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PredictionResult":
@@ -48,6 +68,8 @@ class PredictionResult:
             stage=data.get("stage"),
             latency_ms=float(data.get("latency_ms", 0.0) or 0.0),
             timestamp=data.get("timestamp"),
+            source=str(data.get("source") or "remote"),
+            telemetry_queued=bool(data.get("telemetry_queued", False)),
         )
 
 
@@ -123,7 +145,7 @@ class PipelineExecutionResult:
 
 
 @dataclass
-class BatchPredictionItem:
+class BatchPredictionItem(_DictAccessMixin):
     index: int
     prediction_id: str
     prediction: Any
@@ -142,7 +164,7 @@ class BatchPredictionItem:
 
 
 @dataclass
-class BatchPredictionResult:
+class BatchPredictionResult(_DictAccessMixin):
     deployment_id: str
     model_version: str
     stage: str

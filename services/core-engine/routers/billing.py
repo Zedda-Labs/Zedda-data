@@ -40,12 +40,20 @@ def _verify_webhook_hmac(provider: str, raw_body: bytes, signature: str | None) 
 
     sig_clean = signature.strip()
     if provider == "stripe" and "t=" in sig_clean and "v1=" in sig_clean:
-        parts = dict(item.split("=", 1) for item in sig_clean.split(",") if "=" in item)
-        ts = parts.get("t", "")
-        v1 = parts.get("v1", "")
+        ts = ""
+        v1_sigs: list[str] = []
+        for item in sig_clean.split(","):
+            if "=" not in item:
+                continue
+            k, v = item.strip().split("=", 1)
+            k, v = k.strip(), v.strip()
+            if k == "t":
+                ts = v
+            elif k == "v1" and v:
+                v1_sigs.append(v)
         signed_payload = f"{ts}.".encode("utf-8") + raw_body
         expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
-        if not v1 or not hmac.compare_digest(expected, v1):
+        if not ts or not v1_sigs or not any(hmac.compare_digest(expected, v) for v in v1_sigs):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Stripe webhook signature")
         return
 
@@ -222,7 +230,30 @@ async def billing_webhook(
     raw_body = await raw_req.body()
     try:
         payload_dict = json.loads(raw_body.decode("utf-8"))
-        request = BillingWebhookRequest(**payload_dict)
+        # Support native Stripe nested event envelope alongside flat BillingWebhookRequest payloads
+        if (
+            isinstance(payload_dict, dict)
+            and "type" in payload_dict
+            and isinstance(payload_dict.get("data"), dict)
+            and isinstance(payload_dict["data"].get("object"), dict)
+            and "org_id" not in payload_dict
+        ):
+            obj = payload_dict["data"]["object"]
+            meta = obj.get("metadata") or {}
+            ev_type = str(payload_dict.get("type") or "checkout.session.completed")
+            if ev_type == "customer.subscription.deleted":
+                ev_type = "subscription.canceled"
+            normalized = {
+                "provider": "stripe",
+                "event_type": ev_type,
+                "org_id": meta.get("org_id") or obj.get("client_reference_id") or "",
+                "plan_id": meta.get("plan_id") or "free",
+                "external_customer_id": obj.get("customer"),
+                "external_subscription_id": obj.get("subscription") or obj.get("id"),
+            }
+            request = BillingWebhookRequest(**normalized)
+        else:
+            request = BillingWebhookRequest(**payload_dict)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Invalid webhook JSON payload: {e}")
 

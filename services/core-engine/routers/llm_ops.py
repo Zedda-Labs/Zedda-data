@@ -33,6 +33,7 @@ from schemas import (
 )
 from services import (
     ai_security_service,
+    alert_service,
     auth_service,
     governance_service,
     llm_eval_service,
@@ -278,6 +279,7 @@ async def llm_chat_completions(
             id=str(uuid.uuid4()),
             org_id=org_id,
             project_id=request.project_id,
+            project_tag=request.project_tag,
             user_id=user.id if user else None,
             provider=request.provider,
             model=request.model,
@@ -317,6 +319,7 @@ async def llm_chat_completions(
             id=str(uuid.uuid4()),
             org_id=org_id,
             project_id=request.project_id,
+            project_tag=request.project_tag,
             user_id=user.id if user else None,
             provider=request.provider,
             model=request.model,
@@ -326,6 +329,15 @@ async def llm_chat_completions(
             error_message=f"Monthly budget cap ${budget.monthly_budget_usd:.2f} exceeded (spent ${spend:.4f})",
         )
         db.add(log_entry)
+        await alert_service.dispatch_alerts(
+            db,
+            event="budget_cap",
+            title="LLM Monthly Budget Hard Cap Triggered",
+            message=f"Spend ${spend:.4f} reached hard cap ${budget.monthly_budget_usd:.2f}.",
+            org_id=org_id,
+            project_id=request.project_id,
+            metadata={"provider": request.provider, "model": request.model, "spend_usd": round(spend, 4)},
+        )
         await db.commit()
         raise HTTPException(
             status_code=402,
@@ -357,6 +369,7 @@ async def llm_chat_completions(
             id=str(uuid.uuid4()),
             org_id=org_id,
             project_id=request.project_id,
+            project_tag=request.project_tag,
             user_id=user.id if user else None,
             provider=request.provider,
             model=request.model,
@@ -379,6 +392,7 @@ async def llm_chat_completions(
         id=str(uuid.uuid4()),
         org_id=org_id,
         project_id=request.project_id,
+        project_tag=request.project_tag,
         user_id=user.id if user else None,
         provider=request.provider,
         model=request.model,
@@ -394,11 +408,25 @@ async def llm_chat_completions(
     )
     db.add(log_entry)
     await quota_service.record_usage(db, org_id, "llm_tokens", tt, project_id=request.project_id)
+    new_spend = spend + cost_usd
+    if budget.monthly_budget_usd > 0:
+        new_util_pct = (new_spend / budget.monthly_budget_usd) * 100.0
+        if new_util_pct >= float(budget.alert_threshold_pct or 80.0):
+            await alert_service.dispatch_alerts(
+                db,
+                event="budget_cap",
+                title="LLM Budget Threshold Alert",
+                message=f"Monthly spend ${new_spend:.4f} reached {new_util_pct:.1f}% of ${budget.monthly_budget_usd:.2f} budget.",
+                org_id=org_id,
+                project_id=request.project_id,
+                metadata={"project_tag": request.project_tag or "", "utilization_pct": round(new_util_pct, 2)},
+            )
     await db.flush()
 
     res["telemetry"] = {
         "request_id": log_entry.id,
         "estimated_cost_usd": cost_usd,
+        "project_tag": request.project_tag,
         "security_flags": sec_flags,
     }
     return res
@@ -407,16 +435,19 @@ async def llm_chat_completions(
 @router.get("/analytics", response_model=dict)
 async def get_cost_intelligence_analytics(
     project_id: Optional[str] = None,
+    project_tag: Optional[str] = None,
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return LLM Cost Intelligence: spend per model/provider/project/day, token efficiency, security blocks, and logs."""
+    """Return LLM Cost Intelligence: spend per model/provider/project/tag/day, token efficiency, security blocks, and logs."""
     org_id = user.org_id if user else None
     stmt = select(LLMRequestLog).order_by(LLMRequestLog.created_at.desc())
     if org_id:
         stmt = stmt.where(LLMRequestLog.org_id == org_id)
     if project_id:
         stmt = stmt.where(LLMRequestLog.project_id == project_id)
+    if project_tag:
+        stmt = stmt.where(LLMRequestLog.project_tag == project_tag)
 
     logs = (await db.execute(stmt.limit(500))).scalars().all()
     budget = await _get_or_init_budget(db, org_id)
@@ -425,6 +456,7 @@ async def get_cost_intelligence_analytics(
     by_model: Dict[str, Dict[str, Any]] = {}
     by_provider: Dict[str, Dict[str, Any]] = {}
     by_project: Dict[str, float] = {}
+    by_tag: Dict[str, Dict[str, Any]] = {}
     by_day: Dict[str, float] = {}
     total_cost = 0.0
     total_tokens = 0
@@ -452,6 +484,12 @@ async def get_cost_intelligence_analytics(
         pkey = l.project_id or "unassigned"
         by_project[pkey] = round(by_project.get(pkey, 0.0) + float(l.estimated_cost_usd or 0.0), 6)
 
+        tkey = l.project_tag or "untagged"
+        t_bucket = by_tag.setdefault(tkey, {"project_tag": tkey, "calls": 0, "tokens": 0, "cost_usd": 0.0})
+        t_bucket["calls"] += 1
+        t_bucket["tokens"] += int(l.total_tokens or 0)
+        t_bucket["cost_usd"] = round(t_bucket["cost_usd"] + float(l.estimated_cost_usd or 0.0), 6)
+
         day_key = l.created_at.strftime("%Y-%m-%d") if l.created_at else "unknown"
         by_day[day_key] = round(by_day.get(day_key, 0.0) + float(l.estimated_cost_usd or 0.0), 6)
 
@@ -472,6 +510,7 @@ async def get_cost_intelligence_analytics(
         "by_model": list(by_model.values()),
         "by_provider": list(by_provider.values()),
         "by_project": [{"project_id": k, "cost_usd": v} for k, v in by_project.items()],
+        "by_tag": list(by_tag.values()),
         "by_day": [{"date": k, "cost_usd": v} for k, v in sorted(by_day.items())],
         "recent_logs": [
             {
@@ -479,6 +518,7 @@ async def get_cost_intelligence_analytics(
                 "provider": l.provider,
                 "model": l.model,
                 "project_id": l.project_id,
+                "project_tag": l.project_tag,
                 "prompt_tokens": l.prompt_tokens,
                 "completion_tokens": l.completion_tokens,
                 "total_tokens": l.total_tokens,
@@ -492,6 +532,28 @@ async def get_cost_intelligence_analytics(
             }
             for l in logs[:50]
         ],
+    }
+
+
+@router.get("/usage", response_model=dict)
+async def get_llm_usage_by_tag(
+    project_id: Optional[str] = None,
+    project_tag: Optional[str] = None,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """FinOps LLM usage summary & per-tag breakdown (`by_tag`, `by_model`, budget status)."""
+    analytics = await get_cost_intelligence_analytics(
+        project_id=project_id,
+        project_tag=project_tag,
+        user=user,
+        db=db,
+    )
+    return {
+        "summary": analytics["summary"],
+        "by_tag": analytics["by_tag"],
+        "by_model": analytics["by_model"],
+        "by_provider": analytics["by_provider"],
     }
 
 
