@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from services.data_service import _coerce_datetime_series
+from services import visual_sql_service
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ def apply_feature_steps(
 ) -> Tuple[pl.DataFrame, List[str]]:
     """
     Apply a list of feature engineering operations to a Polars DataFrame.
-    Supports all 10 AutoSage ComposeStage operations.
+    Supports all 10 AutoSage ComposeStage operations plus safe `sql_expression`.
     """
     log: List[str] = []
 
@@ -29,6 +30,13 @@ def apply_feature_steps(
         source_cols = step.get("sourceColumns") or step.get("source_columns") or []
         output_col = step.get("outputColumn") or step.get("output_column") or ""
         params = step.get("params") or {}
+
+        if op == "sql_expression":
+            expr_sql = str(params.get("expression") or "").strip()
+            out_name = output_col or "custom_feature"
+            df = visual_sql_service.evaluate_sql_expression_column(df, out_name, expr_sql)
+            log.append(f"SQL Expression '{out_name} = {expr_sql}' evaluated cleanly")
+            continue
 
         try:
             if not source_cols or source_cols[0] not in df.columns:

@@ -16,6 +16,7 @@ import type {
   FeatureStep,
   ProblemType,
   TrainingRun,
+  CustomTrainingConfig,
   ExplainabilityResult,
   Deployment,
   DriftReport,
@@ -501,7 +502,14 @@ interface AutoSageStore {
     problemType: ProblemType,
     testSize: number,
     cvFolds: number,
-    options?: { includeNeuralNetwork?: boolean; dlEpochs?: number; force?: boolean; enableOptuna?: boolean; optunaTrials?: number }
+    options?: {
+      includeNeuralNetwork?: boolean;
+      dlEpochs?: number;
+      force?: boolean;
+      enableOptuna?: boolean;
+      optunaTrials?: number;
+      customConfig?: CustomTrainingConfig;
+    }
   ) => Promise<void>;
   runVisionTraining: (options?: {
     epochs?: number;
@@ -1420,6 +1428,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         force: options?.force ?? false,
         enable_optuna: options?.enableOptuna ?? false,
         optuna_trials: options?.optunaTrials ?? 8,
+        custom_config: options?.customConfig,
       });
 
       const pollDeadline = Date.now() + 10 * 60 * 1000;

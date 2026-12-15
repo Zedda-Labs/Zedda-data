@@ -117,6 +117,18 @@ def _log_model_to_mlflow(
 # OPTUNA HYPERPARAMETER SEARCH HELPERS (Task 4.0)
 # ============================================================
 
+def _bounded_range(search_space: Dict[str, Any], key: str, default_lo: float, default_hi: float, hard_lo: float, hard_hi: float, as_int: bool = False):
+    raw = search_space.get(key)
+    if isinstance(raw, (list, tuple)) and len(raw) == 2:
+        try:
+            lo = max(hard_lo, min(hard_hi, float(raw[0])))
+            hi = max(lo, min(hard_hi, float(raw[1])))
+            return (int(lo), int(hi)) if as_int else (lo, hi)
+        except (TypeError, ValueError):
+            pass
+    return (int(default_lo), int(default_hi)) if as_int else (default_lo, default_hi)
+
+
 def _tune_classifier_with_optuna(
     name: str,
     preprocessor: ColumnTransformer,
@@ -125,7 +137,15 @@ def _tune_classifier_with_optuna(
     cv_folds: int,
     n_trials: int,
     dl_epochs: int,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Dict[str, Any]]:
+    cfg = custom_config or {}
+    ss = cfg.get("optuna_search_space") or {}
+    n_est_rng = _bounded_range(ss, "n_estimators", 15, 80, 5, 300, as_int=True)
+    lr_rng = _bounded_range(ss, "learning_rate", 0.03, 0.25, 0.005, 0.5)
+    depth_rng = _bounded_range(ss, "max_depth", 3, 8, 2, 14, as_int=True)
+    cw = "balanced" if cfg.get("class_weight_balanced") else None
+
     min_class_count = int(pd.Series(y_train).value_counts().min()) if len(y_train) > 0 else 0
     n_splits = max(2, min(cv_folds, min_class_count, len(X_train)))
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
@@ -133,10 +153,11 @@ def _tune_classifier_with_optuna(
     def objective(trial: optuna.Trial) -> float:
         if name == "LightGBM":
             est = lgb.LGBMClassifier(
-                n_estimators=trial.suggest_int("n_estimators", 15, 80),
-                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                n_estimators=trial.suggest_int("n_estimators", *n_est_rng),
+                learning_rate=trial.suggest_float("learning_rate", *lr_rng, log=True),
                 num_leaves=trial.suggest_int("num_leaves", 7, 48),
-                max_depth=trial.suggest_int("max_depth", 3, 8),
+                max_depth=trial.suggest_int("max_depth", *depth_rng),
+                class_weight=cw,
                 random_state=42,
                 verbosity=-1,
                 force_row_wise=True,
@@ -144,9 +165,9 @@ def _tune_classifier_with_optuna(
             )
         elif name == "XGBoost":
             est = xgb.XGBClassifier(
-                n_estimators=trial.suggest_int("n_estimators", 15, 80),
-                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
-                max_depth=trial.suggest_int("max_depth", 2, 7),
+                n_estimators=trial.suggest_int("n_estimators", *n_est_rng),
+                learning_rate=trial.suggest_float("learning_rate", *lr_rng, log=True),
+                max_depth=trial.suggest_int("max_depth", max(2, depth_rng[0]), min(12, depth_rng[1])),
                 subsample=trial.suggest_float("subsample", 0.7, 1.0),
                 random_state=42,
                 eval_metric="logloss",
@@ -314,6 +335,7 @@ def run_automl(
     dl_epochs: int = 20,
     enable_optuna: bool = False,
     optuna_trials: int = 8,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Run AutoML across multiple algorithms with leak-free cross-validation,
@@ -403,6 +425,7 @@ def run_automl(
                 dl_epochs=dl_epochs,
                 enable_optuna=enable_optuna,
                 optuna_trials=optuna_trials,
+                custom_config=custom_config,
             )
         elif problem_type == "regression":
             results = _train_regressors(
@@ -412,6 +435,7 @@ def run_automl(
                 dl_epochs=dl_epochs,
                 enable_optuna=enable_optuna,
                 optuna_trials=optuna_trials,
+                custom_config=custom_config,
             )
         else:
             results = []
@@ -510,28 +534,46 @@ def _train_classifiers(
     dl_epochs: int = 20,
     enable_optuna: bool = False,
     optuna_trials: int = 8,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+
+    cfg = custom_config or {}
+    cw = "balanced" if cfg.get("class_weight_balanced") else None
+    lgbm_ov = dict(cfg.get("lgbm_params") or {})
+    xgb_ov = dict(cfg.get("xgb_params") or {})
+    mlp_dims = tuple(int(x) for x in (cfg.get("mlp_hidden_dims") or [64, 32]))
+    mlp_drop = float(cfg.get("mlp_dropout")) if cfg.get("mlp_dropout") is not None else 0.15
+    mlp_lr = float(cfg.get("mlp_learning_rate")) if cfg.get("mlp_learning_rate") is not None else 0.003
 
     n_classes = len(np.unique(y_train))
     is_binary = n_classes == 2
     avg_strategy = "binary" if is_binary else "macro"
 
+    lgbm_kwargs = {
+        "n_estimators": 25, "learning_rate": 0.1, "random_state": 42,
+        "verbosity": -1, "force_row_wise": True, "n_jobs": -1, "class_weight": cw,
+        **lgbm_ov,
+    }
+    xgb_kwargs = {
+        "n_estimators": 25, "learning_rate": 0.1, "random_state": 42,
+        "eval_metric": "logloss", "verbosity": 0, "n_jobs": -1,
+        **xgb_ov,
+    }
+
     candidates = {
-        "Logistic Regression": LogisticRegression(max_iter=200, random_state=42, C=1.0),
-        "Decision Tree": DecisionTreeClassifier(random_state=42, max_depth=6),
-        "Random Forest": RandomForestClassifier(n_estimators=25, random_state=42, n_jobs=-1),
-        "LightGBM": lgb.LGBMClassifier(
-            n_estimators=25, learning_rate=0.1, random_state=42,
-            verbosity=-1, force_row_wise=True, n_jobs=-1,
-        ),
-        "XGBoost": xgb.XGBClassifier(
-            n_estimators=25, learning_rate=0.1, random_state=42,
-            eval_metric="logloss", verbosity=0, n_jobs=-1,
-        ),
+        "Logistic Regression": LogisticRegression(max_iter=200, random_state=42, C=1.0, class_weight=cw),
+        "Decision Tree": DecisionTreeClassifier(random_state=42, max_depth=6, class_weight=cw),
+        "Random Forest": RandomForestClassifier(n_estimators=25, random_state=42, n_jobs=-1, class_weight=cw),
+        "LightGBM": lgb.LGBMClassifier(**lgbm_kwargs),
+        "XGBoost": xgb.XGBClassifier(**xgb_kwargs),
     }
     if include_neural_network:
         candidates["PyTorch Tabular MLP"] = PyTorchTabularClassifier(
-            epochs=dl_epochs, random_state=42,
+            hidden_dims=mlp_dims,
+            dropout=mlp_drop,
+            lr=mlp_lr,
+            epochs=dl_epochs,
+            random_state=42,
         )
 
     optuna_meta: Dict[str, Dict[str, Any]] = {}
@@ -540,7 +582,7 @@ def _train_classifiers(
             if tunable in candidates:
                 try:
                     best_est, meta = _tune_classifier_with_optuna(
-                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs
+                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs, custom_config=cfg
                     )
                     candidates[tunable] = best_est
                     optuna_meta[tunable] = meta
@@ -557,6 +599,7 @@ def _train_classifiers(
             name, pipeline, X_train, X_test, y_train, y_test,
             cv_folds, is_binary, avg_strategy, project_id,
             optuna_info=optuna_meta.get(name),
+            custom_config=cfg,
         )
         results.append(result)
 
@@ -567,15 +610,23 @@ def _evaluate_classifier(
     name, pipeline, X_train, X_test, y_train, y_test,
     cv_folds, is_binary, avg_strategy, project_id="",
     optuna_info: Optional[Dict[str, Any]] = None,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
+    cfg = custom_config or {}
+    threshold = cfg.get("decision_threshold")
+    label_map = cfg.get("label_map")
     try:
         t0 = time.time()
         pipeline.fit(X_train, y_train)
         fit_time_ms = (time.time() - t0) * 1000
 
         y_pred_train = pipeline.predict(X_train)
-        y_pred_test = pipeline.predict(X_test)
+        if is_binary and threshold is not None and hasattr(pipeline, "predict_proba"):
+            proba_test = pipeline.predict_proba(X_test)[:, 1]
+            y_pred_test = (proba_test >= float(threshold)).astype(int)
+        else:
+            y_pred_test = pipeline.predict(X_test)
 
         train_acc = accuracy_score(y_train, y_pred_train)
         test_acc = accuracy_score(y_test, y_pred_test)
@@ -616,8 +667,18 @@ def _evaluate_classifier(
         training_history = getattr(fitted_model, "history_", None)
 
         mlflow_params = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
+        applied_params = {
+            **mlflow_params,
+            **(
+                {"hidden_dims": list(getattr(fitted_model, "hidden_dims", [])), "dropout": getattr(fitted_model, "dropout", None), "lr": getattr(fitted_model, "lr", None)}
+                if isinstance(fitted_model, PyTorchTabularClassifier)
+                else {}
+            ),
+            **({"decision_threshold": float(threshold)} if is_binary and threshold is not None else {}),
+            **({"class_weight_balanced": True} if cfg.get("class_weight_balanced") else {}),
+        }
         mlflow_run_id = _log_model_to_mlflow(
-            project_id, name, "classification", {**metrics, "cv_score": round(cv_mean, 4)}, mlflow_params, pipeline
+            project_id, name, "classification", {**metrics, "cv_score": round(cv_mean, 4)}, applied_params, pipeline
         )
 
         return {
@@ -638,6 +699,9 @@ def _evaluate_classifier(
             "isUnderfit": is_underfit,
             "trainingHistory": training_history,
             "optunaParams": optuna_info,
+            "params": applied_params,
+            "decisionThreshold": float(threshold) if (is_binary and threshold is not None) else None,
+            "labelMap": label_map if is_binary or label_map else None,
             "mlflowRunId": mlflow_run_id,
             "pipelineBytes": pipeline_bytes,
         }
@@ -653,7 +717,15 @@ def _train_regressors(
     dl_epochs: int = 20,
     enable_optuna: bool = False,
     optuna_trials: int = 8,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
+
+    cfg = custom_config or {}
+    lgbm_ov = dict(cfg.get("lgbm_params") or {})
+    xgb_ov = dict(cfg.get("xgb_params") or {})
+    mlp_dims = tuple(int(x) for x in (cfg.get("mlp_hidden_dims") or [64, 32]))
+    mlp_drop = float(cfg.get("mlp_dropout")) if cfg.get("mlp_dropout") is not None else 0.15
+    mlp_lr = float(cfg.get("mlp_learning_rate")) if cfg.get("mlp_learning_rate") is not None else 0.003
 
     candidates = {
         "Linear Regression": LinearRegression(),
@@ -662,15 +734,21 @@ def _train_regressors(
         "Random Forest": RandomForestRegressor(n_estimators=25, random_state=42, n_jobs=-1),
         "LightGBM": lgb.LGBMRegressor(
             n_estimators=25, learning_rate=0.1, random_state=42, verbosity=-1, n_jobs=-1,
+            **lgbm_ov,
         ),
         "XGBoost": xgb.XGBRegressor(
             n_estimators=25, learning_rate=0.1, random_state=42, verbosity=0, n_jobs=-1,
+            **xgb_ov,
         ),
         "Decision Tree": DecisionTreeRegressor(random_state=42, max_depth=6),
     }
     if include_neural_network:
         candidates["PyTorch Tabular MLP"] = PyTorchTabularRegressor(
-            epochs=dl_epochs, random_state=42,
+            hidden_dims=mlp_dims,
+            dropout=mlp_drop,
+            lr=mlp_lr,
+            epochs=dl_epochs,
+            random_state=42,
         )
 
     optuna_meta: Dict[str, Dict[str, Any]] = {}

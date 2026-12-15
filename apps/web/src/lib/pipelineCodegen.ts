@@ -35,11 +35,12 @@ Run with: pip install -e packages/sdk-python && python ${slug}_pipeline.py
 """
 
 import os
-from autosage import AutoSageClient, pipeline, step
+from autosage import AutoSageClient, UnifiedClient, pipeline, step
 
 API_URL = os.getenv("AUTOSAGE_API_URL", "http://localhost:8000")
 API_KEY = os.getenv("AUTOSAGE_API_KEY", "${activeDep?.apiKey || ""}")
 PROJECT_ID = "${project.id}"
+DATASET_DOWNLOAD_URL = f"{API_URL}/api/v1/datasets/${rawDatasetId}/download?format=csv"
 
 
 @step(cache=True)
@@ -47,6 +48,7 @@ def profile_and_prepare(dataset_id: str) -> dict:
     """Reference persisted dataset snapshot (${project.source?.name || "dataset"}: ${project.source?.rowCount ?? 0} rows)."""
     return {
         "dataset_id": dataset_id,
+        "download_url": DATASET_DOWNLOAD_URL,
         "cleaning_steps": ${JSON.stringify(cleanSteps.map(s => ({ type: s.type, column: s.column })), null, 8).replace(/\n/g, "\n        ")},
         "feature_steps": ${JSON.stringify(featureSteps.map(f => ({ op: f.op, output: f.outputColumn })), null, 8).replace(/\n/g, "\n        ")},
     }
@@ -83,14 +85,23 @@ def ${slug}_workflow(dataset_id: str, target_column: str = "${targetCol}", probl
 
 
 if __name__ == "__main__":
-    with AutoSageClient(base_url=API_URL, api_key=API_KEY or None, project_id=PROJECT_ID) as client:
-        result = client.run_pipeline(
+    with UnifiedClient(base_url=API_URL, api_key=API_KEY or None, project_id=PROJECT_ID) as ai:
+        result = ai.run_pipeline(
             ${slug}_workflow,
             dataset_id="${rawDatasetId}",
             target_column="${targetCol}",
             problem_type="${problemType}",
         )
         print(f"Pipeline Run: {result.run_id} | Steps: {len(result.steps)} | Cached: {sum(s.cache_hit for s in result.steps)}")
-        print("Output:", result.output)
+
+        # Low-Code Local Customization Option: log custom PyTorch/Sklearn model to Registry
+        # with ai.start_run("custom_${slug}", algorithm="custom-pytorch", target_column="${targetCol}") as run:
+        #     run.log_params({"lr": 0.003, "hidden_dims": [128, 64]})
+        #     run.log_metrics({"accuracy": 0.94})
+        #     run.log_artifact("my_model.pt", artifact_format="torch_state")
+
+        # Edge ONNX Inference (<2ms) with Non-Blocking Background Telemetry
+        # model = ai.load_model("${regModel?.name || `${project.name} Classifier`}", stage="production", cache_local=True)
+        # pred = model.predict({"example": 1.0}, auto_monitor=True)
 `;
 }

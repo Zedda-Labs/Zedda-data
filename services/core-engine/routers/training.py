@@ -10,7 +10,7 @@ import time
 import pathlib
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from typing import Optional, Set
+from typing import Any, Dict, Optional, Set
 
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,6 +57,9 @@ def _serialize_training_run(run: TrainingRun, artifacts) -> dict:
             is_overfit=a.is_overfit,
             training_history=a.training_history_json,
             optuna_params=a.optuna_params_json,
+            params=a.params_json,
+            decision_threshold=a.decision_threshold,
+            label_map=a.label_map_json,
             mlflow_run_id=a.mlflow_run_id,
         ).model_dump()
         for a in artifacts
@@ -99,6 +102,7 @@ async def _execute_training_job(
     cache_key: Optional[str] = None,
     enable_optuna: bool = False,
     optuna_trials: int = 8,
+    custom_config: Optional[Dict[str, Any]] = None,
 ):
     """Run AutoML asynchronously without blocking the API event loop."""
     t0 = time.perf_counter()
@@ -131,6 +135,7 @@ async def _execute_training_job(
                 dl_epochs,
                 enable_optuna,
                 optuna_trials,
+                custom_config,
             )
 
             eval_split_bytes = result.pop("evalSplitBytes", None)
@@ -177,6 +182,9 @@ async def _execute_training_job(
                     artifact_format="joblib",
                     training_history_json=model_result.get("trainingHistory"),
                     optuna_params_json=model_result.get("optunaParams"),
+                    params_json=model_result.get("params"),
+                    decision_threshold=model_result.get("decisionThreshold"),
+                    label_map_json=model_result.get("labelMap"),
                     mlflow_run_id=model_result.get("mlflowRunId"),
                     status=model_result["status"],
                     metrics_json=model_result["metrics"],
@@ -269,6 +277,7 @@ async def start_training_run(
     if not dataset or dataset.project_id != project_id:
         raise HTTPException(status_code=404, detail="Dataset not found")
 
+    custom_cfg_dict = request.custom_config.model_dump(exclude_none=True) if request.custom_config else None
     run_params = {
         "target_column": request.target_column or "",
         "problem_type": request.problem_type,
@@ -279,6 +288,7 @@ async def start_training_run(
         "dl_epochs": request.dl_epochs,
         "enable_optuna": request.enable_optuna,
         "optuna_trials": request.optuna_trials,
+        "custom_config": custom_cfg_dict,
     }
     cache_key = cache_service.compute_step_cache_key(
         project_id,
@@ -356,6 +366,7 @@ async def start_training_run(
             "cache_key": cache_key,
             "enable_optuna": request.enable_optuna,
             "optuna_trials": request.optuna_trials,
+            "custom_config": custom_cfg_dict,
         })
 
     if not dispatched_redis:
@@ -374,6 +385,7 @@ async def start_training_run(
                 cache_key=cache_key,
                 enable_optuna=request.enable_optuna,
                 optuna_trials=request.optuna_trials,
+                custom_config=custom_cfg_dict,
             )
         )
         _ACTIVE_TASKS.add(task)
