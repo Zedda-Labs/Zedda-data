@@ -347,6 +347,8 @@ export interface Deployment {
   latencyMsP99: number;
   decisionThreshold?: number | null;
   labelMap?: Record<string, any> | null;
+  featureViewId?: string | null;
+  entityKeyColumn?: string | null;
 }
 
 export interface PredictionLog {
@@ -360,6 +362,10 @@ export interface PredictionLog {
   errorMessage?: string;
   boxes?: Array<{ label: string; confidence: number; bbox: number[]; bbox_norm?: number[] }>;
   imageSize?: [number, number];
+  featureCacheHit?: boolean | null;
+  featureLookupMs?: number | null;
+  hydratedFeaturesCount?: number;
+  featureBackend?: string | null;
 }
 
 // ============================================================
@@ -721,5 +727,49 @@ export interface AlertChannelRecord {
   enabled: boolean;
   lastTriggeredAt?: string | null;
   lastError?: string | null;
+  createdAt?: string | null;
+}
+
+export interface FederatedNodeInput {
+  source_type: "dataset" | "connection";
+  dataset_id?: string;
+  connection_id?: string;
+  table_name?: string;
+  alias?: string;
+  selected_columns?: string[];
+}
+
+export interface FederatedJoinCompileRequest {
+  project_id: string;
+  nodes: FederatedNodeInput[];
+  edges: Array<{
+    left_alias: string;
+    left_key: string;
+    right_alias: string;
+    right_key: string;
+    join_type: "inner" | "left" | "right" | "outer" | "full";
+  }>;
+  filters?: Array<{ alias: string; column: string; op: string; value: any }>;
+  computed_columns?: Array<{ name: string; expression: string }>;
+  output_name?: string;
+  dry_run: boolean;
+  preview_limit?: number;
+  source_row_limit?: number;
+}
+
+export interface OnlineFeatureViewRecord {
+  id: string;
+  projectId: string;
+  orgId?: string | null;
+  name: string;
+  sourceType: string;
+  sourceId: string;
+  entityKey: string;
+  featureColumns: string[];
+  ttlSeconds: number;
+  rowCount: number;
+  backendMode: "redis" | "memory_fallback" | string;
+  lastSyncMs: number;
+  lastSyncedAt?: string | null;
   createdAt?: string | null;
 }

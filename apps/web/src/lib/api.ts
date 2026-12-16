@@ -4,6 +4,8 @@ import type {
   CustomTrainingConfig,
   DatasetProfile,
   ExplainabilityResult,
+  FederatedJoinCompileRequest,
+  OnlineFeatureViewRecord,
   PipelineRunRecord,
   ProjectLineage,
   VisualJoinCompileRequest,
@@ -133,6 +135,8 @@ export interface BackendProjectDetail {
     problem_type?: string | null;
     total_predictions: number;
     avg_latency_ms: number;
+    feature_view_id?: string | null;
+    entity_key_column?: string | null;
     created_at: string;
     curl_example: string;
   }>;
@@ -357,7 +361,8 @@ export async function rollbackDeployment(projectId: string, deploymentId: string
 export async function predict(
   deploymentId: string,
   apiKey: string,
-  features: Record<string, any>
+  features: Record<string, any>,
+  options?: { entityId?: string; featureViewId?: string }
 ): Promise<{
   deployment_id: string;
   prediction_id?: string;
@@ -368,6 +373,10 @@ export async function predict(
   probabilities?: Record<string, number>;
   latency_ms: number;
   timestamp: string;
+  feature_cache_hit?: boolean | null;
+  feature_lookup_ms?: number | null;
+  hydrated_features_count?: number;
+  feature_backend?: string | null;
 }> {
   return requestJson(`/api/v1/predict/${encodeURIComponent(deploymentId)}`, {
     method: "POST",
@@ -375,7 +384,11 @@ export async function predict(
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({ features }),
+    body: JSON.stringify({
+      features,
+      ...(options?.entityId ? { entity_id: options.entityId } : {}),
+      ...(options?.featureViewId ? { feature_view_id: options.featureViewId } : {}),
+    }),
   });
 }
 
@@ -937,5 +950,89 @@ export async function testAlertChannel(channelId: string): Promise<{ sent: boole
 export async function deleteAlertChannel(channelId: string): Promise<{ deleted: boolean; id: string }> {
   return requestJson(`/api/v1/alerts/channels/${encodeURIComponent(channelId)}`, {
     method: "DELETE",
+  });
+}
+
+// ============================================================
+// PHASE C: CROSS-DB FEDERATION (DUCKDB ATTACH) & REDIS FEATURE STORE
+// ============================================================
+
+export async function getFederationSources(projectId: string): Promise<{
+  datasets: Array<{ id: string; name: string; stage: string; rowCount: number; columns: string[] }>;
+  connections: Array<{ id: string; name: string; connectorType: string; lastStatus?: string | null }>;
+}> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/federation/sources`);
+}
+
+export async function compileFederatedJoin(payload: FederatedJoinCompileRequest): Promise<any> {
+  return requestJson("/api/v1/federation/query", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listFeatureViews(projectId: string): Promise<{
+  health: { backend: string; connected: boolean; memory_entities: number };
+  featureViews: OnlineFeatureViewRecord[];
+}> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/feature-views`);
+}
+
+export async function createFeatureView(
+  projectId: string,
+  payload: {
+    name: string;
+    dataset_id: string;
+    entity_key: string;
+    feature_columns?: string[];
+    ttl_seconds?: number;
+    max_rows?: number;
+  }
+): Promise<{ featureView: OnlineFeatureViewRecord; sync: any }> {
+  return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/feature-views`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function syncFeatureView(viewId: string): Promise<{ featureView: OnlineFeatureViewRecord; sync: any }> {
+  return requestJson(`/api/v1/feature-views/${encodeURIComponent(viewId)}/sync`, {
+    method: "POST",
+  });
+}
+
+export async function lookupEntityFeatures(
+  viewId: string,
+  entityId: string
+): Promise<{
+  featureViewId: string;
+  entityKey: string;
+  entityId: string;
+  features: Record<string, any> | null;
+  cache_hit: boolean;
+  lookup_latency_ms: number;
+  backend: string;
+}> {
+  return requestJson(
+    `/api/v1/feature-views/${encodeURIComponent(viewId)}/entities/${encodeURIComponent(entityId)}`
+  );
+}
+
+export async function deleteFeatureView(viewId: string): Promise<{ deleted: boolean; id: string; purgedKeys: number }> {
+  return requestJson(`/api/v1/feature-views/${encodeURIComponent(viewId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function bindDeploymentFeatureView(
+  deploymentId: string,
+  payload: { feature_view_id?: string | null; entity_key_column?: string | null }
+): Promise<{ deployment_id: string; feature_view_id?: string | null; entity_key_column?: string | null }> {
+  return requestJson(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/feature-view`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
 }

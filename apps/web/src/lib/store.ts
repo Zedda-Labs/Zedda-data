@@ -310,6 +310,8 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
       status: depStatus,
       apiKey: d.api_key,
       curlExample: d.curl_example,
+      featureViewId: d.feature_view_id ?? null,
+      entityKeyColumn: d.entity_key_column ?? null,
       createdAt: toTs(d.created_at),
       schema: {
         input: (d.feature_columns || []).map(col => ({ name: col, type: "number", required: true })),
@@ -528,7 +530,11 @@ interface AutoSageStore {
   // deploy
   deployModel: (modelId: string, stage?: "staging" | "production") => Promise<Deployment | null>;
   rollbackDeployment: (deploymentId: string) => Promise<void>;
-  predict: (deploymentId: string, input: Record<string, any>) => Promise<PredictionLog | null>;
+  predict: (
+    deploymentId: string,
+    input: Record<string, any>,
+    options?: { entityId?: string; featureViewId?: string }
+  ) => Promise<PredictionLog | null>;
   predictVision: (deploymentId: string, file: File) => Promise<PredictionLog | null>;
   submitFeedback: (deploymentId: string, predictionLogId: string | null, actualValue: any) => Promise<void>;
 
@@ -1774,7 +1780,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     await get().log("audit", "deploy", `Rolled back deployment ${deploymentId}`);
   },
 
-  predict: async (deploymentId, input) => {
+  predict: async (deploymentId, input, options) => {
     const pid = get().currentProjectId;
     if (!pid) return null;
     const project = get().projects.find(p => p.id === pid);
@@ -1791,8 +1797,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
 
     try {
-      // Call the real FastAPI prediction endpoint with API key auth
-      const result = await api.predict(deploymentId, apiKey, input);
+      // Call the real FastAPI prediction endpoint with API key auth (and optional Redis entity hydration)
+      const result = await api.predict(deploymentId, apiKey, input, options);
 
       const log: PredictionLog = {
         id: result.prediction_id || uid("pred"),
@@ -1802,6 +1808,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         output: result.prediction,
         latencyMs: result.latency_ms,
         status: "success",
+        featureCacheHit: result.feature_cache_hit ?? null,
+        featureLookupMs: result.feature_lookup_ms ?? null,
+        hydratedFeaturesCount: result.hydrated_features_count ?? 0,
+        featureBackend: result.feature_backend ?? null,
       };
 
       set(state => ({
