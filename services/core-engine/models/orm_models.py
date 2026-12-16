@@ -152,6 +152,7 @@ class Project(Base):
     pipeline_runs = relationship("PipelineRun", back_populates="project", cascade="all, delete-orphan")
     data_connections = relationship("DataConnection", back_populates="project", cascade="all, delete-orphan")
     scheduled_jobs = relationship("ScheduledJob", back_populates="project", cascade="all, delete-orphan")
+    online_feature_views = relationship("OnlineFeatureView", back_populates="project", cascade="all, delete-orphan")
 
 
 # ============================================================
@@ -288,6 +289,8 @@ class Deployment(Base):
     total_predictions = Column(Integer, default=0)
     avg_latency_ms = Column(Float, default=0.0)
     baseline_distributions_json = Column(JSON, nullable=True)  # For PSI drift calculation
+    feature_view_id = Column(String, nullable=True)
+    entity_key_column = Column(String, nullable=True)
     created_at = Column(DateTime, default=utc_now)
 
     project = relationship("Project", back_populates="deployments")
@@ -605,3 +608,29 @@ class AlertChannel(Base):
     last_triggered_at = Column(DateTime, nullable=True)
     last_error = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utc_now)
+
+
+# ============================================================
+# ONLINE FEATURE STORE VIEWS (Phase C — Redis Feature Cache)
+# ============================================================
+
+class OnlineFeatureView(Base):
+    __tablename__ = "online_feature_views"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
+    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
+    name = Column(String, nullable=False)
+    source_type = Column(String, default="dataset")  # dataset, federation
+    source_id = Column(String, nullable=False)
+    entity_key = Column(String, nullable=False)
+    feature_columns_json = Column(JSON, nullable=True)
+    ttl_seconds = Column(Integer, default=86400)
+    row_count = Column(Integer, default=0)
+    backend_mode = Column(String, default="memory_fallback")  # redis, memory_fallback
+    last_sync_ms = Column(Float, default=0.0)
+    last_synced_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+    updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
+
+    project = relationship("Project", back_populates="online_feature_views")

@@ -115,6 +115,8 @@ async def create_tables():
             await _ensure_sqlite_columns(conn, "deployments", {
                 "stage": "VARCHAR DEFAULT 'production'",
                 "model_version_id": "VARCHAR",
+                "feature_view_id": "VARCHAR",
+                "entity_key_column": "VARCHAR",
             })
             await _ensure_sqlite_columns(conn, "llm_request_logs", {
                 "project_tag": "VARCHAR",
