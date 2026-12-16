@@ -28,7 +28,7 @@ export function SourceStage() {
   const [modalityTab, setModalityTab] = useState<"tabular" | "vision" | "connector">("tabular");
   const [connectors, setConnectors] = useState<any[]>([]);
   const [connName, setConnName] = useState("Production DB");
-  const [connType, setConnType] = useState<"postgres" | "mysql" | "sqlite" | "s3_parquet" | "http_csv">("postgres");
+  const [connType, setConnType] = useState<"postgres" | "mysql" | "sqlite" | "s3_parquet" | "http_csv" | "mongodb">("postgres");
   const [connUri, setConnUri] = useState("");
   const [connQuery, setConnQuery] = useState("SELECT * FROM events LIMIT 100");
   const [selectedConnId, setSelectedConnId] = useState("");
@@ -276,13 +276,20 @@ export function SourceStage() {
                 <option value="postgres">PostgreSQL URI</option>
                 <option value="mysql">MySQL URI</option>
                 <option value="sqlite">SQLite URI / Path</option>
+                <option value="mongodb">MongoDB URI (mongodb://...)</option>
                 <option value="s3_parquet">S3 Parquet URI (s3://...)</option>
                 <option value="http_csv">HTTP CSV / Parquet URL</option>
               </select>
               <input
                 value={connUri}
                 onChange={e => setConnUri(e.target.value)}
-                placeholder={connType === "http_csv" ? "https://example.com/data.csv" : "postgresql://user:pass@host:5432/db"}
+                placeholder={
+                  connType === "http_csv"
+                    ? "https://example.com/data.csv"
+                    : connType === "mongodb"
+                      ? "mongodb://user:pass@host:27017/mydb"
+                      : "postgresql://user:pass@host:5432/db"
+                }
                 className="text-xs px-2.5 py-1.5 border border-slate-300 rounded font-mono"
               />
             </div>
@@ -516,19 +523,19 @@ export function SourceStage() {
         })}
       </div>
 
-      {/* Multi-Table SQL / Polars Join Builder */}
-      {projectDatasets.length >= 1 && (
+      {/* Multi-Table SQL / DuckDB Cross-DB Federation Join Builder */}
+      {(projectDatasets.length >= 1 || connectors.length >= 1) && (
         <div className="bi-card p-4 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <GitMerge className="w-4 h-4 text-indigo-600" />
               <div>
-                <h3 className="text-xs font-semibold text-slate-900">Relational Multi-Table Join Builder</h3>
-                <p className="text-[11px] text-slate-500">Add a second table and join datasets on shared keys before BI & AutoML.</p>
+                <h3 className="text-xs font-semibold text-slate-900">Relational Multi-Table & Live Cross-DB Join Builder</h3>
+                <p className="text-[11px] text-slate-500">Join project datasets with live Postgres, MySQL, SQLite, MongoDB & S3 tables via DuckDB ATTACH.</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
-              {projectDatasets.length >= 2 && (
+              {(projectDatasets.length >= 2 || projectDatasets.length + connectors.length >= 2) && (
                 <div className="flex rounded border border-slate-200 bg-white p-0.5 text-[11px]">
                   <button
                     type="button"
@@ -537,13 +544,15 @@ export function SourceStage() {
                   >
                     Visual Flow (@xyflow)
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setJoinUiMode("classic")}
-                    className={`px-2 py-0.5 rounded ${joinUiMode === "classic" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
-                  >
-                    Classic Join
-                  </button>
+                  {projectDatasets.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setJoinUiMode("classic")}
+                      className={`px-2 py-0.5 rounded ${joinUiMode === "classic" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
+                    >
+                      Classic Join
+                    </button>
+                  )}
                 </div>
               )}
               <input
@@ -567,7 +576,7 @@ export function SourceStage() {
             </div>
           </div>
 
-          {projectDatasets.length >= 2 && joinUiMode === "visual" && currentProjectId && (
+          {(projectDatasets.length >= 2 || (connectors.length >= 1 && projectDatasets.length + connectors.length >= 2)) && joinUiMode === "visual" && currentProjectId && (
             <div className="pt-2 border-t border-slate-100">
               <VisualJoinBuilder
                 projectId={currentProjectId}
