@@ -4,8 +4,9 @@ import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { BatchShadowWorkbench } from "@/components/workspace/BatchShadowWorkbench";
+import { FeatureStoreCard } from "@/components/workspace/FeatureStoreCard";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split, Sliders } from "lucide-react";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split, Sliders, DatabaseZap } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
@@ -14,8 +15,9 @@ export function DeployStage() {
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [deployStage, setDeployStage] = useState<"production" | "staging">("production");
   const [deploying, setDeploying] = useState(false);
-  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "batch" | "shadow" | "curl" | "sdk" | "logs">("deployments");
+  const [activeTab, setActiveTab] = useState<"deployments" | "test" | "feature_store" | "batch" | "shadow" | "curl" | "sdk" | "logs">("deployments");
   const [testInput, setTestInput] = useState<string>("{}");
+  const [testEntityId, setTestEntityId] = useState<string>("");
   const [testImageFile, setTestImageFile] = useState<File | null>(null);
   const [testImageUrl, setTestImageUrl] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<any>(null);
@@ -90,8 +92,14 @@ export function DeployStage() {
         const result = await predictVision(activeDep.id, testImageFile);
         setTestResult(result);
       } else {
-        const input = JSON.parse(testInput);
-        const result = await predict(activeDep.id, input);
+        const input = testInput.trim() ? JSON.parse(testInput) : {};
+        const result = await predict(
+          activeDep.id,
+          input,
+          testEntityId.trim()
+            ? { entityId: testEntityId.trim(), featureViewId: activeDep.featureViewId || undefined }
+            : undefined
+        );
         setTestResult(result);
       }
     } catch (e: any) {
@@ -183,6 +191,7 @@ export function DeployStage() {
           { id: "curl", label: "cURL / API Key", icon: Terminal },
           { id: "sdk", label: "Python SDK", icon: Code2 },
           { id: "test", label: "Test Endpoint", icon: Play },
+          { id: "feature_store", label: "Feature Cache (Redis)", icon: DatabaseZap },
           { id: "batch", label: "Batch Benchmark", icon: Layers },
           { id: "shadow", label: "Shadow Compare", icon: Split },
           { id: "logs", label: "Prediction Logs", icon: Clock },
@@ -559,14 +568,27 @@ client.log_feedback(
                   )}
                 </div>
               ) : (
-                <div>
-                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
-                  <textarea
-                    value={testInput}
-                    onChange={e => setTestInput(e.target.value)}
-                    className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-48"
-                    placeholder='{"feature1": 1.0, "feature2": 2.0}'
-                  />
+                <div className="space-y-2">
+                  <div>
+                    <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+                      Entity ID (Optional Redis Hydration{project.deployments.find(d => d.status === "active")?.featureViewId ? " · view bound" : ""})
+                    </label>
+                    <input
+                      value={testEntityId}
+                      onChange={e => setTestEntityId(e.target.value)}
+                      placeholder="Leave blank for raw JSON features, or pass e.g. cust_42 to hydrate from Redis"
+                      className="w-full text-xs font-mono px-3 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
+                    <textarea
+                      value={testInput}
+                      onChange={e => setTestInput(e.target.value)}
+                      className="w-full text-xs font-mono px-3 py-2 border border-stone-300 rounded mt-0.5 h-44"
+                      placeholder='{"feature1": 1.0, "feature2": 2.0}'
+                    />
+                  </div>
                 </div>
               )}
               <button
@@ -580,9 +602,14 @@ client.log_feedback(
 
               {testResult && (
                 <div className="border border-stone-200 rounded-md p-3 space-y-2">
-                  <div className="flex items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
                     <Clock className="w-3 h-3 text-stone-500" />
                     <span>Latency: {testResult.latencyMs?.toFixed(2) ?? testResult.latency_ms?.toFixed(2)}ms</span>
+                    {testResult.featureCacheHit !== undefined && testResult.featureCacheHit !== null && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[10px]">
+                        Cache: {testResult.featureCacheHit ? "HIT" : "MISS"} · {testResult.featureLookupMs ?? 0}ms · +{testResult.hydratedFeaturesCount ?? 0} hydrated ({testResult.featureBackend})
+                      </span>
+                    )}
                     <span className="text-emerald-600">✓ success</span>
                   </div>
                   <div>
@@ -720,6 +747,15 @@ client.log_feedback(
           backendDeps={backendDeps}
           onRefreshProject={refreshProjectDetail}
           onNavigateStage={s => navigateStage(s)}
+        />
+      )}
+
+      {activeTab === "feature_store" && currentProjectId && (
+        <FeatureStoreCard
+          projectId={currentProjectId}
+          datasets={(project.datasets || []).filter(d => (d.modality || "tabular") === "tabular")}
+          activeDeployment={project.deployments.find(d => d.status === "active")}
+          onDeploymentBound={refreshProjectDetail}
         />
       )}
     </div>
