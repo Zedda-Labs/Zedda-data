@@ -438,15 +438,38 @@ class LoadedModel:
         final_pred = self._apply_post_processing(raw_pred, probabilities)
         return final_pred, probability, probabilities, latency_ms
 
-    def predict(self, inputs: Dict[str, Any], *, auto_monitor: bool = True) -> PredictionResult:
+    def predict(
+        self,
+        inputs: Optional[Dict[str, Any]] = None,
+        *,
+        auto_monitor: bool = True,
+        entity_id: Optional[str] = None,
+        feature_view_id: Optional[str] = None,
+    ) -> PredictionResult:
+        feat_payload = dict(inputs or {})
+        lookup_ms: Optional[float] = None
+        cache_hit: Optional[bool] = None
+        hydrated_cnt = 0
+        backend_used: Optional[str] = None
+        if entity_id and feature_view_id:
+            res_lookup = self._client.lookup_features(feature_view_id, entity_id)
+            lookup_ms = res_lookup.get("lookup_latency_ms")
+            cache_hit = res_lookup.get("cache_hit")
+            backend_used = res_lookup.get("backend")
+            cached_feats = res_lookup.get("features") or {}
+            for k, v in cached_feats.items():
+                if k not in feat_payload:
+                    feat_payload[k] = v
+                    hydrated_cnt += 1
+
         if self._onnx_session is not None:
-            pred, prob, probs, lat_ms = self._predict_local_onnx(inputs)
+            pred, prob, probs, lat_ms = self._predict_local_onnx(feat_payload)
             queued = False
             if auto_monitor and self.deployment_id:
                 queued = self._client.queue_telemetry(
                     self.deployment_id,
                     {
-                        "input": inputs,
+                        "input": feat_payload,
                         "prediction": pred,
                         "probability": prob,
                         "latency_ms": lat_ms,
@@ -463,14 +486,20 @@ class LoadedModel:
                 latency_ms=lat_ms,
                 source="edge_onnx",
                 telemetry_queued=queued,
+                feature_cache_hit=cache_hit,
+                feature_lookup_ms=lookup_ms,
+                hydrated_features_count=hydrated_cnt,
+                feature_backend=backend_used,
             )
 
         res = self._client.predict(
-            inputs,
+            feat_payload,
             deployment_id=self.deployment_id if self._client.api_key and str(self._client.api_key).startswith("sec_live_") else None,
             model=self.model_name,
             stage=self.stage,
             project_id=self.project_id,
+            entity_id=entity_id,
+            feature_view_id=feature_view_id,
         )
         return res
 
@@ -580,19 +609,32 @@ class AutoSageClient:
 
         return LoadedModel(self, resolved, onnx_session=onnx_session, onnx_path=onnx_path)
 
+    def lookup_features(self, feature_view_id: str, entity_id: str) -> Dict[str, Any]:
+        """Lookup cached entity features directly from Redis Online Feature Store (<5ms)."""
+        return self._request("GET", f"/api/v1/feature-views/{feature_view_id}/entities/{entity_id}")
+
     def predict(
         self,
-        inputs: Dict[str, Any],
+        inputs: Optional[Dict[str, Any]] = None,
         *,
         deployment_id: Optional[str] = None,
         model: Optional[str] = None,
         stage: str = "production",
         project_id: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        feature_view_id: Optional[str] = None,
     ) -> PredictionResult:
+        feat_payload = dict(inputs or {})
+        body_extra: Dict[str, Any] = {}
+        if entity_id is not None:
+            body_extra["entity_id"] = entity_id
+        if feature_view_id is not None:
+            body_extra["feature_view_id"] = feature_view_id
+
         if deployment_id:
             if not self.api_key:
                 raise ValueError("api_key is required when calling predict with deployment_id")
-            data = self._request("POST", f"/api/v1/predict/{deployment_id}", json={"features": inputs})
+            data = self._request("POST", f"/api/v1/predict/{deployment_id}", json={"features": feat_payload, **body_extra})
             return PredictionResult.from_dict(data)
 
         pid = project_id or self.project_id
@@ -605,7 +647,8 @@ class AutoSageClient:
                 "project_id": pid,
                 "model_name": model,
                 "stage": stage,
-                "features": inputs,
+                "features": feat_payload,
+                **body_extra,
             },
         )
         return PredictionResult.from_dict(data)
