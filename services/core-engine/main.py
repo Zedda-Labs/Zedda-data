@@ -22,6 +22,8 @@ from routers import (
     connectors,
     datasets,
     export,
+    feature_store,
+    federation,
     governance,
     inference,
     lineage,
@@ -121,6 +123,8 @@ app.include_router(lineage.router)
 app.include_router(scheduler.router)
 app.include_router(llm_ops.router)
 app.include_router(alerts.router)
+app.include_router(federation.router)
+app.include_router(feature_store.router)
 
 
 @app.get("/health", tags=["Health"])

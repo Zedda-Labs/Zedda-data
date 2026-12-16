@@ -36,6 +36,7 @@ from models.orm_models import (
     PredictionLog,
     PredictionFeedback,
     DriftReport,
+    OnlineFeatureView,
     User,
     utc_now,
 )
@@ -48,9 +49,10 @@ from schemas import (
     DriftReportResponse,
     TelemetryBatchRequest,
     PostProcessingUpdateRequest,
+    DeploymentFeatureBindRequest,
 )
 from routers.projects import build_curl_example
-from services import auth_service, ml_service, drift_service, quota_service
+from services import auth_service, feature_store_service, ml_service, drift_service, quota_service
 from config import settings
 import storage as s3
 
@@ -369,9 +371,48 @@ async def execute_deployment_prediction(
     deployment: Deployment,
     features: Dict[str, Any],
     db: AsyncSession,
+    *,
+    entity_id: Optional[str] = None,
+    feature_view_id: Optional[str] = None,
 ) -> PredictResponse:
-    """Shared prediction runner with LRU pipeline caching, label decoding, and PredictionLog persistence."""
+    """Shared prediction runner with optional Redis entity hydration, LRU pipeline caching, and PredictionLog."""
     artifact = await _validate_tabular_artifact(deployment, db)
+
+    merged_features = dict(features or {})
+    feature_cache_hit: Optional[bool] = None
+    feature_lookup_ms: Optional[float] = None
+    hydrated_count = 0
+    feature_backend: Optional[str] = None
+
+    clean_eid = str(entity_id).strip() if entity_id is not None else ""
+    if clean_eid:
+        target_fv_id = feature_view_id or deployment.feature_view_id
+        if not target_fv_id:
+            raise HTTPException(
+                status_code=400,
+                detail="entity_id supplied, but no feature_view_id is specified or bound to this deployment",
+            )
+        fv = await db.get(OnlineFeatureView, target_fv_id)
+        if not fv or fv.project_id != deployment.project_id:
+            raise HTTPException(status_code=404, detail="Linked OnlineFeatureView not found for deployment project")
+
+        lookup = feature_store_service.get_entity_features(target_fv_id, clean_eid)
+        feature_cache_hit = bool(lookup["cache_hit"])
+        feature_lookup_ms = float(lookup["lookup_latency_ms"])
+        feature_backend = str(lookup["backend"])
+        cached_feats = lookup["features"] or {}
+
+        req_cols = list(deployment.feature_columns or [])
+        if not feature_cache_hit and any(c not in merged_features for c in req_cols):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Entity '{clean_eid}' not found in Online Feature Store '{fv.name}'",
+            )
+
+        for k, v in cached_feats.items():
+            if k not in merged_features:
+                merged_features[k] = v
+                hydrated_count += 1
 
     try:
         pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
@@ -379,7 +420,7 @@ async def execute_deployment_prediction(
         raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 
     try:
-        input_df = _align_features_dataframe([features], deployment.feature_columns)
+        input_df = _align_features_dataframe([merged_features], deployment.feature_columns)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"Invalid features format: {e}")
 
@@ -411,10 +452,11 @@ async def execute_deployment_prediction(
     pred_log = PredictionLog(
         id=pred_log_id,
         deployment_id=deployment.id,
-        input_json=features,
+        input_json=merged_features,
         output_json={
             "prediction": prediction,
             "probability": rounded_prob,
+            **({"entity_id": clean_eid, "feature_cache_hit": feature_cache_hit} if clean_eid else {}),
         },
         latency_ms=round(latency_ms, 2),
     )
@@ -440,6 +482,10 @@ async def execute_deployment_prediction(
         probabilities=probabilities,
         latency_ms=round(latency_ms, 2),
         timestamp=utc_now(),
+        feature_cache_hit=feature_cache_hit,
+        feature_lookup_ms=feature_lookup_ms,
+        hydrated_features_count=hydrated_count,
+        feature_backend=feature_backend,
     )
 
 
@@ -641,7 +687,13 @@ async def predict(
 ):
     """Run a prediction against a deployed model authenticated via Bearer API key."""
     deployment = await _authorize_deployment_key(deployment_id, authorization, db)
-    return await execute_deployment_prediction(deployment, request.features, db)
+    return await execute_deployment_prediction(
+        deployment,
+        request.features,
+        db,
+        entity_id=request.entity_id,
+        feature_view_id=request.feature_view_id,
+    )
 
 
 @router.post("/predict/{deployment_id}/batch", response_model=BatchPredictResponse)
@@ -666,7 +718,13 @@ async def stage_predict(
     deployment = await _resolve_stage_deployment(
         request.project_id, request.stage, request.model_name, authorization, db
     )
-    return await execute_deployment_prediction(deployment, request.features, db)
+    return await execute_deployment_prediction(
+        deployment,
+        request.features,
+        db,
+        entity_id=request.entity_id,
+        feature_view_id=request.feature_view_id,
+    )
 
 
 @router.post("/inference/predict-batch", response_model=BatchPredictResponse)
@@ -964,4 +1022,36 @@ async def update_deployment_post_processing(
         "artifact_id": artifact.id,
         "decision_threshold": artifact.decision_threshold,
         "label_map": artifact.label_map_json,
+    }
+
+
+@router.patch("/deployments/{deployment_id}/feature-view", response_model=dict)
+async def bind_deployment_feature_view(
+    deployment_id: str,
+    request: DeploymentFeatureBindRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Bind or unbind an OnlineFeatureView for sub-5ms entity feature hydration during online prediction."""
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    project = await db.get(Project, deployment.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
+    if request.feature_view_id:
+        fv = await db.get(OnlineFeatureView, request.feature_view_id)
+        if not fv or fv.project_id != deployment.project_id:
+            raise HTTPException(status_code=404, detail="OnlineFeatureView not found in deployment project")
+        deployment.feature_view_id = fv.id
+        deployment.entity_key_column = request.entity_key_column or fv.entity_key
+    else:
+        deployment.feature_view_id = None
+        deployment.entity_key_column = None
+
+    await db.flush()
+    return {
+        "deployment_id": deployment.id,
+        "feature_view_id": deployment.feature_view_id,
+        "entity_key_column": deployment.entity_key_column,
     }

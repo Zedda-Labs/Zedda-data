@@ -334,6 +334,8 @@ async def get_project_detail(
                 "problem_type": d.problem_type,
                 "total_predictions": d.total_predictions or 0,
                 "avg_latency_ms": d.avg_latency_ms or 0.0,
+                "feature_view_id": d.feature_view_id,
+                "entity_key_column": d.entity_key_column,
                 "created_at": d.created_at.isoformat() if d.created_at else None,
                 "curl_example": build_curl_example(d.endpoint_path, d.api_key, d.feature_columns),
             }
