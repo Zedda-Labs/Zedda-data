@@ -1,9 +1,12 @@
 import type {
+  AlertChannelRecord,
   BatchPredictionResponse,
+  CustomTrainingConfig,
   DatasetProfile,
   ExplainabilityResult,
   PipelineRunRecord,
   ProjectLineage,
+  VisualJoinCompileRequest,
 } from "./types";
 
 const API_BASE = (
@@ -296,6 +299,7 @@ export async function startTrainingRun(
     force?: boolean;
     enable_optuna?: boolean;
     optuna_trials?: number;
+    custom_config?: CustomTrainingConfig;
   }
 ): Promise<any> {
   return requestJson(`/api/v1/training/${encodeURIComponent(projectId)}/run`, {
@@ -803,6 +807,7 @@ export async function llmChatCompletion(payload: {
   model: string;
   messages: Array<{ role: string; content: string }>;
   project_id?: string;
+  project_tag?: string;
   redact_pii?: boolean;
   block_injections?: boolean;
   simulate_if_unconfigured?: boolean;
@@ -878,4 +883,59 @@ export async function runLlmEval(payload: {
 export async function listLlmEvals(projectId?: string): Promise<any[]> {
   const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
   return requestJson(`/api/v1/llm/evals${qs}`);
+}
+
+// ============================================================
+// PHASE A & B: ALERTS, VISUAL SQL JOIN & LOW-CODE SERVING
+// ============================================================
+
+export async function compileVisualJoin(payload: VisualJoinCompileRequest): Promise<any> {
+  return requestJson("/api/v1/datasets/compile-visual-join", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateDeploymentPostProcessing(
+  deploymentId: string,
+  payload: { decision_threshold?: number | null; label_map?: Record<string, any> | null }
+): Promise<any> {
+  return requestJson(`/api/v1/deployments/${encodeURIComponent(deploymentId)}/post-processing`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listAlertChannels(projectId?: string): Promise<AlertChannelRecord[]> {
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  return requestJson(`/api/v1/alerts/channels${qs}`);
+}
+
+export async function createAlertChannel(payload: {
+  name: string;
+  channel_type: "slack" | "discord" | "webhook";
+  webhook_url: string;
+  project_id?: string;
+  events?: string[];
+  enabled?: boolean;
+}): Promise<AlertChannelRecord> {
+  return requestJson("/api/v1/alerts/channels", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function testAlertChannel(channelId: string): Promise<{ sent: boolean; status_code?: number; error?: string }> {
+  return requestJson(`/api/v1/alerts/channels/${encodeURIComponent(channelId)}/test`, {
+    method: "POST",
+  });
+}
+
+export async function deleteAlertChannel(channelId: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson(`/api/v1/alerts/channels/${encodeURIComponent(channelId)}`, {
+    method: "DELETE",
+  });
 }

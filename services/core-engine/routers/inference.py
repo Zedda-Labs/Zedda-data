@@ -13,6 +13,8 @@ import io
 import uuid
 import secrets
 import asyncio
+import gzip
+import json
 import threading
 import time
 from collections import OrderedDict
@@ -21,7 +23,7 @@ from typing import Dict, Any, List, Optional
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Depends, Header
+from fastapi import APIRouter, HTTPException, Depends, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
@@ -44,6 +46,8 @@ from schemas import (
     StagePredictRequest, StageBatchPredictRequest,
     FeedbackCreateRequest,
     DriftReportResponse,
+    TelemetryBatchRequest,
+    PostProcessingUpdateRequest,
 )
 from routers.projects import build_curl_example
 from services import auth_service, ml_service, drift_service, quota_service
@@ -329,6 +333,38 @@ def _decode_row_probabilities(
     return probability, probabilities
 
 
+def _apply_serving_post_processing(
+    raw_val: Any,
+    proba_row: Any,
+    classes: Any,
+    problem_type: Optional[str],
+    target_classes: Optional[List[Any]],
+    decision_threshold: Optional[float],
+    label_map: Optional[Dict[str, Any]],
+) -> tuple[Any, Optional[float], Optional[Dict[str, float]]]:
+    probability, probabilities = _decode_row_probabilities(proba_row, classes, target_classes)
+    if (
+        problem_type == "classification"
+        and decision_threshold is not None
+        and proba_row is not None
+        and len(proba_row) == 2
+    ):
+        pos_prob = float(proba_row[1])
+        chosen_idx = 1 if pos_prob >= float(decision_threshold) else 0
+        if classes is not None and len(classes) == 2:
+            raw_val = classes[chosen_idx]
+        else:
+            raw_val = chosen_idx
+
+    prediction = _decode_prediction_value(raw_val, problem_type, target_classes)
+    if isinstance(label_map, dict):
+        if str(prediction) in label_map:
+            prediction = label_map[str(prediction)]
+        elif raw_val is not None and str(raw_val) in label_map:
+            prediction = label_map[str(raw_val)]
+    return prediction, probability, probabilities
+
+
 async def execute_deployment_prediction(
     deployment: Deployment,
     features: Dict[str, Any],
@@ -348,18 +384,23 @@ async def execute_deployment_prediction(
         raise HTTPException(status_code=422, detail=f"Invalid features format: {e}")
 
     target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
+    threshold = artifact.decision_threshold
+    label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
 
     t0 = time.perf_counter()
     try:
         raw_prediction = pipeline.predict(input_df)[0]
-        prediction = _decode_prediction_value(raw_prediction, deployment.problem_type, target_classes)
-
-        probability = None
-        probabilities = None
-        if hasattr(pipeline, "predict_proba"):
-            proba_arr = pipeline.predict_proba(input_df)[0]
-            classes = _extract_model_classes(pipeline)
-            probability, probabilities = _decode_row_probabilities(proba_arr, classes, target_classes)
+        proba_arr = pipeline.predict_proba(input_df)[0] if hasattr(pipeline, "predict_proba") else None
+        classes = _extract_model_classes(pipeline) if proba_arr is not None else None
+        prediction, probability, probabilities = _apply_serving_post_processing(
+            raw_prediction,
+            proba_arr,
+            classes,
+            deployment.problem_type,
+            target_classes,
+            threshold,
+            label_map,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Prediction failed: {e}")
 
@@ -421,6 +462,8 @@ async def execute_deployment_batch_prediction(
         raise HTTPException(status_code=422, detail=f"Invalid batch records format: {e}")
 
     target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
+    threshold = artifact.decision_threshold
+    label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
 
     t0 = time.perf_counter()
     try:
@@ -436,11 +479,16 @@ async def execute_deployment_batch_prediction(
 
     items: List[BatchPredictItem] = []
     for idx in range(count):
-        prediction = _decode_prediction_value(raw_preds[idx], deployment.problem_type, target_classes)
-        probability = None
-        probabilities = None
-        if proba_matrix is not None:
-            probability, probabilities = _decode_row_probabilities(proba_matrix[idx], classes, target_classes)
+        proba_row = proba_matrix[idx] if proba_matrix is not None else None
+        prediction, probability, probabilities = _apply_serving_post_processing(
+            raw_preds[idx],
+            proba_row,
+            classes,
+            deployment.problem_type,
+            target_classes,
+            threshold,
+            label_map,
+        )
         rounded_prob = round(probability, 4) if probability is not None else None
 
         pred_log_id = str(uuid.uuid4())
@@ -806,4 +854,114 @@ async def compute_drift(
         "recommendation": drift_result["recommendation"],
         "createdAt": report.created_at.isoformat(),
         "totalPredictionsAnalyzed": len(logs),
+    }
+
+
+_MAX_GZIP_TELEMETRY_BYTES = 10 * 1024 * 1024
+
+
+@router.post("/ingest/telemetry-batch", response_model=dict)
+async def ingest_telemetry_batch(
+    raw_request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Ingest batched (optionally gzip-compressed) SDK / edge ONNX inference telemetry into PredictionLog."""
+    user, token_dep = await auth_service.resolve_deployment_or_user(raw_request, db)
+    raw_body = await raw_request.body()
+    if (raw_request.headers.get("content-encoding") or "").lower().strip() == "gzip":
+        try:
+            raw_body = gzip.decompress(raw_body)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid gzip telemetry body: {e}")
+    if len(raw_body) > _MAX_GZIP_TELEMETRY_BYTES:
+        raise HTTPException(status_code=413, detail="Telemetry payload exceeds 10MB limit")
+
+    try:
+        payload_dict = json.loads(raw_body.decode("utf-8"))
+        req = TelemetryBatchRequest(**payload_dict)
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid telemetry batch payload: {e}")
+
+    target_dep: Optional[Deployment] = None
+    if req.deployment_id:
+        target_dep = await db.get(Deployment, req.deployment_id)
+        if not target_dep:
+            raise HTTPException(status_code=404, detail="Deployment not found")
+        if token_dep is not None and token_dep.id != target_dep.id:
+            raise HTTPException(status_code=403, detail="Deployment key does not match deployment_id")
+    elif token_dep is not None:
+        target_dep = token_dep
+    else:
+        raise HTTPException(status_code=400, detail="deployment_id is required when using user authentication")
+
+    project = await db.get(Project, target_dep.project_id)
+    if token_dep is None:
+        auth_service.enforce_project_access(project, user, require_write=False)
+
+    if target_dep.status != "active":
+        raise HTTPException(status_code=409, detail=f"Deployment is {target_dep.status}")
+
+    count = len(req.records)
+    if project and project.org_id:
+        await quota_service.enforce_quota(db, project.org_id, "predictions", increment=float(count))
+        await quota_service.record_usage(db, project.org_id, "predictions", float(count), project_id=project.id)
+
+    total_lat = 0.0
+    for rec in req.records:
+        total_lat += float(rec.latency_ms or 0.0)
+        db.add(
+            PredictionLog(
+                id=str(uuid.uuid4()),
+                deployment_id=target_dep.id,
+                input_json=rec.input or {},
+                output_json={
+                    "prediction": rec.prediction,
+                    "probability": rec.probability,
+                    "source": rec.source,
+                },
+                latency_ms=round(float(rec.latency_ms or 0.0), 3),
+            )
+        )
+
+    prev_total = target_dep.total_predictions or 0
+    new_total = prev_total + count
+    prev_avg = target_dep.avg_latency_ms or 0.0
+    target_dep.total_predictions = new_total
+    target_dep.avg_latency_ms = round((prev_avg * prev_total + total_lat) / max(new_total, 1), 2)
+    await db.flush()
+
+    return {
+        "ingested": count,
+        "deployment_id": target_dep.id,
+        "total_predictions": target_dep.total_predictions,
+        "avg_latency_ms": target_dep.avg_latency_ms,
+    }
+
+
+@router.patch("/deployments/{deployment_id}/post-processing", response_model=dict)
+async def update_deployment_post_processing(
+    deployment_id: str,
+    request: PostProcessingUpdateRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Persist declarative Low-Code classification threshold and output label mapping onto the deployed artifact."""
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    project = await db.get(Project, deployment.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
+    artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
+    if not artifact:
+        raise HTTPException(status_code=404, detail="Model artifact not found")
+
+    artifact.decision_threshold = request.decision_threshold
+    artifact.label_map_json = request.label_map
+    await db.flush()
+    return {
+        "deployment_id": deployment.id,
+        "artifact_id": artifact.id,
+        "decision_threshold": artifact.decision_threshold,
+        "label_map": artifact.label_map_json,
     }

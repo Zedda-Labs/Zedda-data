@@ -20,8 +20,9 @@ from schemas import (
     DatasetResponse, ProfileResponse, DataPreviewResponse,
     CleaningRequest, CleaningResponse,
     FeatureEngineeringRequest, FeatureEngineeringResponse,
+    VisualJoinCompileRequest,
 )
-from services import auth_service, cache_service, data_service, feature_service, quota_service
+from services import auth_service, cache_service, data_service, feature_service, quota_service, visual_sql_service
 from config import settings
 import storage as s3
 
@@ -389,9 +390,12 @@ async def apply_feature_engineering(
     t0 = time.perf_counter()
     df = await _load_dataset_df(dataset)
     before_rows, before_cols = df.shape
-    featured_df, log = await asyncio.to_thread(
-        feature_service.apply_feature_steps, df, steps_dicts
-    )
+    try:
+        featured_df, log = await asyncio.to_thread(
+            feature_service.apply_feature_steps, df, steps_dicts
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, featured_df)
     duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -547,6 +551,114 @@ async def download_cleaned_dataset(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.post("/compile-visual-join", response_model=dict)
+async def compile_and_run_visual_join(
+    request: VisualJoinCompileRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Compile a React Flow multi-table join graph through sqlglot AST validation, preview or materialize Parquet."""
+    project = await db.get(Project, request.project_id)
+    auth_service.enforce_project_access(project, user, require_write=not request.dry_run)
+
+    dataframes_by_alias: dict[str, object] = {}
+    resolved_nodes = []
+    source_ids: list[str] = []
+
+    for idx, node in enumerate(request.nodes):
+        ds = await db.get(Dataset, node.dataset_id)
+        if not ds or ds.project_id != request.project_id:
+            raise HTTPException(status_code=404, detail=f"Dataset '{node.dataset_id}' not found in project")
+        alias = visual_sql_service._safe_alias(node.alias, f"t{idx + 1}")
+        if alias in dataframes_by_alias:
+            alias = f"{alias}_{idx + 1}"
+        df = await _load_dataset_df(ds)
+        dataframes_by_alias[alias] = df
+        source_ids.append(ds.id)
+        resolved_nodes.append({
+            "dataset_id": ds.id,
+            "alias": alias,
+            "selected_columns": node.selected_columns,
+        })
+
+    graph_dict = {
+        "nodes": resolved_nodes,
+        "edges": [e.model_dump() for e in request.edges],
+        "filters": [f.model_dump() for f in request.filters],
+        "computed_columns": [c.model_dump() for c in request.computed_columns],
+    }
+
+    try:
+        res = await asyncio.to_thread(
+            visual_sql_service.execute_visual_join,
+            dataframes_by_alias,
+            graph_dict,
+            preview_limit=request.preview_limit if request.dry_run else None,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Visual SQL join execution failed: {e}")
+
+    if request.dry_run:
+        return {
+            "sql": res["sql"],
+            "columns": res["columns"],
+            "rows": res["rows"],
+            "row_count": res["row_count"],
+            "dry_run": True,
+        }
+
+    joined_df = res["dataframe"]
+    profile = await asyncio.to_thread(data_service.profile_dataframe, joined_df)
+    joined_id = str(uuid.uuid4())
+    joined_name = (request.output_name or "").strip() or f"Visual Join ({len(resolved_nodes)} tables)"
+    storage_key = f"projects/{request.project_id}/datasets/{joined_id}/visual_joined.parquet"
+
+    buf = io.BytesIO()
+    joined_df.write_parquet(buf)
+    raw_parquet = buf.getvalue()
+    await asyncio.to_thread(s3.upload_file, raw_parquet, settings.S3_BUCKET_DATASETS, storage_key)
+
+    ds_record = Dataset(
+        id=joined_id,
+        project_id=request.project_id,
+        name=joined_name,
+        original_filename=f"{joined_name}.parquet",
+        format="parquet",
+        stage="joined",
+        modality="tabular",
+        file_size_bytes=len(raw_parquet),
+        row_count=joined_df.height,
+        col_count=joined_df.width,
+        storage_key=storage_key,
+        profile_json=profile,
+        metadata_json={"visual_join": {"sql": res["sql"], "sourceDatasetIds": source_ids}},
+        created_at=utc_now(),
+    )
+    db.add(ds_record)
+    project.updated_at = utc_now()
+    await db.flush()
+
+    return {
+        "sql": res["sql"],
+        "dry_run": False,
+        "dataset": {
+            "id": ds_record.id,
+            "project_id": ds_record.project_id,
+            "name": ds_record.name,
+            "original_filename": ds_record.original_filename,
+            "format": ds_record.format,
+            "stage": ds_record.stage,
+            "modality": ds_record.modality,
+            "row_count": ds_record.row_count,
+            "col_count": ds_record.col_count,
+            "created_at": ds_record.created_at.isoformat(),
+        },
+        "profile": profile,
+    }
 
 
 # ============================================================

@@ -2,11 +2,13 @@
 
 import { useState, Fragment } from "react";
 import { useAutoSage } from "@/lib/store";
-import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon, Zap, GitCompareArrows, Clock, Terminal } from "lucide-react";
-import type { ProblemType } from "@/lib/types";
+import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon, Zap, GitCompareArrows, Clock, Terminal, Code2, Copy } from "lucide-react";
+import type { CustomTrainingConfig, ProblemType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { RunComparisonDrawer } from "@/components/workspace/RunComparisonDrawer";
+import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
+import { generatePipelineSdkCode } from "@/lib/pipelineCodegen";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Cell, Legend,
 } from "recharts";
@@ -39,6 +41,22 @@ export function TrainStage() {
   const [expandedModel, setExpandedModel] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [showEnv, setShowEnv] = useState(false);
+  const [showLowCode, setShowLowCode] = useState(false);
+  const [showIdeModal, setShowIdeModal] = useState(false);
+  const [lowCodeJson, setLowCodeJson] = useState<string>(
+    JSON.stringify(
+      {
+        mlp_hidden_dims: [128, 64],
+        mlp_dropout: 0.15,
+        mlp_learning_rate: 0.003,
+        class_weight_balanced: false,
+        decision_threshold: 0.5,
+        lgbm_params: { n_estimators: 40, learning_rate: 0.08, max_depth: 5 },
+      },
+      null,
+      2
+    )
+  );
 
   const profile = project?.profile;
   const isVision = project?.source?.modality === "vision";
@@ -81,12 +99,29 @@ export function TrainStage() {
           setRunning(false);
           return;
         }
+        let parsedCustomConfig: CustomTrainingConfig | undefined;
+        if (showLowCode) {
+          try {
+            parsedCustomConfig = JSON.parse(lowCodeJson) as CustomTrainingConfig;
+          } catch {
+            toast.error("Invalid Low-Code JSON config");
+            setRunning(false);
+            return;
+          }
+        }
         await runAutoML(
           problemType === "clustering" ? "" : activeTargetCol,
           problemType,
           testSize,
           cvFolds,
-          { includeNeuralNetwork: includeNN, dlEpochs, force: forceRun, enableOptuna, optunaTrials }
+          {
+            includeNeuralNetwork: includeNN,
+            dlEpochs,
+            force: forceRun,
+            enableOptuna,
+            optunaTrials,
+            customConfig: parsedCustomConfig,
+          }
         );
         toast.success("AutoML + Neural Network training complete");
       }
@@ -259,62 +294,107 @@ export function TrainStage() {
           </div>
 
           {problemType !== "clustering" && (
-            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-stone-100 text-xs">
-              <label className="flex items-center gap-2 cursor-pointer text-stone-700">
-                <input
-                  type="checkbox"
-                  checked={includeNN}
-                  onChange={e => setIncludeNN(e.target.checked)}
-                  className="rounded border-stone-300"
-                />
-                <Cpu className="w-3.5 h-3.5 text-indigo-600" />
-                <span>Include PyTorch Neural Network (Tabular MLP)</span>
-              </label>
-              {includeNN && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-stone-500">DL Epochs:</span>
+            <div className="space-y-3 pt-2 border-t border-stone-100">
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <label className="flex items-center gap-2 cursor-pointer text-stone-700">
                   <input
-                    type="number"
-                    min={5}
-                    max={60}
-                    value={dlEpochs}
-                    onChange={e => setDlEpochs(parseInt(e.target.value) || 20)}
-                    className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
+                    type="checkbox"
+                    checked={includeNN}
+                    onChange={e => setIncludeNN(e.target.checked)}
+                    className="rounded border-stone-300"
                   />
+                  <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Include PyTorch Neural Network (Tabular MLP)</span>
+                </label>
+                {includeNN && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-stone-500">DL Epochs:</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={60}
+                      value={dlEpochs}
+                      onChange={e => setDlEpochs(parseInt(e.target.value) || 20)}
+                      className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
+                    />
+                  </div>
+                )}
+                <label className="flex items-center gap-2 cursor-pointer text-stone-700 border-l border-stone-200 pl-4">
+                  <input
+                    type="checkbox"
+                    checked={enableOptuna}
+                    onChange={e => setEnableOptuna(e.target.checked)}
+                    className="rounded border-stone-300"
+                  />
+                  <span>Optuna Bayesian HPO (LightGBM / XGBoost / MLP)</span>
+                </label>
+                {enableOptuna && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-stone-500">Trials:</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={30}
+                      value={optunaTrials}
+                      onChange={e => setOptunaTrials(parseInt(e.target.value) || 6)}
+                      className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
+                    />
+                  </div>
+                )}
+                <label className="flex items-center gap-1.5 cursor-pointer text-stone-600 border-l border-stone-200 pl-4">
+                  <input
+                    type="checkbox"
+                    checked={forceRun}
+                    onChange={e => setForceRun(e.target.checked)}
+                    className="rounded border-stone-300"
+                  />
+                  <Zap className="w-3 h-3 text-amber-500" />
+                  <span>Force Re-run (bypass SHA-256 cache)</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowLowCode(s => !s)}
+                  className="ml-auto text-[11px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
+                >
+                  <Code2 className="w-3 h-3" /> {showLowCode ? "Hide Low-Code Tuning" : "Low-Code Tuning (Monaco)"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowIdeModal(s => !s)}
+                  className="text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 text-stone-700 flex items-center gap-1"
+                >
+                  <Terminal className="w-3 h-3" /> Eject to IDE
+                </button>
+              </div>
+
+              {showLowCode && (
+                <div className="space-y-1.5 p-3 rounded border border-indigo-200 bg-indigo-50/30">
+                  <div className="flex items-center justify-between text-[11px] text-indigo-900">
+                    <span className="font-semibold">Bounded Low-Code Tuning Overrides (PyTorch MLP, LightGBM/XGBoost, Class Weight & Threshold)</span>
+                    <span className="font-mono text-[10px] text-indigo-600">Applied safely without arbitrary exec()</span>
+                  </div>
+                  <LowCodeEditor value={lowCodeJson} onChange={setLowCodeJson} language="json" height={155} />
                 </div>
               )}
-              <label className="flex items-center gap-2 cursor-pointer text-stone-700 border-l border-stone-200 pl-4">
-                <input
-                  type="checkbox"
-                  checked={enableOptuna}
-                  onChange={e => setEnableOptuna(e.target.checked)}
-                  className="rounded border-stone-300"
-                />
-                <span>Optuna Bayesian HPO (LightGBM / XGBoost / MLP)</span>
-              </label>
-              {enableOptuna && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[11px] text-stone-500">Trials:</span>
-                  <input
-                    type="number"
-                    min={3}
-                    max={30}
-                    value={optunaTrials}
-                    onChange={e => setOptunaTrials(parseInt(e.target.value) || 6)}
-                    className="w-16 text-xs px-2 py-0.5 border border-stone-300 rounded"
-                  />
+
+              {showIdeModal && (
+                <div className="space-y-2 p-3 rounded border border-stone-300 bg-stone-50">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-stone-800">Local IDE / Colab Custom Pipeline Harness (`@pipeline` + `SDKRun`)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(generatePipelineSdkCode(project));
+                        toast.success("Copied IDE Python harness!");
+                      }}
+                      className="text-[11px] px-2 py-0.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" /> Copy Script
+                    </button>
+                  </div>
+                  <LowCodeEditor value={generatePipelineSdkCode(project)} language="python" height={210} readOnly />
                 </div>
               )}
-              <label className="flex items-center gap-1.5 cursor-pointer text-stone-600 border-l border-stone-200 pl-4">
-                <input
-                  type="checkbox"
-                  checked={forceRun}
-                  onChange={e => setForceRun(e.target.checked)}
-                  className="rounded border-stone-300"
-                />
-                <Zap className="w-3 h-3 text-amber-500" />
-                <span>Force Re-run (bypass SHA-256 cache)</span>
-              </label>
             </div>
           )}
 

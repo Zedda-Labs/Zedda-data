@@ -15,6 +15,7 @@ from config import settings
 from database import create_tables
 from storage import ensure_buckets_exist
 from routers import (
+    alerts,
     auth,
     bi,
     billing,
@@ -119,6 +120,7 @@ app.include_router(sdk.router)
 app.include_router(lineage.router)
 app.include_router(scheduler.router)
 app.include_router(llm_ops.router)
+app.include_router(alerts.router)
 
 
 @app.get("/health", tags=["Health"])

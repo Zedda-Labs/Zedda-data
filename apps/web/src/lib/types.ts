@@ -187,7 +187,8 @@ export type FeatureOp =
   | "interaction"
   | "aggregate"
   | "ratio"
-  | "difference";
+  | "difference"
+  | "sql_expression";
 
 export interface FeatureStep {
   id: string;
@@ -238,9 +239,23 @@ export interface ModelResult {
   isUnderfit: boolean;
   trainingHistory?: EpochHistoryPoint[];
   optunaParams?: Record<string, any>;
+  decisionThreshold?: number | null;
+  labelMap?: Record<string, any> | null;
   mlflowRunId?: string;
   // serialized model key
   modelKey: string;
+}
+
+export interface CustomTrainingConfig {
+  mlp_hidden_dims?: number[];
+  mlp_dropout?: number;
+  mlp_learning_rate?: number;
+  lgbm_params?: Record<string, number>;
+  xgb_params?: Record<string, number>;
+  class_weight_balanced?: boolean;
+  decision_threshold?: number;
+  label_map?: Record<string, any>;
+  optuna_search_space?: Record<string, any>;
 }
 
 export interface TrainingRun {
@@ -330,6 +345,8 @@ export interface Deployment {
   latencyMsP50: number;
   latencyMsP95: number;
   latencyMsP99: number;
+  decisionThreshold?: number | null;
+  labelMap?: Record<string, any> | null;
 }
 
 export interface PredictionLog {
@@ -674,4 +691,35 @@ export interface BatchPredictionResponse {
     image_size?: [number, number];
   }[];
   timestamp: string;
+}
+
+export interface VisualJoinCompileRequest {
+  project_id: string;
+  nodes: Array<{ dataset_id: string; alias?: string; selected_columns?: string[] }>;
+  edges: Array<{
+    left_alias: string;
+    left_key: string;
+    right_alias: string;
+    right_key: string;
+    join_type: "inner" | "left" | "right" | "outer" | "full";
+  }>;
+  filters?: Array<{ alias: string; column: string; op: string; value: any }>;
+  computed_columns?: Array<{ name: string; expression: string }>;
+  output_name?: string;
+  dry_run: boolean;
+  preview_limit?: number;
+}
+
+export interface AlertChannelRecord {
+  id: string;
+  orgId?: string | null;
+  projectId?: string | null;
+  name: string;
+  channelType: "slack" | "discord" | "webhook";
+  webhookPreview: string;
+  events: string[];
+  enabled: boolean;
+  lastTriggeredAt?: string | null;
+  lastError?: string | null;
+  createdAt?: string | null;
 }

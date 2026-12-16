@@ -25,7 +25,7 @@ from models.orm_models import (
     TrainingRun,
     utc_now,
 )
-from services import drift_service, governance_service
+from services import alert_service, drift_service, governance_service
 
 logger = logging.getLogger("autosage.scheduler")
 
@@ -115,6 +115,17 @@ async def run_scheduled_job_by_id(job_id: str) -> Dict[str, Any]:
             job.last_result_json = result_payload
             await db.commit()
             return {"status": "healthy", **result_payload}
+
+        # Dispatch outbound drift alert webhook cleanly
+        await alert_service.dispatch_alerts(
+            db,
+            event="drift",
+            title=f"Drift Alert: {project.name}",
+            message=f"Production PSI {psi_score:.4f} exceeded threshold {float(job.psi_threshold or 0.2):.4f}; auto-retrain initiated.",
+            org_id=project.org_id,
+            project_id=project.id,
+            metadata={"deployment_id": deployment.id, "psi_score": psi_score, "drift_level": drift_result["driftLevel"]},
+        )
 
         # Drift exceeded -> resolve dataset & retrain
         dataset: Optional[Dataset] = await db.get(Dataset, job.dataset_id) if job.dataset_id else None
@@ -240,6 +251,16 @@ async def run_scheduled_job_by_id(job_id: str) -> Dict[str, Any]:
 
         if job:
             job.last_status = "retrained" if (run and run.status == "completed") else "failed"
+            if job.last_status == "failed":
+                await alert_service.dispatch_alerts(
+                    db,
+                    event="retrain_failed",
+                    title=f"Auto-Retrain Failed: {project.name}",
+                    message=f"Scheduled retrain run {run_id} ended with status '{run.status if run else 'unknown'}'.",
+                    org_id=project.org_id,
+                    project_id=project.id,
+                    metadata={"run_id": run_id, "psi_score": psi_score},
+                )
             result_payload = {
                 "driftReportId": drift_rep.id,
                 "overallDriftScore": psi_score,

@@ -4,6 +4,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
+import { VisualJoinBuilder } from "@/components/workspace/VisualJoinBuilder";
 import {
   Upload as UploadIcon, FileSpreadsheet as FileSpreadsheetIcon, FileJson as FileJsonIcon,
   FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight, Plug,
@@ -47,6 +48,7 @@ export function SourceStage() {
   const [joinType, setJoinType] = useState<"inner" | "left" | "right" | "outer">("inner");
   const [joinName, setJoinName] = useState("");
   const [joining, setJoining] = useState(false);
+  const [joinUiMode, setJoinUiMode] = useState<"classic" | "visual">("visual");
   const [colsMap, setColsMap] = useState<Record<string, string[]>>({});
 
   const projectDatasets = (project?.datasets || []).filter(d => (d.modality || "tabular") === "tabular");
@@ -525,7 +527,25 @@ export function SourceStage() {
                 <p className="text-[11px] text-slate-500">Add a second table and join datasets on shared keys before BI & AutoML.</p>
               </div>
             </div>
-            <div>
+            <div className="flex items-center gap-2">
+              {projectDatasets.length >= 2 && (
+                <div className="flex rounded border border-slate-200 bg-white p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setJoinUiMode("visual")}
+                    className={`px-2 py-0.5 rounded ${joinUiMode === "visual" ? "bg-indigo-600 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
+                  >
+                    Visual Flow (@xyflow)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJoinUiMode("classic")}
+                    className={`px-2 py-0.5 rounded ${joinUiMode === "classic" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
+                  >
+                    Classic Join
+                  </button>
+                </div>
+              )}
               <input
                 ref={extraInput}
                 type="file"
@@ -547,7 +567,18 @@ export function SourceStage() {
             </div>
           </div>
 
-          {projectDatasets.length >= 2 && (
+          {projectDatasets.length >= 2 && joinUiMode === "visual" && currentProjectId && (
+            <div className="pt-2 border-t border-slate-100">
+              <VisualJoinBuilder
+                projectId={currentProjectId}
+                datasets={projectDatasets}
+                colsMap={colsMap}
+                onMaterialized={refreshProjectDetail}
+              />
+            </div>
+          )}
+
+          {projectDatasets.length >= 2 && joinUiMode === "classic" && (
             <div className="grid grid-cols-1 md:grid-cols-6 gap-2.5 items-end pt-2 border-t border-slate-100">
               <div>
                 <label className="text-[10px] text-slate-500 uppercase">Left Table</label>

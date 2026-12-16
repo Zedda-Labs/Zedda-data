@@ -6,7 +6,7 @@ import base64
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import bcrypt
 from cryptography.fernet import Fernet
@@ -225,4 +225,32 @@ def enforce_project_access(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Viewer role is read-only",
             )
+
+
+async def resolve_deployment_or_user(
+    request: Request,
+    db: AsyncSession,
+) -> tuple[Optional[User], Optional[Any]]:
+    """
+    Resolve either a deployment-scoped Bearer key (`sec_live_...`) or a user JWT / `asg_` key.
+    Ensures edge/SDK endpoints work seamlessly under both local dev and REQUIRE_AUTH=True.
+    """
+    from models.orm_models import Deployment
+
+    auth_header = request.headers.get("Authorization") or ""
+    raw_token = ""
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header.split(" ", 1)[1].strip()
+    elif request.headers.get("X-API-Key"):
+        raw_token = (request.headers.get("X-API-Key") or "").strip()
+
+    if raw_token.startswith("sec_live_"):
+        res = await db.execute(select(Deployment).where(Deployment.api_key == raw_token))
+        dep = res.scalar_one_or_none()
+        if not dep:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid deployment API key")
+        return None, dep
+
+    user = await get_optional_user(request, db)
+    return user, None
 

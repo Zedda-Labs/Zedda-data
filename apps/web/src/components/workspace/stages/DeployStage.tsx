@@ -2,8 +2,10 @@
 
 import { useState } from "react";
 import { useAutoSage } from "@/lib/store";
+import * as api from "@/lib/api";
 import { BatchShadowWorkbench } from "@/components/workspace/BatchShadowWorkbench";
-import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split } from "lucide-react";
+import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
+import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split, Sliders } from "lucide-react";
 import { toast } from "sonner";
 
 export function DeployStage() {
@@ -21,6 +23,9 @@ export function DeployStage() {
   const [exporting, setExporting] = useState(false);
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
   const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
+  const [thresholdDraft, setThresholdDraft] = useState<number>(0.5);
+  const [labelMapJson, setLabelMapJson] = useState<string>('{\n  "0": "0",\n  "1": "1"\n}');
+  const [savingPostProc, setSavingPostProc] = useState(false);
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -473,6 +478,67 @@ client.log_feedback(
             <div className="text-xs text-stone-400">No active deployment to test.</div>
           ) : (
             <>
+              {!isVisionModel && project.trainingRun?.problemType === "classification" && (() => {
+                const activeTargetDep = project.deployments.find(d => d.status === "active");
+                if (!activeTargetDep) return null;
+                return (
+                  <details className="bi-card p-3 space-y-2">
+                    <summary className="cursor-pointer text-xs font-medium text-stone-800 flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-indigo-600" />
+                      Low-Code Post-Processing (Decision Threshold & Label Map)
+                    </summary>
+                    <div className="pt-2 space-y-3 border-t border-stone-100">
+                      <div>
+                        <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+                          Binary Classification Decision Threshold: <span className="font-mono font-semibold text-indigo-700">{thresholdDraft.toFixed(2)}</span>
+                        </label>
+                        <input
+                          type="range"
+                          min={0.05}
+                          max={0.95}
+                          step={0.05}
+                          value={thresholdDraft}
+                          onChange={e => setThresholdDraft(parseFloat(e.target.value))}
+                          className="w-full mt-1"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[10px] text-stone-500 uppercase tracking-wider">Output Label Map (JSON)</label>
+                        <LowCodeEditor value={labelMapJson} onChange={setLabelMapJson} language="json" height={95} />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={savingPostProc}
+                        onClick={async () => {
+                          let parsedMap: Record<string, any> | null = null;
+                          try {
+                            parsedMap = JSON.parse(labelMapJson);
+                          } catch {
+                            toast.error("Invalid label_map JSON");
+                            return;
+                          }
+                          setSavingPostProc(true);
+                          try {
+                            await api.updateDeploymentPostProcessing(activeTargetDep.id, {
+                              decision_threshold: thresholdDraft,
+                              label_map: parsedMap,
+                            });
+                            await refreshProjectDetail();
+                            toast.success(`Saved threshold=${thresholdDraft.toFixed(2)} & label map on ${activeTargetDep.version}`);
+                          } catch (err: any) {
+                            toast.error(`Save failed: ${err?.message || err}`);
+                          } finally {
+                            setSavingPostProc(false);
+                          }
+                        }}
+                        className="text-xs px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {savingPostProc ? "Saving…" : "Apply Post-Processing Rules"}
+                      </button>
+                    </div>
+                  </details>
+                );
+              })()}
               {isVisionModel ? (
                 <div className="bi-card p-4 space-y-2">
                   <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test Image Upload (.png / .jpg)</label>

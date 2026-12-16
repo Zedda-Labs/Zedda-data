@@ -1,6 +1,14 @@
+import atexit
+import gzip
 import io
+import json
+import math
 import pathlib
-from typing import Any, Dict, List, Optional, Sequence, Union
+import queue
+import threading
+import time
+import weakref
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import httpx
 
@@ -16,17 +24,17 @@ from autosage.pipeline import PipelineWrapper
 
 
 class SDKRun:
-    """Context-managed custom experiment run tracked directly in AutoSage Registry & Leaderboard."""
+    """Custom experiment run context returned by `client.start_run(...)`."""
 
     def __init__(self, client: "AutoSageClient", run_id: str, artifact_id: str, project_id: str):
         self.client = client
         self.run_id = run_id
         self.artifact_id = artifact_id
         self.project_id = project_id
-        self._metrics: Dict[str, float] = {}
         self._params: Dict[str, Any] = {}
+        self._metrics: Dict[str, float] = {}
         self._history: List[Dict[str, Any]] = []
-        self._finished = False
+        self._closed = False
 
     def log_params(self, params: Dict[str, Any]) -> "SDKRun":
         self._params.update(params)
@@ -34,8 +42,7 @@ class SDKRun:
         return self
 
     def log_metrics(self, metrics: Dict[str, float]) -> "SDKRun":
-        cleaned = {k: float(v) for k, v in metrics.items()}
-        self._metrics.update(cleaned)
+        self._metrics.update({k: float(v) for k, v in metrics.items()})
         self.client._request("PATCH", f"/api/v1/sdk/runs/{self.run_id}", json={"metrics": self._metrics})
         return self
 
@@ -87,6 +94,8 @@ class SDKRun:
         stage: str = "draft",
         error_message: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if self._closed:
+            return {"run_id": self.run_id, "artifact_id": self.artifact_id, "status": status}
         payload: Dict[str, Any] = {
             "status": status,
             "metrics": self._metrics or None,
@@ -98,26 +107,28 @@ class SDKRun:
             payload["register_model_name"] = register_as
             payload["stage"] = stage
         res = self.client._request("PATCH", f"/api/v1/sdk/runs/{self.run_id}", json=payload)
-        self._finished = True
+        self._closed = True
         return res
 
     def __enter__(self) -> "SDKRun":
         return self
 
     def __exit__(self, exc_type, exc_val, _tb):
-        if exc_type is not None:
-            if not self._finished:
-                self.finish(status="failed", error_message=str(exc_val))
-            return False
-        if not self._finished:
-            self.finish(status="completed")
+        if not self._closed:
+            try:
+                self.finish(
+                    status="failed" if exc_type is not None else "completed",
+                    error_message=str(exc_val) if exc_type is not None else None,
+                )
+            except Exception:
+                pass
         return False
 
 
-class _OpenAIChatCompletionsShim:
+class _OpenAICompletionsProxy:
     def __init__(self, client: "AutoSageClient", default_provider: str = "openai"):
         self._client = client
-        self._default_provider = default_provider
+        self._provider = default_provider
 
     def create(
         self,
@@ -128,6 +139,7 @@ class _OpenAIChatCompletionsShim:
         temperature: float = 0.3,
         max_tokens: int = 512,
         project_id: Optional[str] = None,
+        project_tag: Optional[str] = None,
         redact_pii: bool = True,
         block_injections: bool = True,
         simulate_if_unconfigured: bool = False,
@@ -135,10 +147,11 @@ class _OpenAIChatCompletionsShim:
         return self._client.llm_chat(
             messages=messages,
             model=model,
-            provider=provider or self._default_provider,
+            provider=provider or self._provider,
             temperature=temperature,
             max_tokens=max_tokens,
             project_id=project_id,
+            project_tag=project_tag,
             redact_pii=redact_pii,
             block_injections=block_injections,
             simulate_if_unconfigured=simulate_if_unconfigured,
@@ -147,14 +160,319 @@ class _OpenAIChatCompletionsShim:
 
 class _OpenAIChatNamespace:
     def __init__(self, client: "AutoSageClient", default_provider: str = "openai"):
-        self.completions = _OpenAIChatCompletionsShim(client, default_provider=default_provider)
+        self.completions = _OpenAICompletionsProxy(client, default_provider=default_provider)
 
 
 class AutoSageOpenAIWrapper:
-    """Drop-in OpenAI-compatible client (`client.chat.completions.create(...)`) routed through AutoSage LLM Gateway."""
+    """Drop-in OpenAI-style wrapper (`client.chat.completions.create(...)`) routed via AutoSage LLM Gateway."""
 
     def __init__(self, autosage_client: "AutoSageClient", provider: str = "openai"):
         self.chat = _OpenAIChatNamespace(autosage_client, default_provider=provider)
+
+
+class UnifiedLLMNamespace:
+    """Fluent LLM FinOps helper (`ai.llm.generate(...)`) with automatic project_tag cost attribution."""
+
+    def __init__(self, client: "AutoSageClient"):
+        self._client = client
+
+    def generate(
+        self,
+        prompt: str = "",
+        *,
+        provider: str = "openai",
+        model: str = "gpt-4o-mini",
+        project_tag: Optional[str] = None,
+        project_id: Optional[str] = None,
+        system_prompt: Optional[str] = None,
+        messages: Optional[List[Dict[str, str]]] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 512,
+        redact_pii: bool = True,
+        block_injections: bool = True,
+        simulate_if_unconfigured: bool = False,
+    ) -> Dict[str, Any]:
+        payload_msgs = list(messages or [])
+        if not payload_msgs:
+            if system_prompt:
+                payload_msgs.append({"role": "system", "content": system_prompt})
+            payload_msgs.append({"role": "user", "content": prompt})
+        return self._client.llm_chat(
+            payload_msgs,
+            model=model,
+            provider=provider,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            project_id=project_id,
+            project_tag=project_tag,
+            redact_pii=redact_pii,
+            block_injections=block_injections,
+            simulate_if_unconfigured=simulate_if_unconfigured,
+        )
+
+
+class _TelemetryBatcher:
+    """Non-blocking background daemon queue flushing gzipped inference telemetry in batches."""
+
+    def __init__(self, client: "AutoSageClient", *, flush_interval: float = 2.0, batch_size: int = 50):
+        self._client_ref = weakref.ref(client)
+        self._queue: "queue.Queue[Tuple[str, Dict[str, Any]]]" = queue.Queue(maxsize=10000)
+        self._flush_interval = max(0.2, float(flush_interval))
+        self._batch_size = max(1, min(int(batch_size), 500))
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self._atexit_registered = False
+
+    def _ensure_started(self) -> None:
+        if self._thread is None or not self._thread.is_alive():
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._run_loop, name="autosage-telemetry", daemon=True)
+            self._thread.start()
+        if not self._atexit_registered:
+            self._atexit_registered = True
+            ref = self._client_ref
+
+            def _drain_on_exit() -> None:
+                c = ref()
+                if c is not None:
+                    try:
+                        c.flush_telemetry()
+                    except Exception:
+                        pass
+
+            atexit.register(_drain_on_exit)
+
+    def enqueue(self, deployment_id: str, record: Dict[str, Any]) -> bool:
+        self._ensure_started()
+        try:
+            self._queue.put_nowait((deployment_id, record))
+            return True
+        except queue.Full:
+            return False
+
+    def flush(self) -> int:
+        client = self._client_ref()
+        if client is None:
+            return 0
+        total_sent = 0
+        with self._lock:
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            while True:
+                try:
+                    dep_id, rec = self._queue.get_nowait()
+                    grouped.setdefault(dep_id, []).append(rec)
+                except queue.Empty:
+                    break
+            for dep_id, recs in grouped.items():
+                for start in range(0, len(recs), 500):
+                    chunk = recs[start : start + 500]
+                    raw_json = json.dumps({"deployment_id": dep_id, "records": chunk}).encode("utf-8")
+                    gz = gzip.compress(raw_json)
+                    client._request(
+                        "POST",
+                        "/api/v1/ingest/telemetry-batch",
+                        content=gz,
+                        headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+                    )
+                    total_sent += len(chunk)
+        return total_sent
+
+    def stop(self) -> int:
+        self._stop_event.set()
+        sent = 0
+        try:
+            sent = self.flush()
+        except Exception:
+            pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        return sent
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.wait(self._flush_interval):
+            if not self._queue.empty():
+                try:
+                    self.flush()
+                except Exception:
+                    pass
+
+
+class LoadedModel:
+    """Hybrid Edge/Remote model handle supporting cached local ONNX inference (<2ms) & auto_monitor telemetry."""
+
+    def __init__(
+        self,
+        client: "AutoSageClient",
+        resolved: Dict[str, Any],
+        *,
+        onnx_session: Any = None,
+        onnx_path: Optional[pathlib.Path] = None,
+    ):
+        self._client = client
+        self.resolved = resolved
+        self.project_id: Optional[str] = resolved.get("project_id")
+        self.model_name: str = str(resolved.get("registered_model_name") or "")
+        self.version: int = int(resolved.get("version") or 1)
+        self.stage: str = str(resolved.get("stage") or "production")
+        self.artifact_id: Optional[str] = resolved.get("artifact_id")
+        self.deployment_id: Optional[str] = resolved.get("deployment_id")
+        self.problem_type: str = str(resolved.get("problem_type") or "classification")
+        self.feature_columns: List[str] = list(resolved.get("feature_columns") or [])
+        self.target_classes: Optional[List[Any]] = resolved.get("target_classes")
+        self.decision_threshold: Optional[float] = resolved.get("decision_threshold")
+        self.label_map: Optional[Dict[str, Any]] = resolved.get("label_map")
+        self._onnx_session = onnx_session
+        self.onnx_path = onnx_path
+
+    @property
+    def is_local_onnx(self) -> bool:
+        return self._onnx_session is not None
+
+    def _apply_post_processing(
+        self,
+        raw_pred: Any,
+        probabilities: Optional[Dict[str, float]],
+    ) -> Any:
+        pred = raw_pred
+        if (
+            self.problem_type == "classification"
+            and self.decision_threshold is not None
+            and probabilities
+            and len(probabilities) == 2
+        ):
+            keys = list(probabilities.keys())
+            pos_key = keys[1]
+            neg_key = keys[0]
+            pred = pos_key if float(probabilities[pos_key]) >= float(self.decision_threshold) else neg_key
+        if self.label_map is not None:
+            mapped = self.label_map.get(str(pred))
+            if mapped is not None:
+                pred = mapped
+        return pred
+
+    def _predict_local_onnx(self, inputs: Dict[str, Any]) -> Tuple[Any, Optional[float], Optional[Dict[str, float]], float]:
+        import numpy as np
+
+        sess_inputs = self._onnx_session.get_inputs()
+        feed: Dict[str, Any] = {}
+        cols = self.feature_columns or list(inputs.keys())
+
+        if (
+            len(sess_inputs) == 1
+            and "string" not in str(sess_inputs[0].type).lower()
+            and len(sess_inputs[0].shape) >= 2
+            and (sess_inputs[0].shape[1] in (None, len(cols)) or len(cols) > 1)
+        ):
+            vec = []
+            for c in cols:
+                v = inputs.get(c, 0.0)
+                try:
+                    vec.append(float(v if v is not None else 0.0))
+                except (TypeError, ValueError):
+                    vec.append(0.0)
+            feed[sess_inputs[0].name] = np.array([vec], dtype=np.float32)
+        else:
+            for si in sess_inputs:
+                val = inputs.get(si.name)
+                if "string" in str(si.type).lower():
+                    sval = "" if val is None else str(val)
+                    feed[si.name] = np.array([[sval]], dtype=object)
+                else:
+                    try:
+                        fval = float(val) if val is not None else float("nan")
+                    except (TypeError, ValueError):
+                        fval = float("nan")
+                    feed[si.name] = np.array([[fval]], dtype=np.float32)
+
+        t0 = time.perf_counter()
+        outputs = self._onnx_session.run(None, feed)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+
+        first = outputs[0]
+        probability: Optional[float] = None
+        probabilities: Optional[Dict[str, float]] = None
+
+        # Handle PyTorch logits vs sklearn label+ZipMap
+        if len(outputs) == 1 and hasattr(first, "shape") and len(first.shape) == 2 and first.shape[1] > 1:
+            logits = [float(x) for x in first[0]]
+            max_l = max(logits)
+            exps = [math.exp(x - max_l) for x in logits]
+            s = sum(exps) or 1.0
+            probs = [e / s for e in exps]
+            classes = self.target_classes or list(range(len(probs)))
+            probabilities = {str(c): round(float(p), 4) for c, p in zip(classes, probs)}
+            best_idx = int(max(range(len(probs)), key=lambda idx: probs[idx]))
+            probability = round(float(probs[best_idx]), 4)
+            raw_pred: Any = classes[best_idx]
+        else:
+            raw_val = first[0] if hasattr(first, "__len__") else first
+            if hasattr(raw_val, "item"):
+                raw_val = raw_val.item()
+            raw_pred = raw_val
+            if self.problem_type == "classification" and self.target_classes:
+                try:
+                    idx = int(raw_val)
+                    if 0 <= idx < len(self.target_classes):
+                        raw_pred = self.target_classes[idx]
+                except (TypeError, ValueError):
+                    pass
+            if len(outputs) >= 2 and outputs[1] is not None:
+                prob_obj = outputs[1][0] if hasattr(outputs[1], "__len__") else outputs[1]
+                if isinstance(prob_obj, dict):
+                    decoded: Dict[str, float] = {}
+                    for k, v in prob_obj.items():
+                        ckey = str(k)
+                        if self.target_classes:
+                            try:
+                                cidx = int(k)
+                                if 0 <= cidx < len(self.target_classes):
+                                    ckey = str(self.target_classes[cidx])
+                            except (TypeError, ValueError):
+                                pass
+                        decoded[ckey] = round(float(v), 4)
+                    probabilities = decoded
+                    if decoded:
+                        probability = max(decoded.values())
+
+        final_pred = self._apply_post_processing(raw_pred, probabilities)
+        return final_pred, probability, probabilities, latency_ms
+
+    def predict(self, inputs: Dict[str, Any], *, auto_monitor: bool = True) -> PredictionResult:
+        if self._onnx_session is not None:
+            pred, prob, probs, lat_ms = self._predict_local_onnx(inputs)
+            queued = False
+            if auto_monitor and self.deployment_id:
+                queued = self._client.queue_telemetry(
+                    self.deployment_id,
+                    {
+                        "input": inputs,
+                        "prediction": pred,
+                        "probability": prob,
+                        "latency_ms": lat_ms,
+                        "source": "edge_onnx",
+                    },
+                )
+            return PredictionResult(
+                deployment_id=self.deployment_id or "",
+                prediction=pred,
+                probability=prob,
+                probabilities=probs,
+                model_version=f"v{self.version}",
+                stage=self.stage,
+                latency_ms=lat_ms,
+                source="edge_onnx",
+                telemetry_queued=queued,
+            )
+
+        res = self._client.predict(
+            inputs,
+            deployment_id=self.deployment_id if self._client.api_key and str(self._client.api_key).startswith("sec_live_") else None,
+            model=self.model_name,
+            stage=self.stage,
+            project_id=self.project_id,
+        )
+        return res
 
 
 class AutoSageClient:
@@ -167,14 +485,19 @@ class AutoSageClient:
         project_id: Optional[str] = None,
         timeout: float = 30.0,
         http_client: Optional[httpx.Client] = None,
+        telemetry_flush_interval: float = 2.0,
     ):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.project_id = project_id
         self._owns_client = http_client is None
         self._client = http_client or httpx.Client(base_url=self.base_url, timeout=timeout)
+        self._request_lock = threading.Lock()
+        self._telemetry = _TelemetryBatcher(self, flush_interval=telemetry_flush_interval)
+        self.llm = UnifiedLLMNamespace(self)
 
     def close(self) -> None:
+        self._telemetry.stop()
         if self._owns_client:
             self._client.close()
 
@@ -190,10 +513,11 @@ class AutoSageClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def _request(self, method: str, path: str, include_auth: bool = True, **kwargs) -> Any:
+    def _request_raw(self, method: str, path: str, include_auth: bool = True, **kwargs) -> httpx.Response:
         url = path if self._client.base_url else f"{self.base_url}{path}"
         headers = {**self._headers(include_auth), **(kwargs.pop("headers", None) or {})}
-        resp = self._client.request(method, url, headers=headers, **kwargs)
+        with self._request_lock:
+            resp = self._client.request(method, url, headers=headers, **kwargs)
         if resp.status_code >= 400:
             detail: Any = resp.text
             try:
@@ -204,12 +528,57 @@ class AutoSageClient:
             if resp.status_code == 422 and isinstance(detail, dict) and "failed_gates" in detail:
                 raise GovernanceGateError(resp.status_code, detail)
             raise AutoSageAPIError(resp.status_code, detail)
+        return resp
+
+    def _request(self, method: str, path: str, include_auth: bool = True, **kwargs) -> Any:
+        resp = self._request_raw(method, path, include_auth=include_auth, **kwargs)
         if not resp.content:
             return {}
         return resp.json()
 
+    def queue_telemetry(self, deployment_id: str, record: Dict[str, Any]) -> bool:
+        return self._telemetry.enqueue(deployment_id, record)
+
+    def flush_telemetry(self) -> int:
+        return self._telemetry.flush()
+
     def health(self) -> Dict[str, Any]:
         return self._request("GET", "/health", include_auth=False)
+
+    def load_model(
+        self,
+        model_name: str,
+        *,
+        stage: str = "production",
+        project_id: Optional[str] = None,
+        cache_local: bool = True,
+        cache_dir: Optional[Union[str, pathlib.Path]] = None,
+    ) -> LoadedModel:
+        """Resolve a Registry model stage and optionally cache its ONNX binary locally for <2ms edge scoring."""
+        params: Dict[str, str] = {"model": model_name, "stage": stage}
+        pid = project_id or self.project_id
+        if pid:
+            params["project_id"] = pid
+        resolved = self._request("GET", "/api/v1/registry/resolve", params=params)
+
+        onnx_session = None
+        onnx_path: Optional[pathlib.Path] = None
+        if cache_local and resolved.get("onnx_download_url") and resolved.get("artifact_id"):
+            try:
+                import onnxruntime as ort
+
+                cdir = pathlib.Path(cache_dir) if cache_dir else (pathlib.Path.home() / ".autosage" / "cache")
+                cdir.mkdir(parents=True, exist_ok=True)
+                onnx_path = cdir / f"{resolved['artifact_id']}.onnx"
+                if not onnx_path.exists():
+                    resp = self._request_raw("GET", resolved["onnx_download_url"])
+                    onnx_path.write_bytes(resp.content)
+                onnx_session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+            except Exception:
+                onnx_session = None
+                onnx_path = None
+
+        return LoadedModel(self, resolved, onnx_session=onnx_session, onnx_path=onnx_path)
 
     def predict(
         self,
@@ -308,29 +677,26 @@ class AutoSageClient:
         self,
         deployment_id: str,
         images: Sequence[Union[str, pathlib.Path, bytes]],
-    ) -> Dict[str, Any]:
-        """Run vectorized PyTorch CNN micro-batch inference across up to 64 images."""
+    ) -> BatchPredictionResult:
+        """Run vectorized PyTorch CNN/YOLO micro-batch inference across up to 64 images."""
         if not self.api_key:
-            raise ValueError("api_key is required for vision deployment batch inference")
+            raise ValueError("api_key is required for vision batch inference")
         if not images:
-            raise ValueError("images must contain at least one image path or bytes payload")
-
-        multipart_files = []
+            raise ValueError("images must contain at least one image")
+        files_payload = []
         for idx, item in enumerate(images):
             if isinstance(item, (str, pathlib.Path)):
-                path = pathlib.Path(item)
-                raw_bytes = path.read_bytes()
-                fname = path.name
+                p = pathlib.Path(item)
+                files_payload.append(("files", (p.name, io.BytesIO(p.read_bytes()), "image/png")))
             else:
-                raw_bytes = bytes(item)
-                fname = f"image_{idx}.png"
-            multipart_files.append(("files", (fname, io.BytesIO(raw_bytes), "image/png")))
+                files_payload.append(("files", (f"image_{idx}.png", io.BytesIO(bytes(item)), "image/png")))
 
-        return self._request(
+        data = self._request(
             "POST",
             f"/api/v1/vision/predict/{deployment_id}/batch",
-            files=multipart_files,
+            files=files_payload,
         )
+        return BatchPredictionResult.from_dict(data)
 
     def predict_boxes(
         self,
@@ -339,7 +705,7 @@ class AutoSageClient:
         *,
         filename: Optional[str] = None,
     ) -> List[BoundingBox]:
-        """Run Object Detection inference and return predicted BoundingBox instances."""
+        """Convenience wrapper returning YOLO object detection bounding boxes (supports .label and ['label'])."""
         res = self.predict_image(deployment_id, image, filename=filename)
         return res.boxes
 
@@ -352,6 +718,7 @@ class AutoSageClient:
         temperature: float = 0.3,
         max_tokens: int = 512,
         project_id: Optional[str] = None,
+        project_tag: Optional[str] = None,
         redact_pii: bool = True,
         block_injections: bool = True,
         simulate_if_unconfigured: bool = False,
@@ -368,6 +735,7 @@ class AutoSageClient:
                 "temperature": temperature,
                 "max_tokens": max_tokens,
                 "project_id": pid,
+                "project_tag": project_tag,
                 "redact_pii": redact_pii,
                 "block_injections": block_injections,
                 "simulate_if_unconfigured": simulate_if_unconfigured,
@@ -377,6 +745,7 @@ class AutoSageClient:
     def openai_wrapper(self, provider: str = "openai") -> AutoSageOpenAIWrapper:
         """Return a drop-in OpenAI-compatible client (`wrapper.chat.completions.create(...)`)."""
         return AutoSageOpenAIWrapper(self, provider=provider)
+
     def log_feedback(
         self,
         deployment_id: str,
@@ -513,3 +882,6 @@ class AutoSageClient:
             raise ValueError("project_id is required")
         rows = self._request("GET", f"/api/v1/projects/{pid}/pipelines")
         return [PipelineExecutionResult.from_dict(r) for r in rows]
+
+
+UnifiedClient = AutoSageClient

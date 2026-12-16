@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import * as api from "@/lib/api";
 import { useAutoSage } from "@/lib/store";
+import { AlertChannelsCard } from "@/components/workspace/AlertChannelsCard";
 import {
   Sparkles, DollarSign, ShieldAlert, FlaskConical, Key, Play, Plus, Trash2, Loader2, CheckCircle2, AlertTriangle,
 } from "lucide-react";
@@ -19,6 +20,7 @@ export function LLMOpsPanel() {
   const [keyForm, setKeyForm] = useState({ provider: "openai", api_key: "", base_url: "", default_model: "" });
   const [chatProvider, setChatProvider] = useState("openai");
   const [chatModel, setChatModel] = useState("gpt-4o-mini");
+  const [chatTag, setChatTag] = useState("studio-playground");
   const [chatPrompt, setChatPrompt] = useState("Summarize model deployment readiness for email alice@acme.com");
   const [chatReply, setChatReply] = useState<any>(null);
   const [busyChat, setBusyChat] = useState(false);
@@ -110,6 +112,7 @@ export function LLMOpsPanel() {
         model: chatModel,
         messages: [{ role: "user", content: chatPrompt }],
         project_id: currentProjectId || undefined,
+        project_tag: chatTag.trim() || undefined,
         redact_pii: true,
         block_injections: true,
         simulate_if_unconfigured: false,
@@ -312,7 +315,7 @@ export function LLMOpsPanel() {
           {/* Gateway Playground */}
           <div className="bi-card p-4 space-y-3">
             <h3 className="text-xs font-semibold text-stone-800">Unified Gateway Proxy Playground (`/api/v1/llm/chat/completions`)</h3>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
               <select value={chatProvider} onChange={e => setChatProvider(e.target.value)} className="text-xs px-2 py-1.5 border border-stone-300 rounded bg-white">
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
@@ -320,7 +323,8 @@ export function LLMOpsPanel() {
                 <option value="groq">Groq</option>
                 <option value="ollama">Ollama</option>
               </select>
-              <input value={chatModel} onChange={e => setChatModel(e.target.value)} className="text-xs px-2 py-1.5 border border-stone-300 rounded font-mono" />
+              <input value={chatModel} onChange={e => setChatModel(e.target.value)} placeholder="Model" className="text-xs px-2 py-1.5 border border-stone-300 rounded font-mono" />
+              <input value={chatTag} onChange={e => setChatTag(e.target.value)} placeholder="project_tag (e.g. logistics-bot)" className="text-xs px-2 py-1.5 border border-stone-300 rounded font-mono" />
               <input value={chatPrompt} onChange={e => setChatPrompt(e.target.value)} className="md:col-span-2 text-xs px-2 py-1.5 border border-stone-300 rounded" />
             </div>
             <button onClick={handleGatewayTest} disabled={busyChat} className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5">
@@ -337,6 +341,25 @@ export function LLMOpsPanel() {
               </pre>
             )}
           </div>
+
+          {/* Cost Attribution by Tag */}
+          {Array.isArray(analytics?.by_tag) && analytics.by_tag.length > 0 && (
+            <div className="bi-card p-4 space-y-2">
+              <h3 className="text-xs font-semibold text-stone-800">FinOps Spend by Project Tag</h3>
+              <div className="flex flex-wrap gap-2">
+                {analytics.by_tag.map((t: any) => (
+                  <div key={t.project_tag} className="px-2.5 py-1.5 rounded border border-stone-200 bg-stone-50 text-xs font-mono flex items-center gap-2">
+                    <span className="font-semibold text-indigo-700">{t.project_tag}</span>
+                    <span className="text-stone-500">{t.calls} calls</span>
+                    <span className="text-stone-900 font-semibold">${Number(t.cost_usd || 0).toFixed(4)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Outbound Budget Alert Webhooks */}
+          <AlertChannelsCard projectId={currentProjectId || undefined} />
 
           {/* Trace Logs */}
           <div className="bi-card overflow-hidden">

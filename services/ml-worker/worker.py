@@ -63,6 +63,7 @@ async def process_job_payload(payload: dict) -> None:
             dl_epochs=int(payload.get("dl_epochs", 20)),
             enable_optuna=bool(payload.get("enable_optuna", False)),
             optuna_trials=int(payload.get("optuna_trials", 8)),
+            custom_config=payload.get("custom_config"),
         )
     elif job_type == "vision_train":
         await vision._execute_vision_training_job(
