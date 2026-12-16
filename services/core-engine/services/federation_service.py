@@ -1,0 +1,243 @@
+"""
+AutoSage Core Engine — Live Cross-DB Federation Engine (Phase C)
+Executes multi-source SQL joins across PostgreSQL, MySQL, SQLite, S3 Parquet, HTTP CSV,
+MongoDB, and Project Datasets inside an isolated DuckDB session via `ATTACH ... READ_ONLY`
+with automatic Arrow/Connector fallback and `sqlglot` AST security validation.
+"""
+
+import logging
+import pathlib
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+
+import duckdb
+import polars as pl
+
+from services import connector_service, visual_sql_service
+
+logger = logging.getLogger("autosage.federation")
+
+
+def _esc_sql_str(val: str) -> str:
+    return str(val).replace("'", "''")
+
+
+def _validate_table_ref_parts(table_name: str) -> List[str]:
+    raw = (table_name or "").strip().strip('"').strip("`")
+    if not raw:
+        raise ValueError("Table or collection name is required for connection node")
+    parts = [p.strip() for p in raw.split(".")]
+    if len(parts) > 2 or any(not visual_sql_service._SAFE_IDENT_RE.match(p) for p in parts):
+        raise ValueError(f"Unsafe or unsupported table identifier '{table_name}'")
+    return parts
+
+
+def _try_load_duckdb_extension(con: duckdb.DuckDBPyConnection, ext_name: str) -> bool:
+    try:
+        con.execute(f"LOAD {ext_name}")
+        return True
+    except Exception:
+        pass
+    try:
+        con.execute(f"INSTALL {ext_name}; LOAD {ext_name}")
+        return True
+    except Exception as e:
+        logger.debug(f"DuckDB extension '{ext_name}' unavailable offline ({e}); using Arrow fallback")
+        return False
+
+
+def _build_attach_dsn(connector_type: str, cfg: Dict[str, Any]) -> str:
+    uri = str(cfg.get("uri") or "").strip()
+    if uri:
+        return uri
+    if connector_type == "postgres":
+        host = cfg.get("host", "localhost")
+        port = int(cfg.get("port", 5432))
+        db = cfg.get("database", "postgres")
+        user = cfg.get("username", cfg.get("user", "postgres"))
+        pwd = cfg.get("password", "")
+        return f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
+    if connector_type == "mysql":
+        host = cfg.get("host", "localhost")
+        port = int(cfg.get("port", 3306))
+        db = cfg.get("database", "")
+        user = cfg.get("username", cfg.get("user", "root"))
+        pwd = cfg.get("password", "")
+        return f"host={host} user={user} password={pwd} port={port} database={db}"
+    raise ValueError(f"Unsupported ATTACH connector type: {connector_type}")
+
+
+def _describe_relation(con: duckdb.DuckDBPyConnection, rel_sql: str) -> List[str]:
+    rows = con.execute(f"DESCRIBE SELECT * FROM {rel_sql} LIMIT 0").fetchall()
+    return [str(r[0]) for r in rows]
+
+
+def _stage_via_connector_arrow(
+    con: duckdb.DuckDBPyConnection,
+    staging_name: str,
+    connector_type: str,
+    cfg: Dict[str, Any],
+    table_target: str,
+    source_row_limit: int,
+    mode_label: str,
+) -> Tuple[str, List[str], str]:
+    df = connector_service.snapshot_to_polars(connector_type, cfg, table_target, limit=source_row_limit)
+    con.register(staging_name, df)
+    return visual_sql_service._quote_ident(staging_name), list(df.columns), mode_label
+
+
+def _bind_connection_node(
+    con: duckdb.DuckDBPyConnection,
+    idx: int,
+    node_spec: Dict[str, Any],
+    source_row_limit: int,
+) -> Tuple[str, List[str], str]:
+    """
+    Attach a remote database/catalog directly in DuckDB (`ATTACH ... READ_ONLY`) when native
+    extensions are available, or stage safely as a bounded Arrow relation for NoSQL/offline sources.
+    Returns `(duckdb_relation_sql, column_names, execution_mode)`.
+    """
+    ctype = str(node_spec["connector_type"])
+    cfg = dict(node_spec.get("config") or {})
+    table_name = str(node_spec.get("table_name") or "").strip()
+    catalog_alias = f"fed_cat_{idx}"
+    staging_name = f"_fed_stage_{idx}"
+
+    if ctype == "mongodb":
+        target = table_name or str(cfg.get("collection") or "").strip()
+        if not target:
+            raise ValueError("MongoDB node requires collection name in table_name")
+        return _stage_via_connector_arrow(con, staging_name, "mongodb", cfg, target, source_row_limit, "mongo_arrow_federated")
+
+    if ctype == "sqlite":
+        parts = _validate_table_ref_parts(table_name)
+        db_path = connector_service._sqlite_path_from_config(cfg)
+        if db_path != ":memory:" and not pathlib.Path(db_path).exists():
+            raise ValueError(f"SQLite file not found: {db_path}")
+        if _try_load_duckdb_extension(con, "sqlite"):
+            try:
+                norm_path = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
+                con.execute(f"ATTACH '{_esc_sql_str(norm_path)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE SQLITE, READ_ONLY)")
+                rel_sql = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
+                cols = _describe_relation(con, rel_sql)
+                return rel_sql, cols, "duckdb_attach"
+            except Exception as e:
+                logger.warning(f"DuckDB SQLite ATTACH fallback triggered ({e})")
+        return _stage_via_connector_arrow(con, staging_name, "sqlite", cfg, parts[-1], source_row_limit, "arrow_fallback")
+
+    if ctype in ("postgres", "mysql"):
+        parts = _validate_table_ref_parts(table_name)
+        ext = "postgres" if ctype == "postgres" else "mysql"
+        duck_type = "POSTGRES" if ctype == "postgres" else "MYSQL"
+        if _try_load_duckdb_extension(con, ext):
+            try:
+                dsn = _build_attach_dsn(ctype, cfg)
+                con.execute(f"ATTACH '{_esc_sql_str(dsn)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE {duck_type}, READ_ONLY)")
+                rel_sql = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
+                cols = _describe_relation(con, rel_sql)
+                return rel_sql, cols, "duckdb_attach"
+            except Exception as e:
+                logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({e})")
+        safe_tbl = ".".join(parts)
+        return _stage_via_connector_arrow(con, staging_name, ctype, cfg, safe_tbl, source_row_limit, "arrow_fallback")
+
+    if ctype == "s3_parquet":
+        bucket, key = connector_service._parse_s3_location(cfg)
+        s3_uri = f"s3://{bucket}/{key}"
+        if _try_load_duckdb_extension(con, "httpfs"):
+            try:
+                region = _esc_sql_str(str(cfg.get("region") or "us-east-1"))
+                ak = _esc_sql_str(str(cfg.get("access_key") or ""))
+                sk = _esc_sql_str(str(cfg.get("secret_key") or ""))
+                ep_url = str(cfg.get("endpoint_url") or "").strip()
+                secret_parts = [f"TYPE S3", f"REGION '{region}'"]
+                if ak:
+                    secret_parts.append(f"KEY_ID '{ak}'")
+                if sk:
+                    secret_parts.append(f"SECRET '{sk}'")
+                if ep_url:
+                    parsed_ep = urlparse(ep_url)
+                    ep_host = parsed_ep.netloc or ep_url
+                    secret_parts.append(f"ENDPOINT '{_esc_sql_str(ep_host)}'")
+                    if parsed_ep.scheme == "http":
+                        secret_parts.append("USE_SSL false")
+                    secret_parts.append("URL_STYLE 'path'")
+                con.execute(f"CREATE OR REPLACE TEMP SECRET fed_s3_{idx} ({', '.join(secret_parts)})")
+                rel_sql = f"read_parquet('{_esc_sql_str(s3_uri)}')"
+                cols = _describe_relation(con, rel_sql)
+                return rel_sql, cols, "duckdb_attach"
+            except Exception as e:
+                logger.warning(f"DuckDB httpfs S3 fallback triggered ({e})")
+        return _stage_via_connector_arrow(con, staging_name, "s3_parquet", cfg, key, source_row_limit, "arrow_fallback")
+
+    if ctype == "http_csv":
+        url = str(cfg.get("url") or table_name or "").strip()
+        return _stage_via_connector_arrow(con, staging_name, "http_csv", cfg, url, source_row_limit, "arrow_fallback")
+
+    raise ValueError(f"Unsupported federated connector type: {ctype}")
+
+
+def execute_federated_join(
+    node_specs: List[Dict[str, Any]],
+    graph: Dict[str, Any],
+    *,
+    preview_limit: Optional[int] = None,
+    source_row_limit: int = 25000,
+) -> Dict[str, Any]:
+    """
+    Execute a live cross-DB federated join over mixed Project Datasets and saved external DataConnections.
+    Returns redacted `sql` (zero credentials), `execution_modes` per alias, `columns`, `rows`, `latency_ms`.
+    """
+    t0 = time.perf_counter()
+    table_schemas: Dict[str, List[str]] = {}
+    table_refs: Dict[str, str] = {}
+    execution_modes: Dict[str, str] = {}
+
+    with duckdb.connect() as con:
+        for idx, spec in enumerate(node_specs):
+            alias = spec["alias"]
+            if spec["kind"] == "dataset":
+                df: pl.DataFrame = spec["dataframe"]
+                stage_name = f"_fed_ds_{idx}"
+                con.register(stage_name, df)
+                table_schemas[alias] = list(df.columns)
+                table_refs[alias] = visual_sql_service._quote_ident(stage_name)
+                execution_modes[alias] = "parquet_dataset"
+            else:
+                rel_sql, cols, mode = _bind_connection_node(con, idx, spec, source_row_limit)
+                if not cols:
+                    raise ValueError(f"Connection table '{spec.get('table_name')}' returned zero columns or no rows")
+                table_schemas[alias] = cols
+                table_refs[alias] = rel_sql
+                execution_modes[alias] = mode
+
+        # Compile user-visible redacted SQL (alias-only) and internal executable federated SQL
+        display_sql, params, _ = visual_sql_service.compile_visual_join_sql(graph, table_schemas)
+        exec_sql, _, _ = visual_sql_service.compile_visual_join_sql(graph, table_schemas, table_refs=table_refs)
+
+        if preview_limit is not None:
+            exec_sql = f"{exec_sql} LIMIT {int(preview_limit)}"
+
+        try:
+            con.execute("SET allow_community_extensions = false")
+        except Exception:
+            pass
+
+        result_df = visual_sql_service._run_duckdb_polars(con, exec_sql, params)
+        col_names = list(result_df.columns)
+
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    rows = [
+        {col_names[i]: visual_sql_service._coerce_value(row[i]) for i in range(len(col_names))}
+        for row in result_df.head(preview_limit or 50).rows()
+    ]
+    return {
+        "sql": display_sql,
+        "columns": col_names,
+        "rows": rows,
+        "row_count": int(result_df.height),
+        "execution_modes": execution_modes,
+        "latency_ms": latency_ms,
+        "dataframe": result_df,
+    }
