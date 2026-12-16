@@ -123,6 +123,7 @@ def validate_safe_expression(
 def compile_visual_join_sql(
     graph: Dict[str, Any],
     table_schemas: Dict[str, List[str]],
+    table_refs: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, List[Any], List[str]]:
     """
     Compile a visual join graph into an AST-verified parameterized DuckDB SELECT statement.
@@ -158,8 +159,11 @@ def compile_visual_join_sql(
             node_selections[alias] = None
 
     # Validate edges & build JOIN chain
+    def _ref(a: str) -> str:
+        return (table_refs or {}).get(a) or _quote_ident(a)
+
     base_alias = alias_order[0]
-    from_clause = f"FROM {_quote_ident(base_alias)} AS {_quote_ident(base_alias)}"
+    from_clause = f"FROM {_ref(base_alias)} AS {_quote_ident(base_alias)}"
     joined_aliases: Set[str] = {base_alias}
     join_clauses: List[str] = []
 
@@ -194,7 +198,7 @@ def compile_visual_join_sql(
 
             if la in joined_aliases and ra not in joined_aliases:
                 join_clauses.append(
-                    f"{join_kw_map[jtype]} {_quote_ident(ra)} AS {_quote_ident(ra)} "
+                    f"{join_kw_map[jtype]} {_ref(ra)} AS {_quote_ident(ra)} "
                     f"ON CAST({_quote_ident(la)}.{_quote_ident(lk)} AS VARCHAR) = "
                     f"CAST({_quote_ident(ra)}.{_quote_ident(rk)} AS VARCHAR)"
                 )
@@ -204,7 +208,7 @@ def compile_visual_join_sql(
                 # Flip RIGHT/LEFT appropriately when edge drawn right-to-left
                 flipped = {"left": "right", "right": "left"}.get(jtype, jtype)
                 join_clauses.append(
-                    f"{join_kw_map[flipped]} {_quote_ident(la)} AS {_quote_ident(la)} "
+                    f"{join_kw_map[flipped]} {_ref(la)} AS {_quote_ident(la)} "
                     f"ON CAST({_quote_ident(la)}.{_quote_ident(lk)} AS VARCHAR) = "
                     f"CAST({_quote_ident(ra)}.{_quote_ident(rk)} AS VARCHAR)"
                 )
