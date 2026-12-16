@@ -368,3 +368,80 @@ def test_alembic_upgrade_head_0002(tmp_path):
     art_cols = {r[1] for r in conn.execute("PRAGMA table_info(model_artifacts)").fetchall()}
     assert {"params_json", "decision_threshold", "label_map_json"}.issubset(art_cols)
     conn.close()
+
+
+def test_alert_channel_ssrf_and_rbac_isolation(isolated_env):
+    """Alert channels block SSRF private/loopback/metadata targets and enforce tenant & viewer RBAC."""
+    http_client, _, _, _ = isolated_env
+
+    # Register Org A admin
+    org_a = http_client.post(
+        "/api/v1/auth/register",
+        json={"email": "admin-a@zedda.dev", "password": "Password123!", "org_name": "Org A"},
+    ).json()
+    hdr_a = {"Authorization": f"Bearer {org_a['access_token']}"}
+
+    # SSRF targets MUST be rejected with 400
+    for evil_url in (
+        "http://127.0.0.1:8000/internal",
+        "http://localhost:3000/hook",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "http://10.0.0.5:8080/webhook",
+    ):
+        r = http_client.post(
+            "/api/v1/alerts/channels",
+            headers=hdr_a,
+            json={"name": "SSRF Probe", "channel_type": "webhook", "webhook_url": evil_url},
+        )
+        assert r.status_code == 400, f"SSRF URL '{evil_url}' should fail with 400, got {r.status_code}"
+
+    # Create valid channel in Org A + an unowned local channel
+    local_ch = http_client.post(
+        "/api/v1/alerts/channels",
+        json={"name": "Local Dev", "channel_type": "slack", "webhook_url": "https://hooks.slack.com/services/T0/B0/LOC"},
+    )
+    assert local_ch.status_code == 200, local_ch.text
+    local_id = local_ch.json()["id"]
+
+    org_a_ch = http_client.post(
+        "/api/v1/alerts/channels",
+        headers=hdr_a,
+        json={"name": "Org A Hook", "channel_type": "slack", "webhook_url": "https://hooks.slack.com/services/T1/B1/ORGA"},
+    )
+    assert org_a_ch.status_code == 200, org_a_ch.text
+    org_a_ch_id = org_a_ch.json()["id"]
+
+    # Invite a read-only viewer into Org A -> cannot create, test, or delete org-wide or project channels
+    inv = http_client.post(
+        "/api/v1/auth/orgs/invite",
+        headers=hdr_a,
+        json={"email": "viewer-a@zedda.dev", "password": "Password123!", "role": "viewer"},
+    )
+    assert inv.status_code in (200, 201), inv.text
+    v_login = http_client.post(
+        "/api/v1/auth/login",
+        json={"email": "viewer-a@zedda.dev", "password": "Password123!"},
+    ).json()
+    hdr_viewer = {"Authorization": f"Bearer {v_login['access_token']}"}
+
+    assert http_client.post(
+        "/api/v1/alerts/channels",
+        headers=hdr_viewer,
+        json={"name": "Viewer Hook", "channel_type": "slack", "webhook_url": "https://hooks.slack.com/services/T1/B1/V"},
+    ).status_code == 403
+    assert http_client.post(f"/api/v1/alerts/channels/{org_a_ch_id}/test", headers=hdr_viewer).status_code == 403
+    assert http_client.delete(f"/api/v1/alerts/channels/{org_a_ch_id}", headers=hdr_viewer).status_code == 403
+
+    # Register Org B admin -> cannot list, test, or delete Org A's OR unowned local channels
+    org_b = http_client.post(
+        "/api/v1/auth/register",
+        json={"email": "admin-b@zedda.dev", "password": "Password123!", "org_name": "Org B"},
+    ).json()
+    hdr_b = {"Authorization": f"Bearer {org_b['access_token']}"}
+
+    b_list = http_client.get("/api/v1/alerts/channels", headers=hdr_b).json()
+    assert b_list == []
+    assert http_client.delete(f"/api/v1/alerts/channels/{org_a_ch_id}", headers=hdr_b).status_code == 403
+    assert http_client.delete(f"/api/v1/alerts/channels/{local_id}", headers=hdr_b).status_code == 403
+

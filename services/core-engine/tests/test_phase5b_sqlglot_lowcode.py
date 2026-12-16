@@ -267,3 +267,54 @@ def test_custom_training_config_mlp_threshold_and_serving_post_processing(isolat
     )
     assert batch.status_code == 200
     assert all(item["prediction"] == "Safe" for item in batch.json()["predictions"])
+
+
+def test_custom_training_config_regression_overrides(isolated_env):
+    """Regression Low-Code lgbm_params/xgb_params/mlp_hidden_dims overrides must not fail with duplicate kwargs."""
+    http_client, _, _, _ = isolated_env
+    proj = http_client.post("/api/v1/projects", json={"name": "LowCode Regression"}).json()
+    pid = proj["id"]
+
+    csv_lines = ["x1,x2,y"]
+    for i in range(40):
+        x1 = float(i)
+        x2 = float((i * 2) % 9)
+        y = round(2.5 * x1 - 1.2 * x2 + 4.0, 2)
+        csv_lines.append(f"{x1},{x2},{y}")
+    did = http_client.post(
+        "/api/v1/datasets/upload",
+        data={"project_id": pid},
+        files={"file": ("reg.csv", ("\n".join(csv_lines) + "\n").encode("utf-8"), "text/csv")},
+    ).json()["id"]
+
+    tr = http_client.post(
+        f"/api/v1/training/{pid}/run",
+        json={
+            "dataset_id": did,
+            "target_column": "y",
+            "problem_type": "regression",
+            "test_size": 0.2,
+            "cv_folds": 2,
+            "include_neural_network": True,
+            "dl_epochs": 5,
+            "custom_config": {
+                "mlp_hidden_dims": [32, 16],
+                "mlp_dropout": 0.1,
+                "mlp_learning_rate": 0.004,
+                "lgbm_params": {"n_estimators": 32, "learning_rate": 0.08, "max_depth": 4},
+                "xgb_params": {"n_estimators": 30, "learning_rate": 0.09, "max_depth": 4},
+            },
+        },
+    )
+    assert tr.status_code == 202, tr.text
+    run_data = wait_for_training_run(http_client, tr.json()["id"])
+    assert run_data["status"] == "completed", run_data
+
+    by_alg = {m["algorithm"]: m for m in run_data["models"]}
+    assert by_alg["LightGBM"]["status"] == "trained"
+    assert by_alg["LightGBM"]["params"]["n_estimators"] == 32
+    assert by_alg["XGBoost"]["status"] == "trained"
+    assert by_alg["XGBoost"]["params"]["n_estimators"] == 30
+    assert by_alg["PyTorch Tabular MLP"]["status"] == "trained"
+    assert by_alg["PyTorch Tabular MLP"]["params"]["hidden_dims"] == [32, 16]
+

@@ -198,6 +198,7 @@ def _tune_classifier_with_optuna(
             learning_rate=bp["learning_rate"],
             num_leaves=bp["num_leaves"],
             max_depth=bp["max_depth"],
+            class_weight=cw,
             random_state=42,
             verbosity=-1,
             force_row_wise=True,
@@ -239,26 +240,33 @@ def _tune_regressor_with_optuna(
     cv_folds: int,
     n_trials: int,
     dl_epochs: int,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Dict[str, Any]]:
+    cfg = custom_config or {}
+    ss = cfg.get("optuna_search_space") or {}
+    n_est_rng = _bounded_range(ss, "n_estimators", 15, 80, 5, 300, as_int=True)
+    lr_rng = _bounded_range(ss, "learning_rate", 0.03, 0.25, 0.005, 0.5)
+    depth_rng = _bounded_range(ss, "max_depth", 3, 8, 2, 14, as_int=True)
+
     n_splits = max(2, min(cv_folds, len(X_train)))
     kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
 
     def objective(trial: optuna.Trial) -> float:
         if name == "LightGBM":
             est = lgb.LGBMRegressor(
-                n_estimators=trial.suggest_int("n_estimators", 15, 80),
-                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
+                n_estimators=trial.suggest_int("n_estimators", *n_est_rng),
+                learning_rate=trial.suggest_float("learning_rate", *lr_rng, log=True),
                 num_leaves=trial.suggest_int("num_leaves", 7, 48),
-                max_depth=trial.suggest_int("max_depth", 3, 8),
+                max_depth=trial.suggest_int("max_depth", *depth_rng),
                 random_state=42,
                 verbosity=-1,
                 n_jobs=1,
             )
         elif name == "XGBoost":
             est = xgb.XGBRegressor(
-                n_estimators=trial.suggest_int("n_estimators", 15, 80),
-                learning_rate=trial.suggest_float("learning_rate", 0.03, 0.25, log=True),
-                max_depth=trial.suggest_int("max_depth", 2, 7),
+                n_estimators=trial.suggest_int("n_estimators", *n_est_rng),
+                learning_rate=trial.suggest_float("learning_rate", *lr_rng, log=True),
+                max_depth=trial.suggest_int("max_depth", max(2, depth_rng[0]), min(12, depth_rng[1])),
                 subsample=trial.suggest_float("subsample", 0.7, 1.0),
                 random_state=42,
                 verbosity=0,
@@ -606,6 +614,36 @@ def _train_classifiers(
     return results
 
 
+def _extract_applied_params(
+    name: str,
+    fitted_model: Any,
+    cv_folds: int,
+    optuna_info: Optional[Dict[str, Any]],
+    cfg: Dict[str, Any],
+    *,
+    is_binary: bool = False,
+    threshold: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Build persisted parameter metadata across classifiers and regressors uniformly."""
+    base = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
+    extra: Dict[str, Any] = {}
+    if isinstance(fitted_model, (PyTorchTabularClassifier, PyTorchTabularRegressor)):
+        extra = {
+            "hidden_dims": list(getattr(fitted_model, "hidden_dims", [])),
+            "dropout": getattr(fitted_model, "dropout", None),
+            "lr": getattr(fitted_model, "lr", None),
+        }
+    elif name == "LightGBM" and cfg.get("lgbm_params") and not optuna_info:
+        extra = dict(cfg["lgbm_params"])
+    elif name == "XGBoost" and cfg.get("xgb_params") and not optuna_info:
+        extra = dict(cfg["xgb_params"])
+    if is_binary and threshold is not None:
+        extra["decision_threshold"] = float(threshold)
+    if cfg.get("class_weight_balanced"):
+        extra["class_weight_balanced"] = True
+    return {**base, **extra}
+
+
 def _evaluate_classifier(
     name, pipeline, X_train, X_test, y_train, y_test,
     cv_folds, is_binary, avg_strategy, project_id="",
@@ -666,17 +704,9 @@ def _evaluate_classifier(
         fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
         training_history = getattr(fitted_model, "history_", None)
 
-        mlflow_params = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
-        applied_params = {
-            **mlflow_params,
-            **(
-                {"hidden_dims": list(getattr(fitted_model, "hidden_dims", [])), "dropout": getattr(fitted_model, "dropout", None), "lr": getattr(fitted_model, "lr", None)}
-                if isinstance(fitted_model, PyTorchTabularClassifier)
-                else {}
-            ),
-            **({"decision_threshold": float(threshold)} if is_binary and threshold is not None else {}),
-            **({"class_weight_balanced": True} if cfg.get("class_weight_balanced") else {}),
-        }
+        applied_params = _extract_applied_params(
+            name, fitted_model, cv_folds, optuna_info, cfg, is_binary=is_binary, threshold=threshold,
+        )
         mlflow_run_id = _log_model_to_mlflow(
             project_id, name, "classification", {**metrics, "cv_score": round(cv_mean, 4)}, applied_params, pipeline
         )
@@ -727,19 +757,22 @@ def _train_regressors(
     mlp_drop = float(cfg.get("mlp_dropout")) if cfg.get("mlp_dropout") is not None else 0.15
     mlp_lr = float(cfg.get("mlp_learning_rate")) if cfg.get("mlp_learning_rate") is not None else 0.003
 
+    lgbm_kwargs = {
+        "n_estimators": 25, "learning_rate": 0.1, "random_state": 42, "verbosity": -1, "n_jobs": -1,
+        **lgbm_ov,
+    }
+    xgb_kwargs = {
+        "n_estimators": 25, "learning_rate": 0.1, "random_state": 42, "verbosity": 0, "n_jobs": -1,
+        **xgb_ov,
+    }
+
     candidates = {
         "Linear Regression": LinearRegression(),
         "Ridge Regression": Ridge(alpha=1.0),
         "Lasso Regression": Lasso(alpha=0.1, max_iter=1000),
         "Random Forest": RandomForestRegressor(n_estimators=25, random_state=42, n_jobs=-1),
-        "LightGBM": lgb.LGBMRegressor(
-            n_estimators=25, learning_rate=0.1, random_state=42, verbosity=-1, n_jobs=-1,
-            **lgbm_ov,
-        ),
-        "XGBoost": xgb.XGBRegressor(
-            n_estimators=25, learning_rate=0.1, random_state=42, verbosity=0, n_jobs=-1,
-            **xgb_ov,
-        ),
+        "LightGBM": lgb.LGBMRegressor(**lgbm_kwargs),
+        "XGBoost": xgb.XGBRegressor(**xgb_kwargs),
         "Decision Tree": DecisionTreeRegressor(random_state=42, max_depth=6),
     }
     if include_neural_network:
@@ -757,7 +790,7 @@ def _train_regressors(
             if tunable in candidates:
                 try:
                     best_est, meta = _tune_regressor_with_optuna(
-                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs
+                        tunable, preprocessor, X_train, y_train, cv_folds, optuna_trials, dl_epochs, custom_config=cfg
                     )
                     candidates[tunable] = best_est
                     optuna_meta[tunable] = meta
@@ -773,6 +806,7 @@ def _train_regressors(
         result = _evaluate_regressor(
             name, pipeline, X_train, X_test, y_train, y_test, cv_folds, project_id,
             optuna_info=optuna_meta.get(name),
+            custom_config=cfg,
         )
         results.append(result)
 
@@ -782,8 +816,10 @@ def _train_regressors(
 def _evaluate_regressor(
     name, pipeline, X_train, X_test, y_train, y_test, cv_folds, project_id="",
     optuna_info: Optional[Dict[str, Any]] = None,
+    custom_config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     model_id = str(uuid.uuid4())
+    cfg = custom_config or {}
     try:
         t0 = time.time()
         pipeline.fit(X_train, y_train)
@@ -820,9 +856,9 @@ def _evaluate_regressor(
         fitted_model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
         training_history = getattr(fitted_model, "history_", None)
 
-        mlflow_params = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
+        applied_params = _extract_applied_params(name, fitted_model, cv_folds, optuna_info, cfg)
         mlflow_run_id = _log_model_to_mlflow(
-            project_id, name, "regression", {**metrics, "cv_score": round(cv_mean, 4)}, mlflow_params, pipeline
+            project_id, name, "regression", {**metrics, "cv_score": round(cv_mean, 4)}, applied_params, pipeline
         )
 
         return {
@@ -843,6 +879,7 @@ def _evaluate_regressor(
             "isUnderfit": is_underfit,
             "trainingHistory": training_history,
             "optunaParams": optuna_info,
+            "params": applied_params,
             "mlflowRunId": mlflow_run_id,
             "pipelineBytes": pipeline_bytes,
         }

@@ -358,7 +358,12 @@ class LoadedModel:
         feed: Dict[str, Any] = {}
         cols = self.feature_columns or list(inputs.keys())
 
-        if len(sess_inputs) == 1 and len(sess_inputs[0].shape) >= 2 and (sess_inputs[0].shape[1] in (None, len(cols)) or len(cols) > 1):
+        if (
+            len(sess_inputs) == 1
+            and "string" not in str(sess_inputs[0].type).lower()
+            and len(sess_inputs[0].shape) >= 2
+            and (sess_inputs[0].shape[1] in (None, len(cols)) or len(cols) > 1)
+        ):
             vec = []
             for c in cols:
                 v = inputs.get(c, 0.0)

@@ -4,7 +4,9 @@ Formats and delivers Slack, Discord, and generic JSON alerts on drift spikes,
 auto-retrain failures, and LLM monthly budget threshold breaches.
 """
 
+import ipaddress
 import logging
+import socket
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -17,12 +19,51 @@ from services import auth_service
 
 logger = logging.getLogger("autosage.alerts")
 
+_BLOCKED_WEBHOOK_HOSTS = {"localhost", "localhost.localdomain", "metadata.google.internal"}
+
+
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _is_disallowed_ip(ip_str: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        elif addr in _NAT64_PREFIX:
+            addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
 
 def validate_webhook_url(url: str) -> str:
     clean = (url or "").strip()
     parsed = urlparse(clean)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
+    if parsed.scheme not in ("http", "https") or not parsed.netloc or not hostname:
         raise ValueError("Webhook URL must be a valid http:// or https:// endpoint")
+    if hostname in _BLOCKED_WEBHOOK_HOSTS or hostname.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("Webhook URL cannot target internal or loopback hosts")
+    if _is_disallowed_ip(hostname):
+        raise ValueError("Webhook URL cannot target private, loopback, or link-local IP ranges")
+    # Resolve hostname if possible and reject internal DNS answers (non-fatal if offline/unresolvable).
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+        for info in infos:
+            ip = info[4][0].split("%", 1)[0]
+            if _is_disallowed_ip(ip):
+                raise ValueError("Webhook URL resolves to a private or internal IP address")
+    except OSError:
+        pass
     return clean
 
 
@@ -135,7 +176,7 @@ async def dispatch_alerts(
     """Query matching enabled AlertChannels for (org_id, project_id, event) and dispatch asynchronously."""
     stmt = select(AlertChannel).where(AlertChannel.enabled.is_(True))
     if org_id is not None:
-        stmt = stmt.where((AlertChannel.org_id == org_id) | (AlertChannel.org_id.is_(None)))
+        stmt = stmt.where(AlertChannel.org_id == org_id)
     else:
         stmt = stmt.where(AlertChannel.org_id.is_(None))
 

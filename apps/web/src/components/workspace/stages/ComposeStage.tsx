@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
-import { Layers, Plus, Loader2, Sparkles, X, Code2 } from "lucide-react";
+import { Layers, Plus, Sparkles, X, Code2 } from "lucide-react";
 import type { FeatureStep, FeatureOp } from "@/lib/types";
 import { toast } from "sonner";
 
