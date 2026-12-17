@@ -833,3 +833,11 @@ class OnlineFeatureViewCreateRequest(BaseModel):
 class DeploymentFeatureBindRequest(BaseModel):
     feature_view_id: Optional[str] = None
     entity_key_column: Optional[str] = None
+
+
+class StudioChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000)
+    context: Dict[str, Any] = Field(default_factory=dict)
+    history: List[Dict[str, Any]] = Field(default_factory=list)
+    provider: Optional[str] = None
+    model: Optional[str] = None
