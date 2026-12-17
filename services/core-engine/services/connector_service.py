@@ -12,7 +12,6 @@ import time
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
 
-import boto3
 import httpx
 import pandas as pd
 import polars as pl
@@ -211,6 +210,8 @@ def _parse_s3_location(config: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _fetch_s3_bytes(config: Dict[str, Any]) -> bytes:
+    import boto3
+
     bucket, key = _parse_s3_location(config)
     kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
     if config.get("endpoint_url"):
@@ -237,6 +238,8 @@ def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, An
             finally:
                 conn.close()
         elif connector_type == "s3_parquet":
+            import boto3
+
             bucket, key = _parse_s3_location(config)
             kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
             if config.get("endpoint_url"):

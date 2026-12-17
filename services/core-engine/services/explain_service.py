@@ -9,7 +9,6 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-import shap
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import (
     average_precision_score,
@@ -132,9 +131,11 @@ def compute_explainability(
         except Exception as e:
             logger.warning(f"Permutation importance skipped for {model_id}: {e}")
 
-    # 3. Real SHAP Summary (TreeExplainer / LinearExplainer)
+    # 3. Real SHAP Summary (TreeExplainer / LinearExplainer; skips gracefully if optional `shap` not installed)
     shap_summary: List[Dict[str, Any]] = []
     try:
+        import shap
+
         X_shap = X_eval_proc[:min(60, len(X_eval_proc))]
         shap_vals = None
         if hasattr(model, "tree_") or hasattr(model, "estimators_") or hasattr(model, "get_booster") or hasattr(model, "booster_"):

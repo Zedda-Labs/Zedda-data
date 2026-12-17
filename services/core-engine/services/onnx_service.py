@@ -9,7 +9,6 @@ import zipfile
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-import torch
 
 
 def export_sklearn_or_pytorch_tabular_to_onnx(
@@ -26,9 +25,10 @@ def export_sklearn_or_pytorch_tabular_to_onnx(
     model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else pipeline
     preprocessor = pipeline.named_steps.get("preprocessor") if hasattr(pipeline, "named_steps") else None
 
-    from services.dl_service import _BasePyTorchTabular
+    is_pytorch_tabular = type(model).__name__ in ("PyTorchTabularClassifier", "PyTorchTabularRegressor")
+    if is_pytorch_tabular:
+        import torch
 
-    if isinstance(model, _BasePyTorchTabular):
         in_features = int(getattr(model, "n_features_in_", len(feature_columns) or 1))
         dummy_input = torch.zeros((1, in_features), dtype=torch.float32)
         net = model.model_.cpu().eval()
@@ -91,6 +91,8 @@ def export_sklearn_or_pytorch_tabular_to_onnx(
 
 def export_vision_model_to_onnx(loaded_ckpt: Dict[str, Any]) -> bytes:
     """Export CompactVisionCNN, ResNet18, MobileNetV3, or CompactYOLODetector to ONNX."""
+    import torch
+
     model = loaded_ckpt["model"].cpu().eval()
     image_size = int(loaded_ckpt.get("image_size", 48))
     dummy_input = torch.zeros((1, 3, image_size, image_size), dtype=torch.float32)

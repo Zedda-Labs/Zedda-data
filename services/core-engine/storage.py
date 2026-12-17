@@ -10,13 +10,11 @@ with zero delay or blocking timeouts.
 import os
 import io
 import pathlib
-import boto3
-from botocore.exceptions import ClientError, EndpointConnectionError, BotoCoreError
-from botocore.config import Config
 from config import settings
 import logging
 
 logger = logging.getLogger(__name__)
+
 
 def _get_local_storage_dir() -> pathlib.Path:
     """Resolve and ensure local fallback storage directory from current settings."""
@@ -24,22 +22,28 @@ def _get_local_storage_dir() -> pathlib.Path:
     local_dir.mkdir(parents=True, exist_ok=True)
     return local_dir
 
-# Boto3 config with 0.5s connection timeout to avoid blocking server startup
-FAST_BOTO_CONFIG = Config(
-    connect_timeout=0.5,
-    read_timeout=1.5,
-    retries={"max_attempts": 1},
-    signature_version="s3v4",
-)
+
+def _get_boto_config():
+    """Return a lazily constructed botocore Config with 0.5s connection timeout."""
+    from botocore.config import Config
+
+    return Config(
+        connect_timeout=0.5,
+        read_timeout=1.5,
+        retries={"max_attempts": 1},
+        signature_version="s3v4",
+    )
 
 
 def _get_s3_client():
     """Create a boto3 S3 client with fast timeout settings."""
+    import boto3
+
     kwargs = {
         "aws_access_key_id": settings.S3_ACCESS_KEY,
         "aws_secret_access_key": settings.S3_SECRET_KEY,
         "region_name": settings.S3_REGION,
-        "config": FAST_BOTO_CONFIG,
+        "config": _get_boto_config(),
     }
     if settings.S3_ENDPOINT_URL:
         kwargs["endpoint_url"] = settings.S3_ENDPOINT_URL
@@ -57,6 +61,8 @@ def ensure_buckets_exist():
         logger.info("S3_ENDPOINT_URL unset — using local disk storage")
         return
     try:
+        from botocore.exceptions import ClientError
+
         client = _get_s3_client()
         for bucket in [settings.S3_BUCKET_DATASETS, settings.S3_BUCKET_MODELS]:
             try:
@@ -91,7 +97,7 @@ def upload_file(
             )
             logger.info(f"Uploaded object to S3: s3://{bucket}/{object_key}")
             return object_key
-        except (EndpointConnectionError, BotoCoreError, Exception):
+        except Exception:
             pass
 
     local_path = _get_local_storage_dir() / bucket / object_key
@@ -111,7 +117,7 @@ def download_file(bucket: str, object_key: str) -> bytes:
             client = _get_s3_client()
             response = client.get_object(Bucket=bucket, Key=object_key)
             return response["Body"].read()
-        except (EndpointConnectionError, BotoCoreError, Exception):
+        except Exception:
             pass
 
     local_path = _get_local_storage_dir() / bucket / object_key

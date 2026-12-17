@@ -11,7 +11,6 @@ import sys
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
-import sklearn
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,6 +83,8 @@ async def invalidate_cache_entry(db: AsyncSession, cache_key: str) -> None:
 
 def collect_env_snapshot(extra_params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Capture ClearML-style execution environment & package telemetry cleanly."""
+    import sklearn
+
     snap: Dict[str, Any] = {
         "python": sys.version.split()[0],
         "platform": platform.platform(terse=True),

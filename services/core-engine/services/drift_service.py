@@ -10,7 +10,6 @@ from typing import Dict, Any, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from scipy.stats import ks_2samp
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +110,8 @@ def _compute_ks(baseline: List[float], current: List[float]) -> Tuple[float, flo
     if len(b_arr) < 5 or len(c_arr) < 5:
         return 0.0, 1.0
     try:
+        from scipy.stats import ks_2samp
+
         res = ks_2samp(b_arr, c_arr)
         stat = float(res.statistic)
         pval = float(res.pvalue)
