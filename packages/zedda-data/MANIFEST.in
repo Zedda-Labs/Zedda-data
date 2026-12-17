@@ -1,0 +1,5 @@
+include README.md
+recursive-include zedda_data/_web_dist *
+recursive-include zedda_data/_engine *
+recursive-include autosage *.py
+global-exclude __pycache__ *.py[cod] *.db *.sqlite* .DS_Store
