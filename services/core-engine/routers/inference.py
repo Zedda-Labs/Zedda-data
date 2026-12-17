@@ -52,7 +52,7 @@ from schemas import (
     DeploymentFeatureBindRequest,
 )
 from routers.projects import build_curl_example
-from services import auth_service, feature_store_service, ml_service, drift_service, quota_service
+from services import auth_service, feature_store_service, drift_service, quota_service
 from config import settings
 import storage as s3
 
@@ -69,6 +69,8 @@ def _get_cached_pipeline(storage_key: str):
         if storage_key in _MODEL_CACHE:
             _MODEL_CACHE.move_to_end(storage_key)
             return _MODEL_CACHE[storage_key]
+
+    from services import ml_service
 
     pipeline_bytes = s3.download_file(settings.S3_BUCKET_MODELS, storage_key)
     pipeline = ml_service.deserialize_pipeline(pipeline_bytes)

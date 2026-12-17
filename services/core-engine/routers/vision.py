@@ -30,7 +30,7 @@ from models.orm_models import (
 )
 from routers.training import _ACTIVE_TASKS, _TRAIN_EXECUTOR, _serialize_training_run, _try_enqueue_redis_job
 from schemas import VisionTrainRequest
-from services import auth_service, cv_service, quota_service
+from services import auth_service, quota_service
 import storage as s3
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,8 @@ def _get_cached_vision_model(storage_key: str) -> dict:
         if storage_key in _VISION_CACHE:
             _VISION_CACHE.move_to_end(storage_key)
             return _VISION_CACHE[storage_key]
+
+    from services import cv_service
 
     ckpt_bytes = s3.download_file(settings.S3_BUCKET_MODELS, storage_key)
     loaded = cv_service.load_vision_checkpoint(ckpt_bytes)
@@ -67,6 +69,8 @@ async def _persist_vision_dataset(
     task_type: Optional[str] = None,
 ) -> dict:
     try:
+        from services import cv_service
+
         vision_profile = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes, task_type)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -160,6 +164,8 @@ async def create_sample_vision_dataset(
     project = await db.get(Project, project_id)
     auth_service.enforce_project_access(project, user, require_write=True)
 
+    from services import cv_service
+
     if task_type == "object_detection":
         bounded = max(8, min(int(samples_per_class) * 2, 48))
         zip_bytes = await asyncio.to_thread(cv_service.generate_synthetic_detection_zip, bounded, 64)
@@ -200,6 +206,8 @@ async def preview_vision_dataset(
     if dataset.profile_json and dataset.profile_json.get("thumbnails"):
         return dataset.profile_json
 
+    from services import cv_service
+
     zip_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_DATASETS, dataset.storage_key)
     prof = await asyncio.to_thread(cv_service.profile_vision_zip, zip_bytes)
     dataset.profile_json = prof
@@ -229,6 +237,8 @@ async def _execute_vision_training_job(
 
             run.status = "running"
             await db.commit()
+
+            from services import cv_service
 
             zip_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_DATASETS, dataset.storage_key)
             loop = asyncio.get_running_loop()
@@ -432,6 +442,8 @@ async def predict_vision(
         raise HTTPException(status_code=422, detail="Provide an image file upload or JSON {'image_base64': '...'}")
 
     try:
+        from services import cv_service
+
         loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
         pred_res = await asyncio.to_thread(cv_service.predict_vision_bytes, loaded, image_bytes)
     except Exception as e:
@@ -510,6 +522,8 @@ async def predict_vision_batch(
         )
 
     try:
+        from services import cv_service
+
         loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
         batch_res = await asyncio.to_thread(
             cv_service.predict_vision_batch,

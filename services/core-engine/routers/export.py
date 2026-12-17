@@ -15,7 +15,7 @@ from config import settings
 from database import get_db
 from models.orm_models import Project, Dataset, TrainingRun, ModelArtifact, User
 from services.code_export_service import generate_python_script
-from services import auth_service, cv_service, ml_service, onnx_service
+from services import auth_service
 import storage as s3
 
 router = APIRouter(prefix="/api/v1/export", tags=["Export"])
@@ -131,6 +131,8 @@ async def export_model_onnx(
     else:
         auth_service.enforce_project_access(project, user, require_write=False)
 
+    from services import onnx_service
+
     # Check cached ONNX bytes first
     onnx_bytes: Optional[bytes] = None
     if artifact.onnx_storage_key:
@@ -143,9 +145,13 @@ async def export_model_onnx(
         raw_model_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key)
         try:
             if artifact.artifact_format == "torch_state" or artifact.problem_type == "vision":
+                from services import cv_service
+
                 loaded = await asyncio.to_thread(cv_service.load_vision_checkpoint, raw_model_bytes)
                 onnx_bytes = await asyncio.to_thread(onnx_service.export_vision_model_to_onnx, loaded)
             else:
+                from services import ml_service
+
                 pipeline = await asyncio.to_thread(ml_service.deserialize_pipeline, raw_model_bytes)
                 onnx_bytes = await asyncio.to_thread(
                     onnx_service.export_sklearn_or_pytorch_tabular_to_onnx,
