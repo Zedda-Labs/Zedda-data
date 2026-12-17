@@ -665,7 +665,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       if (healthy) {
         await get().log("info", "system", "AutoSage Core Engine connected — FastAPI backend online");
       } else {
-        await get().log("warn", "system", "Backend not reachable at " + (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000") + ". Start the core-engine server.");
+        const apiTarget = api.getApiBase() || (typeof window !== "undefined" ? window.location.origin : "http://localhost:8000");
+        await get().log("warn", "system", "Backend not reachable at " + apiTarget + ". Start the core-engine server.");
       }
     } catch (e: any) {
       set({ backendReady: false, backendError: e?.message || "Backend connection failed" });
@@ -2064,9 +2065,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
       const existingMessages = (get().chatMessages[pid] || []).slice(-10);
 
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
+      const authToken = api.getAuthToken();
+      if (authToken) authHeaders.Authorization = `Bearer ${authToken}`;
+
+      const response = await fetch(`${api.getApiBase()}/api/v1/llm/studio-chat`, {
+        method: "POST",
+        headers: authHeaders,
         body: JSON.stringify({
           question,
           context,

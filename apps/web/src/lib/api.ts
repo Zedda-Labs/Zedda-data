@@ -11,9 +11,17 @@ import type {
   VisualJoinCompileRequest,
 } from "./types";
 
-const API_BASE = (
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"
-).replace(/\/$/, "");
+export function getApiBase(): string {
+  if (process.env.NEXT_PUBLIC_EMBEDDED_UI === "1") {
+    return "";
+  }
+  const configured = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/$/, "");
+  if (configured && configured !== "__SAME_ORIGIN__") return configured;
+  if (typeof window !== "undefined") {
+    return window.location.port === "3000" ? "http://localhost:8000" : "";
+  }
+  return "http://localhost:8000";
+}
 
 const TOKEN_STORAGE_KEY = "autosage_access_token";
 
@@ -42,7 +50,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const token = getAuthToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const res = await fetch(`${getApiBase()}${path}`, { ...init, headers });
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -60,7 +68,7 @@ export async function checkBackendHealth(): Promise<boolean> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`${API_BASE}/health`, { signal: controller.signal });
+    const res = await fetch(`${getApiBase()}/health`, { signal: controller.signal });
     clearTimeout(timer);
     if (!res.ok) return false;
     const data = await res.json();
@@ -469,7 +477,7 @@ export async function exportPythonScript(projectId: string): Promise<Blob> {
   const token = getAuthToken();
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/v1/export/projects/${encodeURIComponent(projectId)}/python`, { headers });
+  const res = await fetch(`${getApiBase()}/api/v1/export/projects/${encodeURIComponent(projectId)}/python`, { headers });
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -488,7 +496,7 @@ export async function exportModelOnnx(artifactId: string, bundle = false): Promi
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(
-    `${API_BASE}/api/v1/export/models/${encodeURIComponent(artifactId)}/onnx?bundle=${bundle ? "true" : "false"}`,
+    `${getApiBase()}/api/v1/export/models/${encodeURIComponent(artifactId)}/onnx?bundle=${bundle ? "true" : "false"}`,
     { headers }
   );
   if (!res.ok) {
