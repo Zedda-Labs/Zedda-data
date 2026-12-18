@@ -5,6 +5,7 @@ AutoSage Core Engine — LLM Ops Gateway, Cost Intelligence, AI Security & Promp
 import csv
 import io
 import json
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -30,6 +31,7 @@ from schemas import (
     LLMEvalRunRequest,
     OrgLLMBudgetUpdateRequest,
     OrgProviderKeyRequest,
+    StudioChatRequest,
 )
 from services import (
     ai_security_service,
@@ -42,6 +44,7 @@ from services import (
 )
 
 router = APIRouter(prefix="/api/v1/llm", tags=["LLM Ops, Cost & Security"])
+logger = logging.getLogger(__name__)
 
 
 def _month_start_utc() -> datetime:
@@ -724,4 +727,138 @@ async def list_prompt_evals(
         }
         for r in runs
     ]
+
+
+def _build_studio_system_prompt(context: Dict[str, Any]) -> str:
+    ctx = context or {}
+    lines = [
+        "You are Zedda Cortex, an AI Data Scientist assistant integrated into Zedda Data Studio.",
+        "Answer in the user's language using concrete numbers, column names, and metrics from context below.",
+        "",
+        f"CURRENT PROJECT: {ctx.get('projectName') or 'Unknown'} | Stage: {ctx.get('currentStage') or 'Unknown'}",
+    ]
+    ds = ctx.get("dataset") or {}
+    if ds:
+        lines.append(
+            f"DATASET: {ds.get('name', 'Unknown')} ({ds.get('format', '?')}), "
+            f"rows={ds.get('rowCount', '?')}, cols={ds.get('colCount', '?')}"
+        )
+    prof = ctx.get("profile") or {}
+    if prof:
+        lines.append(
+            f"PROFILE: quality={prof.get('qualityScore', '?')}/100, "
+            f"target={prof.get('detectedTargetColumn')}, problem={prof.get('detectedProblemType')}"
+        )
+        cols = prof.get("columns") or []
+        if cols:
+            col_desc = ", ".join(
+                f"{c.get('name')}({c.get('type')}, null={round(float(c.get('nullPct', 0)) * 100, 1)}%)"
+                for c in cols[:20]
+            )
+            lines.append(f"COLUMNS: {col_desc}")
+    tr = ctx.get("trainingRun") or {}
+    if tr:
+        models = tr.get("models") or []
+        best = next((m for m in models if m.get("isBest")), None)
+        lines.append(
+            f"TRAINING: {tr.get('problemType')} target={tr.get('targetColumn')} "
+            f"best={best.get('name') if best else 'None'} models={len(models)}"
+        )
+    deps = ctx.get("deployments") or []
+    if deps:
+        lines.append(
+            "DEPLOYMENTS: " + "; ".join(f"{d.get('modelName')} {d.get('version')} ({d.get('status')})" for d in deps[:5])
+        )
+    drifts = ctx.get("driftReports") or []
+    if drifts:
+        latest = drifts[-1]
+        lines.append(
+            f"LATEST DRIFT: score={latest.get('overallDriftScore')}, detected={latest.get('driftDetected')}"
+        )
+    return "\n".join(lines)
+
+
+@router.post("/studio-chat", response_model=dict)
+async def studio_cortex_chat(
+    request: StudioChatRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unified FastAPI Cortex assistant endpoint replacing Next.js /api/chat so static builds run node-free."""
+    org_id = user.org_id if user else None
+    sys_prompt = _build_studio_system_prompt(request.context)
+    msgs = [{"role": "system", "content": sys_prompt}]
+    for item in (request.history or [])[-10:]:
+        role = "user" if item.get("role") == "user" else "assistant"
+        msgs.append({"role": role, "content": str(item.get("content") or "")})
+    msgs.append({"role": "user", "content": request.question})
+
+    sanitized_msgs, _ = ai_security_service.inspect_messages(msgs, redact=True, scan_injection=False)
+    candidates = (
+        [(request.provider, request.model or "gpt-4o-mini")]
+        if request.provider
+        else [
+            ("openai", request.model or "gpt-4o-mini"),
+            ("anthropic", "claude-3-5-haiku-20241022"),
+            ("gemini", "gemini-2.0-flash"),
+            ("groq", "llama-3.1-8b-instant"),
+        ]
+    )
+
+    chosen = None
+    for prov, default_model in candidates:
+        api_key, base_url = await _resolve_provider_credentials(db, org_id, prov)
+        if api_key:
+            chosen = (prov, default_model, api_key, base_url)
+            break
+
+    if not chosen:
+        raise HTTPException(
+            status_code=503,
+            detail="No external LLM provider configured; using local deterministic Cortex assistant.",
+        )
+
+    prov, model_name, api_key, base_url = chosen
+    try:
+        res = await llm_gateway_service.invoke_llm_provider(
+            prov,
+            model_name,
+            sanitized_msgs,
+            api_key=api_key,
+            base_url=base_url,
+            temperature=0.3,
+            max_tokens=768,
+            simulate_if_unconfigured=False,
+        )
+    except Exception as exc:
+        logger.warning("Studio Cortex external provider %s failed (%s); falling back to local mode.", prov, exc)
+        raise HTTPException(
+            status_code=503,
+            detail="External LLM provider unavailable; using local deterministic Cortex assistant.",
+        )
+    content = (res.get("choices") or [{}])[0].get("message", {}).get("content") or ""
+    usage = res.get("usage") or {}
+    pt = int(usage.get("prompt_tokens", 0))
+    ct = int(usage.get("completion_tokens", 0))
+    tt = int(usage.get("total_tokens", pt + ct))
+    cost = llm_gateway_service.estimate_cost_usd(prov, model_name, pt, ct)
+    db.add(
+        LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_tag="studio-cortex",
+            user_id=user.id if user else None,
+            provider=prov,
+            model=model_name,
+            prompt_tokens=pt,
+            completion_tokens=ct,
+            total_tokens=tt,
+            estimated_cost_usd=cost,
+            latency_ms=float(res.get("latency_ms", 0.0)),
+            status="ok",
+            prompt_preview=request.question[:300],
+        )
+    )
+    await db.flush()
+    return {"response": content, "source": "llm_gateway", "success": True}
 

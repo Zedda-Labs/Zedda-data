@@ -20,7 +20,7 @@ import database
 from database import get_db
 from models.orm_models import Dataset, Project, TrainingRun, ModelArtifact, User, utc_now
 from schemas import TrainingRequest, ModelResultResponse
-from services import auth_service, ml_service, explain_service, quota_service, cache_service
+from services import auth_service, quota_service, cache_service
 from config import settings
 import storage as s3
 
@@ -119,6 +119,8 @@ async def _execute_training_job(
 
             df_polars = await _load_df(dataset)
             df = df_polars.to_pandas()
+
+            from services import ml_service
 
             loop = asyncio.get_running_loop()
             result = await loop.run_in_executor(
@@ -466,6 +468,8 @@ async def explain_model(
         raise HTTPException(status_code=400, detail="Model artifact has no serialized pipeline")
 
     try:
+        from services import ml_service
+
         pipeline_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key
         )
@@ -493,6 +497,8 @@ async def explain_model(
         X_test = X_train
         y_test = df_pd[run.target_column].head(200).tolist() if run.target_column and run.target_column in df_pd.columns else None
         target_classes = artifact.target_classes_json
+
+    from services import explain_service
 
     explain_payload = await asyncio.to_thread(
         explain_service.compute_explainability,

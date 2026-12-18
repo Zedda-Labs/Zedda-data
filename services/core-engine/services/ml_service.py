@@ -39,18 +39,20 @@ from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
 import lightgbm as lgb
 import xgboost as xgb
-import optuna
-import mlflow
-import mlflow.sklearn
 
 from config import settings
-from services.dl_service import PyTorchTabularClassifier, PyTorchTabularRegressor
 from services import cache_service
 
 logger = logging.getLogger(__name__)
 
-# Suppress Optuna verbosity
-optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+def _dl_classes():
+    """Import PyTorch tabular estimators lazily so minimal base installs skip torch unless DL is enabled."""
+    try:
+        from services.dl_service import PyTorchTabularClassifier, PyTorchTabularRegressor
+        return PyTorchTabularClassifier, PyTorchTabularRegressor
+    except ImportError:
+        return None, None
 
 
 # ============================================================
@@ -86,6 +88,9 @@ def _log_model_to_mlflow(
     if not _is_mlflow_available(uri):
         return None
     try:
+        import mlflow
+        import mlflow.sklearn
+
         if uri.startswith(("file:", "./", "/")):
             import os
             os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
@@ -139,6 +144,9 @@ def _tune_classifier_with_optuna(
     dl_epochs: int,
     custom_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Dict[str, Any]]:
+    import optuna
+
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
     cfg = custom_config or {}
     ss = cfg.get("optuna_search_space") or {}
     n_est_rng = _bounded_range(ss, "n_estimators", 15, 80, 5, 300, as_int=True)
@@ -175,6 +183,9 @@ def _tune_classifier_with_optuna(
                 n_jobs=1,
             )
         else:  # PyTorch Tabular MLP
+            PyTorchTabularClassifier, _ = _dl_classes()
+            if PyTorchTabularClassifier is None:
+                raise RuntimeError("PyTorch not installed; install zedda-data[dl]")
             h1 = trial.suggest_categorical("h1", [32, 64, 96])
             h2 = trial.suggest_categorical("h2", [16, 32, 48])
             est = PyTorchTabularClassifier(
@@ -216,6 +227,9 @@ def _tune_classifier_with_optuna(
             n_jobs=-1,
         )
     else:
+        PyTorchTabularClassifier, _ = _dl_classes()
+        if PyTorchTabularClassifier is None:
+            raise RuntimeError("PyTorch not installed; install zedda-data[dl]")
         best_est = PyTorchTabularClassifier(
             hidden_dims=(bp["h1"], bp["h2"]),
             dropout=bp["dropout"],
@@ -242,6 +256,9 @@ def _tune_regressor_with_optuna(
     dl_epochs: int,
     custom_config: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Any, Dict[str, Any]]:
+    import optuna
+
+    optuna.logging.set_verbosity(optuna.logging.WARNING)
     cfg = custom_config or {}
     ss = cfg.get("optuna_search_space") or {}
     n_est_rng = _bounded_range(ss, "n_estimators", 15, 80, 5, 300, as_int=True)
@@ -273,6 +290,9 @@ def _tune_regressor_with_optuna(
                 n_jobs=1,
             )
         else:
+            _, PyTorchTabularRegressor = _dl_classes()
+            if PyTorchTabularRegressor is None:
+                raise RuntimeError("PyTorch not installed; install zedda-data[dl]")
             h1 = trial.suggest_categorical("h1", [32, 64, 96])
             h2 = trial.suggest_categorical("h2", [16, 32, 48])
             est = PyTorchTabularRegressor(
@@ -311,6 +331,9 @@ def _tune_regressor_with_optuna(
             n_jobs=-1,
         )
     else:
+        _, PyTorchTabularRegressor = _dl_classes()
+        if PyTorchTabularRegressor is None:
+            raise RuntimeError("PyTorch not installed; install zedda-data[dl]")
         best_est = PyTorchTabularRegressor(
             hidden_dims=(bp["h1"], bp["h2"]),
             dropout=bp["dropout"],
@@ -525,7 +548,7 @@ def _build_preprocessor(numeric_cols: List[str], categorical_cols: List[str]) ->
 
 def _detect_framework(pipeline) -> str:
     model = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else pipeline
-    if isinstance(model, (PyTorchTabularClassifier, PyTorchTabularRegressor)):
+    if type(model).__name__ in ("PyTorchTabularClassifier", "PyTorchTabularRegressor"):
         return "pytorch"
     mod_name = type(model).__module__
     if "lightgbm" in mod_name:
@@ -576,13 +599,15 @@ def _train_classifiers(
         "XGBoost": xgb.XGBClassifier(**xgb_kwargs),
     }
     if include_neural_network:
-        candidates["PyTorch Tabular MLP"] = PyTorchTabularClassifier(
-            hidden_dims=mlp_dims,
-            dropout=mlp_drop,
-            lr=mlp_lr,
-            epochs=dl_epochs,
-            random_state=42,
-        )
+        PyTorchTabularClassifier, _ = _dl_classes()
+        if PyTorchTabularClassifier is not None:
+            candidates["PyTorch Tabular MLP"] = PyTorchTabularClassifier(
+                hidden_dims=mlp_dims,
+                dropout=mlp_drop,
+                lr=mlp_lr,
+                epochs=dl_epochs,
+                random_state=42,
+            )
 
     optuna_meta: Dict[str, Dict[str, Any]] = {}
     if enable_optuna:
@@ -627,7 +652,7 @@ def _extract_applied_params(
     """Build persisted parameter metadata across classifiers and regressors uniformly."""
     base = optuna_info.get("best_params", {}) if optuna_info else {"cv_folds": cv_folds}
     extra: Dict[str, Any] = {}
-    if isinstance(fitted_model, (PyTorchTabularClassifier, PyTorchTabularRegressor)):
+    if type(fitted_model).__name__ in ("PyTorchTabularClassifier", "PyTorchTabularRegressor"):
         extra = {
             "hidden_dims": list(getattr(fitted_model, "hidden_dims", [])),
             "dropout": getattr(fitted_model, "dropout", None),
@@ -776,13 +801,15 @@ def _train_regressors(
         "Decision Tree": DecisionTreeRegressor(random_state=42, max_depth=6),
     }
     if include_neural_network:
-        candidates["PyTorch Tabular MLP"] = PyTorchTabularRegressor(
-            hidden_dims=mlp_dims,
-            dropout=mlp_drop,
-            lr=mlp_lr,
-            epochs=dl_epochs,
-            random_state=42,
-        )
+        _, PyTorchTabularRegressor = _dl_classes()
+        if PyTorchTabularRegressor is not None:
+            candidates["PyTorch Tabular MLP"] = PyTorchTabularRegressor(
+                hidden_dims=mlp_dims,
+                dropout=mlp_drop,
+                lr=mlp_lr,
+                epochs=dl_epochs,
+                random_state=42,
+            )
 
     optuna_meta: Dict[str, Dict[str, Any]] = {}
     if enable_optuna:

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ReactFlow,
   Background,
@@ -20,33 +20,40 @@ import * as api from "@/lib/api";
 import type { DataSource } from "@/lib/types";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
 import {
-  Database, GitMerge, Play, Sparkles, Loader2, Plus, Trash2, CheckCircle2,
+  Database, GitMerge, Play, Sparkles, Loader2, Plus, Trash2, CheckCircle2, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
 interface TableNodeData extends Record<string, unknown> {
   alias: string;
   label: string;
-  datasetId: string;
+  sourceType: "dataset" | "connection";
+  datasetId?: string;
+  connectionId?: string;
+  connectorType?: string;
+  tableName?: string;
   rowCount: number;
   columns: string[];
 }
 
 function TableNodeCard({ data }: NodeProps<Node<TableNodeData>>) {
+  const isExternal = data.sourceType === "connection";
   return (
-    <div className="bg-white border-2 border-indigo-200 rounded-lg shadow-sm min-w-[200px] max-w-[240px] text-xs">
-      <Handle type="target" position={Position.Left} className="w-2.5 h-2.5 bg-indigo-500" />
-      <div className="bg-indigo-50 px-3 py-1.5 border-b border-indigo-100 flex items-center justify-between gap-2 rounded-t-md">
-        <span className="font-semibold text-indigo-950 truncate flex items-center gap-1">
-          <Database className="w-3 h-3 text-indigo-600 shrink-0" />
+    <div className={`bg-white border-2 ${isExternal ? "border-emerald-300" : "border-indigo-200"} rounded-lg shadow-sm min-w-[200px] max-w-[240px] text-xs`}>
+      <Handle type="target" position={Position.Left} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-indigo-500"}`} />
+      <div className={`${isExternal ? "bg-emerald-50 border-emerald-100" : "bg-indigo-50 border-indigo-100"} px-3 py-1.5 border-b flex items-center justify-between gap-2 rounded-t-md`}>
+        <span className={`font-semibold truncate flex items-center gap-1 ${isExternal ? "text-emerald-950" : "text-indigo-950"}`}>
+          {isExternal ? <Plug className="w-3 h-3 text-emerald-600 shrink-0" /> : <Database className="w-3 h-3 text-indigo-600 shrink-0" />}
           {data.label}
         </span>
-        <span className="font-mono text-[10px] px-1.5 py-0.5 bg-white border border-indigo-200 rounded text-indigo-700 shrink-0">
+        <span className={`font-mono text-[10px] px-1.5 py-0.5 bg-white border rounded shrink-0 ${isExternal ? "border-emerald-200 text-emerald-700" : "border-indigo-200 text-indigo-700"}`}>
           {data.alias}
         </span>
       </div>
       <div className="p-2.5 space-y-1">
-        <div className="text-[10px] text-stone-400 font-mono">{data.rowCount} rows · {data.columns.length} cols</div>
+        <div className="text-[10px] text-stone-400 font-mono">
+          {isExternal ? `${data.connectorType || "db"} · live ATTACH` : `${data.rowCount} rows`} · {data.columns.length} cols
+        </div>
         <div className="flex flex-wrap gap-1 max-h-16 overflow-hidden">
           {data.columns.slice(0, 6).map(col => (
             <span key={col} className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-700 rounded font-mono">
@@ -58,7 +65,7 @@ function TableNodeCard({ data }: NodeProps<Node<TableNodeData>>) {
           )}
         </div>
       </div>
-      <Handle type="source" position={Position.Right} className="w-2.5 h-2.5 bg-indigo-500" />
+      <Handle type="source" position={Position.Right} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-indigo-500"}`} />
     </div>
   );
 }
@@ -103,6 +110,7 @@ export function VisualJoinBuilder({
     data: {
       alias: `t${idx + 1}`,
       label: ds.name,
+      sourceType: "dataset",
       datasetId: ds.id,
       rowCount: ds.rowCount || 0,
       columns: colsMap[ds.id] || [],
@@ -145,18 +153,102 @@ export function VisualJoinBuilder({
   const [previewRows, setPreviewRows] = useState<{ columns: string[]; rows: Record<string, any>[]; rowCount: number } | null>(null);
   const [running, setRunning] = useState(false);
 
-  // Always hydrate latest column names from colsMap onto rendered nodes
+  const [extConnections, setExtConnections] = useState<Array<{ id: string; name: string; connectorType: string }>>([]);
+  const [selConnId, setSelConnId] = useState("");
+  const [selConnTables, setSelConnTables] = useState<string[]>([]);
+  const [selTableName, setSelTableName] = useState("");
+  const [addingExt, setAddingExt] = useState(false);
+  const [fedMeta, setFedMeta] = useState<{ executionModes?: Record<string, string>; latencyMs?: number } | null>(null);
+
+  useEffect(() => {
+    api.getFederationSources(projectId)
+      .then(res => {
+        const conns = res.connections || [];
+        setExtConnections(conns);
+        if (conns.length > 0 && !selConnId) setSelConnId(conns[0].id);
+      })
+      .catch(() => {});
+  }, [projectId, selConnId]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selConnId) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+      return () => { active = false; };
+    }
+    api.listConnectorTables(selConnId)
+      .then(res => {
+        if (!active) return;
+        const tbls = res.tables || [];
+        setSelConnTables(tbls);
+        setSelTableName(tbls[0] || "");
+      })
+      .catch(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+    return () => { active = false; };
+  }, [selConnId]);
+
+  // Always hydrate latest column names from colsMap onto rendered Dataset nodes
   const syncedNodes = useMemo(
     () =>
       nodes.map(n => ({
         ...n,
         data: {
           ...n.data,
-          columns: colsMap[n.data.datasetId] || n.data.columns || [],
+          columns:
+            n.data.sourceType === "connection"
+              ? (n.data.columns || [])
+              : ((n.data.datasetId ? colsMap[n.data.datasetId] : undefined) || n.data.columns || []),
         },
       })),
     [nodes, colsMap]
   );
+
+  const handleAttachExternalNode = async () => {
+    const conn = extConnections.find(c => c.id === selConnId);
+    if (!conn) return;
+    const tName = selTableName.trim() || selConnTables[0] || "";
+    setAddingExt(true);
+    try {
+      const prev = await api.previewConnector(conn.id, tName || conn.name, 5);
+      const usedAliases = new Set(syncedNodes.map(n => n.id));
+      let nextExtNum = 1;
+      while (usedAliases.has(`ext${nextExtNum}`)) nextExtNum += 1;
+      const alias = `ext${nextExtNum}`;
+      const extCount = syncedNodes.filter(n => n.data.sourceType === "connection").length;
+      const cols: string[] = prev.columns || [];
+      setNodes(prevNodes => [
+        ...prevNodes,
+        {
+          id: alias,
+          type: "tableNode",
+          position: { x: 40 + ((syncedNodes.length) % 2) * 320, y: 30 + Math.floor((syncedNodes.length) / 2) * 165 },
+          data: {
+            alias,
+            label: `${conn.name}.${tName || conn.connectorType}`,
+            sourceType: "connection",
+            connectionId: conn.id,
+            connectorType: conn.connectorType,
+            tableName: tName || `source_${extCount + 1}`,
+            rowCount: (prev.rows || []).length,
+            columns: cols,
+          },
+        },
+      ]);
+      toast.success(`Attached '${tName || conn.name}' (${conn.connectorType}) to federation canvas`);
+    } catch (e: any) {
+      toast.error(`Failed to inspect external table: ${e?.message || e}`);
+    } finally {
+      setAddingExt(false);
+    }
+  };
 
   const onConnect = useCallback(
     (conn: Connection) => {
@@ -218,45 +310,73 @@ export function VisualJoinBuilder({
   };
 
   const handleSyncTables = () => {
-    const fresh: Node<TableNodeData>[] = datasets.slice(0, 6).map((ds, idx) => ({
+    const freshDatasets: Node<TableNodeData>[] = datasets.slice(0, 6).map((ds, idx) => ({
       id: `t${idx + 1}`,
       type: "tableNode",
       position: { x: 40 + (idx % 2) * 320, y: 30 + Math.floor(idx / 2) * 165 },
       data: {
         alias: `t${idx + 1}`,
         label: ds.name,
+        sourceType: "dataset",
         datasetId: ds.id,
         rowCount: ds.rowCount || 0,
         columns: colsMap[ds.id] || [],
       },
     }));
-    setNodes(fresh);
+    const existingExternal = syncedNodes.filter(n => n.data.sourceType === "connection");
+    const mergedNodes = [...freshDatasets, ...existingExternal];
+    const validIds = new Set(mergedNodes.map(n => n.id));
+    setNodes(mergedNodes);
+    setJoinSpecs(prev => prev.filter(s => validIds.has(s.leftAlias) && validIds.has(s.rightAlias)));
+    setEdges(eds => eds.filter(e => validIds.has(e.source) && validIds.has(e.target)));
   };
 
-  const buildPayload = (dryRun: boolean) => ({
-    project_id: projectId,
-    nodes: syncedNodes.map(n => ({ dataset_id: n.data.datasetId, alias: n.data.alias })),
-    edges: joinSpecs.map(s => ({
-      left_alias: s.leftAlias,
-      left_key: s.leftKey,
-      right_alias: s.rightAlias,
-      right_key: s.rightKey,
-      join_type: s.joinType,
-    })),
-    computed_columns: computedCols,
-    output_name: outputName.trim() || undefined,
-    dry_run: dryRun,
-    preview_limit: 10,
-  });
+  const hasExternalNodes = syncedNodes.some(n => n.data.sourceType === "connection");
 
   const handleExecute = async (dryRun: boolean) => {
     setRunning(true);
     try {
-      const res = await api.compileVisualJoin(buildPayload(dryRun));
+      const edgesPayload = joinSpecs.map(s => ({
+        left_alias: s.leftAlias,
+        left_key: s.leftKey,
+        right_alias: s.rightAlias,
+        right_key: s.rightKey,
+        join_type: s.joinType,
+      }));
+      const res = hasExternalNodes
+        ? await api.compileFederatedJoin({
+            project_id: projectId,
+            nodes: syncedNodes.map(n => ({
+              source_type: n.data.sourceType || "dataset",
+              dataset_id: n.data.datasetId,
+              connection_id: n.data.connectionId,
+              table_name: n.data.tableName,
+              alias: n.data.alias,
+            })),
+            edges: edgesPayload,
+            computed_columns: computedCols,
+            output_name: outputName.trim() || undefined,
+            dry_run: dryRun,
+            preview_limit: 10,
+          })
+        : await api.compileVisualJoin({
+            project_id: projectId,
+            nodes: syncedNodes.map(n => ({ dataset_id: n.data.datasetId!, alias: n.data.alias })),
+            edges: edgesPayload,
+            computed_columns: computedCols,
+            output_name: outputName.trim() || undefined,
+            dry_run: dryRun,
+            preview_limit: 10,
+          });
       if (res.sql) setCompiledSql(res.sql);
+      setFedMeta(
+        res.execution_modes
+          ? { executionModes: res.execution_modes, latencyMs: res.latency_ms }
+          : null
+      );
       if (dryRun) {
         setPreviewRows({ columns: res.columns || [], rows: res.rows || [], rowCount: res.row_count || 0 });
-        toast.success(`Visual SQL compiled safely (${(res.rows || []).length} preview rows)`);
+        toast.success(`SQL compiled safely (${(res.rows || []).length} preview rows)`);
       } else {
         await onMaterialized();
         toast.success(`Materialized joined dataset "${res.dataset?.name || "Visual Join"}"`);
@@ -282,6 +402,49 @@ export function VisualJoinBuilder({
           Sync Canvas Tables ({datasets.length})
         </button>
       </div>
+
+      {/* Live Cross-DB External Connection Attachment (Phase C — DuckDB ATTACH) */}
+      {extConnections.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 p-2.5 rounded border border-emerald-200 bg-emerald-50/50 text-xs">
+          <span className="text-[10px] font-semibold uppercase text-emerald-800 flex items-center gap-1">
+            <Plug className="w-3 h-3" /> Attach External DB Table:
+          </span>
+          <select
+            value={selConnId}
+            onChange={e => setSelConnId(e.target.value)}
+            className="px-2 py-1 border border-emerald-300 rounded bg-white text-xs"
+          >
+            {extConnections.map(c => (
+              <option key={c.id} value={c.id}>{c.name} ({c.connectorType})</option>
+            ))}
+          </select>
+          {selConnTables.length > 0 ? (
+            <select
+              value={selTableName}
+              onChange={e => setSelTableName(e.target.value)}
+              className="px-2 py-1 border border-emerald-300 rounded bg-white text-xs font-mono"
+            >
+              {selConnTables.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          ) : (
+            <input
+              value={selTableName}
+              onChange={e => setSelTableName(e.target.value)}
+              placeholder="table / collection name"
+              className="px-2 py-1 border border-emerald-300 rounded bg-white text-xs font-mono"
+            />
+          )}
+          <button
+            type="button"
+            onClick={handleAttachExternalNode}
+            disabled={addingExt || !selConnId}
+            className="px-2.5 py-1 bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-50 flex items-center gap-1 text-[11px]"
+          >
+            {addingExt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+            Add to Canvas
+          </button>
+        </div>
+      )}
 
       {/* React Flow Drag-and-Drop Canvas */}
       <div className="h-[290px] w-full border border-slate-200 rounded-md overflow-hidden bg-slate-50">
@@ -436,6 +599,17 @@ export function VisualJoinBuilder({
           Materialize Dataset
         </button>
       </div>
+
+      {fedMeta?.executionModes && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="text-stone-500 font-medium">DuckDB Federation Modes ({fedMeta.latencyMs ?? 0}ms):</span>
+          {Object.entries(fedMeta.executionModes).map(([al, mode]) => (
+            <span key={al} className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono">
+              {al}: {mode}
+            </span>
+          ))}
+        </div>
+      )}
 
       {previewRows && (
         <div className="border border-slate-200 rounded overflow-x-auto">

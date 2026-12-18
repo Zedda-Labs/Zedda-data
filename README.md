@@ -49,6 +49,25 @@ Zedda-data/
 
 ## Quick Start
 
+### Zero-Ops Local CLI (`zedda start`)
+
+Run Zedda Data locally without Docker, Postgres, Redis, or MinIO (uses embedded SQLite, DuckDB federation, inline worker, and the static Studio bundle when staged):
+
+```bash
+pip install -e packages/zedda-data
+zedda info
+zedda start
+```
+
+To rebuild and stage the embedded Studio UI for the CLI package:
+
+```bash
+cd apps/web
+pnpm run build:export
+cd ../..
+python packages/zedda-data/build_bundle.py
+```
+
 ### Docker Compose (Full Production Stack: Postgres + MinIO + Redis + Core Engine + ML Worker + Web)
 
 ```bash
@@ -86,6 +105,13 @@ pnpm install
 pnpm dev
 ```
 Open `http://localhost:3000`.
+
+Type generation, TypeScript checks, linting, and static Studio export:
+```bash
+pnpm run typecheck
+pnpm run lint
+pnpm run build:export
+```
 
 ---
 

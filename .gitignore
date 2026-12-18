@@ -55,6 +55,10 @@ coverage.xml
 .hypothesis/
 
 # Local Databases, Storage & ML/DL/CV Artifacts
+.zedda/
+packages/zedda-data/zedda_data/_web_dist/
+packages/zedda-data/zedda_data/_engine/
+packages/zedda-data/autosage/
 *.db
 *.db-wal
 *.db-shm

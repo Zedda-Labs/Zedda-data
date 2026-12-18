@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     ENV: str = "development"
     PUBLIC_API_URL: str = "http://localhost:8000"
     SECRET_KEY: str = "change-me-to-a-long-random-secret-key"
+    STATIC_UI_DIR: str = ""
+    ZEDDA_DATA_DIR: str = ""
 
     # Database
     DATABASE_URL: str = "sqlite+aiosqlite:///./autosage.db"

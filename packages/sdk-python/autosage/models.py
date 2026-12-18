@@ -52,6 +52,10 @@ class PredictionResult(_DictAccessMixin):
     timestamp: Optional[str] = None
     source: str = "remote"
     telemetry_queued: bool = False
+    feature_cache_hit: Optional[bool] = None
+    feature_lookup_ms: Optional[float] = None
+    hydrated_features_count: int = 0
+    feature_backend: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "PredictionResult":
@@ -70,6 +74,10 @@ class PredictionResult(_DictAccessMixin):
             timestamp=data.get("timestamp"),
             source=str(data.get("source") or "remote"),
             telemetry_queued=bool(data.get("telemetry_queued", False)),
+            feature_cache_hit=data.get("feature_cache_hit"),
+            feature_lookup_ms=float(data["feature_lookup_ms"]) if data.get("feature_lookup_ms") is not None else None,
+            hydrated_features_count=int(data.get("hydrated_features_count", 0) or 0),
+            feature_backend=data.get("feature_backend"),
         )
 
 

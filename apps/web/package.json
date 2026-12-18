@@ -5,7 +5,9 @@
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build && node -e \"const fs=require('fs'); fs.cpSync('.next/static', '.next/standalone/.next/static', {recursive: true, force: true}); fs.cpSync('public', '.next/standalone/public', {recursive: true, force: true});\"",
+    "build:export": "node -e \"require('child_process').execSync('npx --no-install next build', {stdio: 'inherit', env: {...process.env, NEXT_OUTPUT_MODE: 'export', NEXT_PUBLIC_EMBEDDED_UI: '1'}})\"",
     "start": "NODE_ENV=production node .next/standalone/server.js",
+    "typecheck": "next typegen && tsc --noEmit",
     "lint": "eslint ."
   },
   "dependencies": {

@@ -95,7 +95,7 @@ class BillingWebhookRequest(BaseModel):
 
 class DataConnectionCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
-    connector_type: str = Field(..., pattern="^(postgres|mysql|sqlite|s3_parquet|http_csv)$")
+    connector_type: str = Field(..., pattern="^(postgres|mysql|sqlite|s3_parquet|http_csv|mongodb)$")
     config: Dict[str, Any] = Field(default_factory=dict)
     test_before_save: bool = True
 
@@ -452,7 +452,9 @@ class DeploymentResponse(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    features: Dict[str, Any]
+    features: Dict[str, Any] = Field(default_factory=dict)
+    entity_id: Optional[str] = Field(default=None, max_length=256)
+    feature_view_id: Optional[str] = None
 
 
 class PredictResponse(BaseModel):
@@ -465,6 +467,10 @@ class PredictResponse(BaseModel):
     probabilities: Optional[Dict[str, float]] = None
     latency_ms: float
     timestamp: datetime
+    feature_cache_hit: Optional[bool] = None
+    feature_lookup_ms: Optional[float] = None
+    hydrated_features_count: int = 0
+    feature_backend: Optional[str] = None
 
 
 # ============================================================
@@ -575,7 +581,9 @@ class StagePredictRequest(BaseModel):
     project_id: str
     model_name: Optional[str] = None
     stage: str = Field(default="production", pattern="^(staging|production)$")
-    features: Dict[str, Any]
+    features: Dict[str, Any] = Field(default_factory=dict)
+    entity_id: Optional[str] = Field(default=None, max_length=256)
+    feature_view_id: Optional[str] = None
 
 
 class SDKRunCreateRequest(BaseModel):
@@ -786,3 +794,50 @@ class AlertChannelCreateRequest(BaseModel):
 class PostProcessingUpdateRequest(BaseModel):
     decision_threshold: Optional[float] = Field(default=None, ge=0.05, le=0.95)
     label_map: Optional[Dict[str, Any]] = None
+
+
+# ============================================================
+# PHASE C: LIVE CROSS-DB FEDERATION & REDIS FEATURE CACHE
+# ============================================================
+
+class FederatedNodeSchema(BaseModel):
+    source_type: str = Field(default="dataset", pattern="^(dataset|connection)$")
+    dataset_id: Optional[str] = None
+    connection_id: Optional[str] = None
+    table_name: Optional[str] = Field(default=None, max_length=256)
+    alias: Optional[str] = None
+    selected_columns: Optional[List[str]] = None
+
+
+class FederatedJoinCompileRequest(BaseModel):
+    project_id: str
+    nodes: List[FederatedNodeSchema] = Field(..., min_length=1, max_length=8)
+    edges: List[VisualJoinEdgeSchema] = Field(default_factory=list)
+    filters: List[VisualJoinFilterSchema] = Field(default_factory=list)
+    computed_columns: List[VisualComputedColumnSchema] = Field(default_factory=list)
+    output_name: Optional[str] = None
+    dry_run: bool = True
+    preview_limit: int = Field(default=25, ge=1, le=500)
+    source_row_limit: int = Field(default=25000, ge=10, le=100000)
+
+
+class OnlineFeatureViewCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    dataset_id: str
+    entity_key: str = Field(..., min_length=1, max_length=200)
+    feature_columns: Optional[List[str]] = None
+    ttl_seconds: int = Field(default=86400, ge=60, le=2592000)
+    max_rows: int = Field(default=50000, ge=1, le=200000)
+
+
+class DeploymentFeatureBindRequest(BaseModel):
+    feature_view_id: Optional[str] = None
+    entity_key_column: Optional[str] = None
+
+
+class StudioChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000)
+    context: Dict[str, Any] = Field(default_factory=dict)
+    history: List[Dict[str, Any]] = Field(default_factory=list)
+    provider: Optional[str] = None
+    model: Optional[str] = None

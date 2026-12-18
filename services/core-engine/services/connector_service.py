@@ -3,6 +3,7 @@ AutoSage Core Engine — External Database & Cloud Warehouse Connector Service (
 Supports PostgreSQL, MySQL, SQLite, S3 Parquet, and HTTP CSV/Parquet with Fernet-encrypted configs.
 """
 
+import datetime as dt
 import io
 import json
 import re
@@ -11,7 +12,6 @@ import time
 from typing import Any, Dict, List, Tuple
 from urllib.parse import urlparse
 
-import boto3
 import httpx
 import pandas as pd
 import polars as pl
@@ -125,6 +125,76 @@ def _connect_sql(connector_type: str, config: Dict[str, Any]):
     raise ValueError(f"Unsupported SQL connector type: {connector_type}")
 
 
+_FORBIDDEN_MONGO_OPS = {"$where", "$function", "$accumulator"}
+
+
+def _contains_forbidden_mongo_op(obj: Any) -> bool:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).strip().lower() in _FORBIDDEN_MONGO_OPS or _contains_forbidden_mongo_op(v):
+                return True
+    elif isinstance(obj, list):
+        return any(_contains_forbidden_mongo_op(item) for item in obj)
+    return False
+
+
+def _sanitize_mongo_value(val: Any) -> Any:
+    if isinstance(val, dict):
+        return {str(k): _sanitize_mongo_value(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_mongo_value(v) for v in val]
+    if isinstance(val, dt.datetime):
+        return val.isoformat()
+    if isinstance(val, (str, int, float, bool)) or val is None:
+        return val
+    return str(val)
+
+
+def _connect_mongo(config: Dict[str, Any]):
+    from pymongo import MongoClient
+
+    uri = str(config.get("uri") or "").strip()
+    if uri:
+        parsed = urlparse(uri)
+        db_name = (parsed.path or "").lstrip("/").split("?", 1)[0] or str(config.get("database") or "").strip() or "test"
+        client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+        return client, client[db_name]
+
+    host = config.get("host", "localhost")
+    port = int(config.get("port", 27017))
+    db_name = str(config.get("database") or "test").strip()
+    user = config.get("username", config.get("user"))
+    password = config.get("password")
+    kwargs: Dict[str, Any] = {
+        "host": host,
+        "port": port,
+        "serverSelectionTimeoutMS": 5000,
+        "connectTimeoutMS": 5000,
+    }
+    if user:
+        kwargs["username"] = user
+        kwargs["password"] = password or ""
+    client = MongoClient(**kwargs)
+    return client, client[db_name]
+
+
+def _parse_mongo_query(sql_or_table: str) -> Tuple[str, Dict[str, Any]]:
+    raw = (sql_or_table or "").strip()
+    if not raw:
+        raise ValueError("MongoDB collection name or JSON filter descriptor is required")
+    if raw.startswith("{"):
+        spec = json.loads(raw)
+        if not isinstance(spec, dict) or not spec.get("collection"):
+            raise ValueError("MongoDB JSON query must specify 'collection'")
+        filt = spec.get("filter") or {}
+        if not isinstance(filt, dict) or _contains_forbidden_mongo_op(filt):
+            raise ValueError("MongoDB filter must be a safe JSON object without JS execution operators")
+        return str(spec["collection"]).strip(), filt
+    if any(ch.isspace() for ch in raw) or raw.startswith("$"):
+        raise ValueError("MongoDB table target must be a collection name or JSON {'collection': ..., 'filter': {...}}")
+    return raw, {}
+
+
 def _parse_s3_location(config: Dict[str, Any]) -> Tuple[str, str]:
     uri = str(config.get("uri") or "").strip()
     if uri.startswith("s3://"):
@@ -140,6 +210,8 @@ def _parse_s3_location(config: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _fetch_s3_bytes(config: Dict[str, Any]) -> bytes:
+    import boto3
+
     bucket, key = _parse_s3_location(config)
     kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
     if config.get("endpoint_url"):
@@ -166,6 +238,8 @@ def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, An
             finally:
                 conn.close()
         elif connector_type == "s3_parquet":
+            import boto3
+
             bucket, key = _parse_s3_location(config)
             kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
             if config.get("endpoint_url"):
@@ -185,6 +259,12 @@ def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, An
                 if r.status_code >= 400:
                     r = client.get(url)
                 r.raise_for_status()
+        elif connector_type == "mongodb":
+            client, _ = _connect_mongo(config)
+            try:
+                client.admin.command("ping")
+            finally:
+                client.close()
         else:
             raise ValueError(f"Unsupported connector type: {connector_type}")
 
@@ -239,6 +319,13 @@ def list_tables(connector_type: str, config: Dict[str, Any]) -> List[str]:
     if connector_type == "http_csv":
         return [str(config.get("url") or "remote.csv")]
 
+    if connector_type == "mongodb":
+        client, mdb = _connect_mongo(config)
+        try:
+            return sorted(c for c in mdb.list_collection_names() if not str(c).startswith("system."))
+        finally:
+            client.close()
+
     return []
 
 
@@ -273,6 +360,21 @@ def snapshot_to_polars(
         fname = url.split("?")[0].rsplit("/", 1)[-1] or "remote.csv"
         df = data_service.load_to_polars(raw, fname if "." in fname else "remote.csv")
         return df.head(limit) if limit is not None else df
+
+    if connector_type == "mongodb":
+        collection_name, filt = _parse_mongo_query(sql_or_table)
+        client, mdb = _connect_mongo(config)
+        try:
+            cursor = mdb[collection_name].find(filt)
+            if limit is not None:
+                cursor = cursor.limit(max(1, int(limit)))
+            docs = [_sanitize_mongo_value(doc) for doc in cursor]
+        finally:
+            client.close()
+        if not docs:
+            return pl.DataFrame()
+        pdf = pd.json_normalize(docs, sep="_")
+        return pl.from_pandas(pdf)
 
     raise ValueError(f"Unsupported connector type: {connector_type}")
 

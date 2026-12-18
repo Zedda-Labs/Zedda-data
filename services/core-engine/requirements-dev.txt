@@ -1,0 +1,5 @@
+# AutoSage Core Engine — Development & Test Dependencies
+-r requirements.txt
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+fakeredis>=2.23.0

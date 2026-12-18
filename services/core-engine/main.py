@@ -5,10 +5,13 @@ Registers all routers, configures CORS, initializes DB/buckets, and manages work
 
 import asyncio
 import logging
+import pathlib
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 import database
 from config import settings
@@ -22,6 +25,8 @@ from routers import (
     connectors,
     datasets,
     export,
+    feature_store,
+    federation,
     governance,
     inference,
     lineage,
@@ -121,6 +126,8 @@ app.include_router(lineage.router)
 app.include_router(scheduler.router)
 app.include_router(llm_ops.router)
 app.include_router(alerts.router)
+app.include_router(federation.router)
+app.include_router(feature_store.router)
 
 
 @app.get("/health", tags=["Health"])
@@ -135,10 +142,49 @@ async def health_check():
     }
 
 
-@app.get("/", tags=["Root"])
-async def root():
-    return {
-        "message": "AutoSage Core Engine API",
-        "docs": "/docs",
-        "health": "/health",
-    }
+def mount_static_ui(target_app: FastAPI, ui_dir: str | pathlib.Path | None) -> bool:
+    """Mount an exported Next.js static UI directory onto a FastAPI app if present."""
+    raw = str(ui_dir).strip() if ui_dir is not None else ""
+    if not raw:
+        return False
+    static_dir = pathlib.Path(raw).resolve()
+    index_file = static_dir / "index.html"
+    if not index_file.is_file():
+        return False
+
+    next_dir = static_dir / "_next"
+    if next_dir.is_dir():
+        target_app.mount("/_next", StaticFiles(directory=str(next_dir)), name="next_static")
+
+    @target_app.get("/", include_in_schema=False)
+    async def serve_spa_index():
+        return FileResponse(index_file)
+
+    @target_app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa_fallback(full_path: str):
+        clean = (full_path or "").lstrip("/")
+        if clean.startswith("api/") or clean in ("api", "docs", "redoc", "openapi.json", "health"):
+            raise HTTPException(status_code=404, detail="Not found")
+        if clean:
+            candidate = (static_dir / clean).resolve()
+            if candidate.is_relative_to(static_dir) and candidate.is_file():
+                return FileResponse(candidate)
+            html_candidate = (static_dir / f"{clean}.html").resolve()
+            if html_candidate.is_relative_to(static_dir) and html_candidate.is_file():
+                return FileResponse(html_candidate)
+            dir_index = (static_dir / clean / "index.html").resolve()
+            if dir_index.is_relative_to(static_dir) and dir_index.is_file():
+                return FileResponse(dir_index)
+        return FileResponse(index_file)
+
+    return True
+
+
+if not mount_static_ui(app, settings.STATIC_UI_DIR):
+    @app.get("/", tags=["Root"])
+    async def root():
+        return {
+            "message": "AutoSage Core Engine API",
+            "docs": "/docs",
+            "health": "/health",
+        }

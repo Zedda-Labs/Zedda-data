@@ -9,8 +9,6 @@ import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from services import llm_gateway_service
 
@@ -29,6 +27,9 @@ def compute_semantic_similarity(text_a: str, text_b: str) -> float:
     if a == b:
         return 1.0
     try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+
         vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4))
         mat = vec.fit_transform([a, b])
         sim = float(cosine_similarity(mat[0:1], mat[1:2])[0][0])
