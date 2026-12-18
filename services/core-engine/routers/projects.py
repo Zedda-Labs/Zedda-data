@@ -26,12 +26,12 @@ from models.orm_models import (
     GovernanceAuditLog,
     PredictionFeedback,
     BIDashboard,
+    OnlineFeatureView,
     utc_now,
 )
-from services import governance_service
+from services import auth_service, feature_store_service, governance_service
 from schemas import ProjectCreateRequest, ProjectUpdateRequest, ProjectResponse
 from models.orm_models import User
-from services import auth_service
 from config import settings
 import storage as s3
 
@@ -454,6 +454,11 @@ async def delete_project(
     sched_result = await db.execute(select(ScheduledJob).where(ScheduledJob.project_id == project_id))
     for item in sched_result.scalars().all():
         await db.delete(item)
+    fv_result = await db.execute(select(OnlineFeatureView).where(OnlineFeatureView.project_id == project_id))
+    fv_rows = fv_result.scalars().all()
+    fv_ids = [fv.id for fv in fv_rows]
+    for fv in fv_rows:
+        await db.delete(fv)
     await db.flush()
 
     pr_result = await db.execute(select(PipelineRun).where(PipelineRun.project_id == project_id))
@@ -477,4 +482,8 @@ async def delete_project(
 
     await db.delete(project)
     await db.flush()
+
+    for fid in fv_ids:
+        await asyncio.to_thread(feature_store_service.purge_feature_view, fid)
+
     return {"deleted": True, "id": project_id}
