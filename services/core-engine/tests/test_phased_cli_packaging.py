@@ -439,3 +439,27 @@ def test_build_bundle_excludes_venv_and_runtime_artifacts(tmp_path):
         "debug.log",
     ):
         assert not (staged / forbidden).exists(), f"Excluded artifact leaked into bundle: {forbidden}"
+
+
+def test_run_migrations_skips_and_escapes_percent_url(tmp_path, monkeypatch):
+    """Verify ZEDDA_SKIP_MIGRATIONS bypasses Alembic and percent signs in DB URLs do not fail ConfigParser."""
+    from zedda_data import cli
+
+    engine_dir = tmp_path / "engine"
+    (engine_dir / "alembic").mkdir(parents=True)
+    (engine_dir / "alembic.ini").write_text("[alembic]\nscript_location = alembic\n", encoding="utf-8")
+
+    calls = []
+    monkeypatch.setattr(
+        "alembic.command.upgrade",
+        lambda cfg, rev: calls.append((cfg.get_main_option("sqlalchemy.url"), rev)),
+    )
+
+    monkeypatch.setenv("ZEDDA_SKIP_MIGRATIONS", "1")
+    cli.run_migrations(engine_dir, "postgresql://user:p%40ss@localhost:5432/zedda")
+    assert calls == []
+
+    monkeypatch.delenv("ZEDDA_SKIP_MIGRATIONS", raising=False)
+    encoded_url = "postgresql://user:p%40ss@localhost:5432/zedda%20db"
+    cli.run_migrations(engine_dir, encoded_url)
+    assert calls == [(encoded_url, "head")]
