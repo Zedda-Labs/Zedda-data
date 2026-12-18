@@ -9,7 +9,7 @@ import logging
 import pathlib
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import duckdb
 import polars as pl
@@ -47,23 +47,49 @@ def _try_load_duckdb_extension(con: duckdb.DuckDBPyConnection, ext_name: str) ->
         return False
 
 
+def _encode_uri_credentials(uri: str) -> str:
+    """Percent-encode special characters (@, :, #, /) inside URI userinfo idempotently."""
+    raw = (uri or "").strip()
+    if "://" not in raw:
+        return raw
+    scheme, rest = raw.split("://", 1)
+    if "@" not in rest:
+        return raw
+    userinfo, host_and_path = rest.rsplit("@", 1)
+    if ":" in userinfo:
+        user, pwd = userinfo.split(":", 1)
+        enc_user = quote(unquote(user), safe="")
+        enc_pwd = quote(unquote(pwd), safe="")
+        return f"{scheme}://{enc_user}:{enc_pwd}@{host_and_path}"
+    return f"{scheme}://{quote(unquote(userinfo), safe='')}@{host_and_path}"
+
+
+def _format_mysql_kv(val: Any) -> str:
+    """Format a libmysql key=value token safely when spaces or quotes are present."""
+    s = str(val or "")
+    if not s or any(ch.isspace() or ch in ("'", '"', "\\") for ch in s):
+        escaped = s.replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{escaped}'"
+    return s
+
+
 def _build_attach_dsn(connector_type: str, cfg: Dict[str, Any]) -> str:
     uri = str(cfg.get("uri") or "").strip()
     if uri:
-        return uri
+        return _encode_uri_credentials(uri)
     if connector_type == "postgres":
         host = cfg.get("host", "localhost")
         port = int(cfg.get("port", 5432))
-        db = cfg.get("database", "postgres")
-        user = cfg.get("username", cfg.get("user", "postgres"))
-        pwd = cfg.get("password", "")
+        db = quote(str(cfg.get("database", "postgres")), safe="")
+        user = quote(str(cfg.get("username", cfg.get("user", "postgres"))), safe="")
+        pwd = quote(str(cfg.get("password", "")), safe="")
         return f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
     if connector_type == "mysql":
-        host = cfg.get("host", "localhost")
+        host = _format_mysql_kv(cfg.get("host", "localhost"))
         port = int(cfg.get("port", 3306))
-        db = cfg.get("database", "")
-        user = cfg.get("username", cfg.get("user", "root"))
-        pwd = cfg.get("password", "")
+        db = _format_mysql_kv(cfg.get("database", ""))
+        user = _format_mysql_kv(cfg.get("username", cfg.get("user", "root")))
+        pwd = _format_mysql_kv(cfg.get("password", ""))
         return f"host={host} user={user} password={pwd} port={port} database={db}"
     raise ValueError(f"Unsupported ATTACH connector type: {connector_type}")
 
