@@ -423,3 +423,77 @@ def test_alembic_upgrade_head_0003(tmp_path):
     dep_cols = {r[1] for r in conn.execute("PRAGMA table_info(deployments)").fetchall()}
     assert {"feature_view_id", "entity_key_column"}.issubset(dep_cols)
     conn.close()
+
+
+def test_federation_dsn_encoding_internal_db_guard_and_row_limits(isolated_env, tmp_path):
+    """Verify special-char DSN credential escaping, internal SQLite DB attach blocking, and ATTACH row limits."""
+    from services import federation_service
+
+    http_client, _, _, _ = isolated_env
+
+    # 1. Special characters (@, #, :) in passwords are encoded cleanly without breaking ATTACH URIs
+    pg_struct = federation_service._build_attach_dsn(
+        "postgres",
+        {"host": "pg.internal", "port": 5432, "database": "prod_db", "username": "svc_user", "password": "P@ss#1:2/3"},
+    )
+    assert pg_struct == "postgresql://svc_user:P%40ss%231%3A2%2F3@pg.internal:5432/prod_db"
+
+    pg_uri = federation_service._build_attach_dsn(
+        "postgres",
+        {"uri": "postgresql://admin:S3cr@t#9@db.host:5432/analytics?sslmode=require"},
+    )
+    assert pg_uri == "postgresql://admin:S3cr%40t%239@db.host:5432/analytics?sslmode=require"
+
+    my_kv = federation_service._build_attach_dsn(
+        "mysql",
+        {"host": "my.internal", "port": 3306, "database": "erp", "username": "bi", "password": "pa'ss word"},
+    )
+    assert "password='pa\\'ss word'" in my_kv
+
+    # 2. Internal active SQLite metadata DB cannot be attached via federation
+    internal_db = federation_service._active_sqlite_db_path()
+    assert internal_db is not None
+    proj = http_client.post("/api/v1/projects", json={"name": "Security & Limits"}).json()
+    pid = proj["id"]
+
+    conn_self = http_client.post(
+        f"/api/v1/projects/{pid}/connectors",
+        json={"name": "SelfDB", "connector_type": "sqlite", "config": {"path": str(internal_db)}},
+    ).json()["connection"]["id"]
+
+    blocked = http_client.post(
+        "/api/v1/federation/query",
+        json={
+            "project_id": pid,
+            "nodes": [{"source_type": "connection", "connection_id": conn_self, "table_name": "users", "alias": "u"}],
+            "dry_run": True,
+        },
+    )
+    assert blocked.status_code == 400
+    assert "internal" in blocked.text.lower()
+
+    # 3. Verify source_row_limit wraps native DuckDB ATTACH relation consistently
+    big_db = tmp_path / "five_rows.db"
+    c = sqlite3.connect(str(big_db))
+    c.execute("CREATE TABLE events (id INT, val DOUBLE)")
+    c.executemany("INSERT INTO events VALUES (?, ?)", [(i, float(i * 10)) for i in range(1, 15)])
+    c.commit()
+    c.close()
+
+    conn_big = http_client.post(
+        f"/api/v1/projects/{pid}/connectors",
+        json={"name": "BigSQLite", "connector_type": "sqlite", "config": {"path": str(big_db)}},
+    ).json()["connection"]["id"]
+
+    bounded = http_client.post(
+        "/api/v1/federation/query",
+        json={
+            "project_id": pid,
+            "nodes": [{"source_type": "connection", "connection_id": conn_big, "table_name": "events", "alias": "e"}],
+            "dry_run": True,
+            "preview_limit": 100,
+            "source_row_limit": 10,
+        },
+    )
+    assert bounded.status_code == 200, bounded.text
+    assert bounded.json()["row_count"] == 10
