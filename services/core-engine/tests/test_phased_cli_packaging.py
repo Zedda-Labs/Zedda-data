@@ -384,3 +384,58 @@ def test_zedda_start_cli_subprocess_boot_ui_and_api_smoke(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_build_bundle_excludes_venv_and_runtime_artifacts(tmp_path):
+    """Verify build_bundle ignore patterns exclude .venv, node_modules, secrets, DBs, and tests."""
+    import importlib.util
+    import pathlib
+    import shutil
+
+    repo_root = pathlib.Path(__file__).resolve().parents[3]
+    bundle_script = repo_root / "packages" / "zedda-data" / "build_bundle.py"
+    spec = importlib.util.spec_from_file_location("zedda_build_bundle_test", bundle_script)
+    assert spec is not None and spec.loader is not None
+    build_bundle = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build_bundle)
+
+    mock_engine = tmp_path / "engine_src"
+    (mock_engine / "routers").mkdir(parents=True)
+    (mock_engine / "routers" / "__init__.py").write_text("", encoding="utf-8")
+    (mock_engine / "main.py").write_text("# engine entry\n", encoding="utf-8")
+
+    # Artifacts that must never be bundled into wheel/sdist
+    (mock_engine / ".venv" / "Scripts").mkdir(parents=True)
+    (mock_engine / ".venv" / "Scripts" / "python.exe").write_text("bin", encoding="utf-8")
+    (mock_engine / "venv" / "lib").mkdir(parents=True)
+    (mock_engine / "venv" / "lib" / "site.py").write_text("", encoding="utf-8")
+    (mock_engine / "node_modules" / "pkg").mkdir(parents=True)
+    (mock_engine / "node_modules" / "pkg" / "index.js").write_text("", encoding="utf-8")
+    (mock_engine / "tests").mkdir()
+    (mock_engine / "tests" / "test_secret.py").write_text("", encoding="utf-8")
+    (mock_engine / "storage_data").mkdir()
+    (mock_engine / "storage_data" / "payload.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+    (mock_engine / ".env").write_text("JWT_SECRET_KEY=topsecret\n", encoding="utf-8")
+    (mock_engine / ".env.local").write_text("OPENAI_API_KEY=sk-123\n", encoding="utf-8")
+    (mock_engine / "autosage.db").write_text("sqlite", encoding="utf-8")
+    (mock_engine / "cache.duckdb").write_text("duckdb", encoding="utf-8")
+    (mock_engine / "debug.log").write_text("log line\n", encoding="utf-8")
+
+    staged = tmp_path / "engine_dst"
+    shutil.copytree(mock_engine, staged, ignore=build_bundle.ENGINE_IGNORE)
+
+    assert (staged / "main.py").is_file()
+    assert (staged / "routers" / "__init__.py").is_file()
+    for forbidden in (
+        ".venv",
+        "venv",
+        "node_modules",
+        "tests",
+        "storage_data",
+        ".env",
+        ".env.local",
+        "autosage.db",
+        "cache.duckdb",
+        "debug.log",
+    ):
+        assert not (staged / forbidden).exists(), f"Excluded artifact leaked into bundle: {forbidden}"
