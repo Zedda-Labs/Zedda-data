@@ -171,14 +171,28 @@ export function VisualJoinBuilder({
   }, [projectId, selConnId]);
 
   useEffect(() => {
-    if (!selConnId) return;
+    let active = true;
+    if (!selConnId) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+      return () => { active = false; };
+    }
     api.listConnectorTables(selConnId)
       .then(res => {
+        if (!active) return;
         const tbls = res.tables || [];
         setSelConnTables(tbls);
-        if (tbls.length > 0) setSelTableName(tbls[0]);
+        setSelTableName(tbls[0] || "");
       })
-      .catch(() => setSelConnTables([]));
+      .catch(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+    return () => { active = false; };
   }, [selConnId]);
 
   // Always hydrate latest column names from colsMap onto rendered Dataset nodes
