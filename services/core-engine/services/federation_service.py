@@ -123,6 +123,17 @@ def _describe_relation(con: duckdb.DuckDBPyConnection, rel_sql: str) -> List[str
     return [str(r[0]) for r in rows]
 
 
+def _describe_and_bound_rel(
+    con: duckdb.DuckDBPyConnection,
+    raw_rel_sql: str,
+    source_row_limit: int,
+) -> Tuple[str, List[str]]:
+    """Inspect column schema and wrap external relation in a strict LIMIT subquery."""
+    cols = _describe_relation(con, raw_rel_sql)
+    safe_limit = max(1, min(int(source_row_limit or 25000), 250000))
+    return f"(SELECT * FROM {raw_rel_sql} LIMIT {safe_limit})", cols
+
+
 def _stage_via_connector_arrow(
     con: duckdb.DuckDBPyConnection,
     staging_name: str,
@@ -170,9 +181,9 @@ def _bind_connection_node(
             try:
                 norm_path = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
                 con.execute(f"ATTACH '{_esc_sql_str(norm_path)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE SQLITE, READ_ONLY)")
-                rel_sql = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
-                cols = _describe_relation(con, rel_sql)
-                return rel_sql, cols, "duckdb_attach"
+                raw_rel = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
+                bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
+                return bounded_rel, cols, "duckdb_attach"
             except Exception as e:
                 logger.warning(f"DuckDB SQLite ATTACH fallback triggered ({e})")
         return _stage_via_connector_arrow(con, staging_name, "sqlite", cfg, parts[-1], source_row_limit, "arrow_fallback")
@@ -185,9 +196,9 @@ def _bind_connection_node(
             try:
                 dsn = _build_attach_dsn(ctype, cfg)
                 con.execute(f"ATTACH '{_esc_sql_str(dsn)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE {duck_type}, READ_ONLY)")
-                rel_sql = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
-                cols = _describe_relation(con, rel_sql)
-                return rel_sql, cols, "duckdb_attach"
+                raw_rel = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
+                bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
+                return bounded_rel, cols, "duckdb_attach"
             except Exception as e:
                 logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({e})")
         safe_tbl = ".".join(parts)
@@ -215,9 +226,9 @@ def _bind_connection_node(
                         secret_parts.append("USE_SSL false")
                     secret_parts.append("URL_STYLE 'path'")
                 con.execute(f"CREATE OR REPLACE TEMP SECRET fed_s3_{idx} ({', '.join(secret_parts)})")
-                rel_sql = f"read_parquet('{_esc_sql_str(s3_uri)}')"
-                cols = _describe_relation(con, rel_sql)
-                return rel_sql, cols, "duckdb_attach"
+                raw_rel = f"read_parquet('{_esc_sql_str(s3_uri)}')"
+                bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
+                return bounded_rel, cols, "duckdb_attach"
             except Exception as e:
                 logger.warning(f"DuckDB httpfs S3 fallback triggered ({e})")
         return _stage_via_connector_arrow(con, staging_name, "s3_parquet", cfg, key, source_row_limit, "arrow_fallback")
