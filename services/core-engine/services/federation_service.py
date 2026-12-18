@@ -14,9 +14,33 @@ from urllib.parse import quote, unquote, urlparse
 import duckdb
 import polars as pl
 
+from config import settings
 from services import connector_service, visual_sql_service
 
 logger = logging.getLogger("autosage.federation")
+
+
+def _active_sqlite_db_path() -> Optional[pathlib.Path]:
+    """Return resolved filesystem path of AutoSage's active SQLite metadata DB, if any."""
+    url = str(getattr(settings, "DATABASE_URL", "") or "").strip()
+    if not url.lower().startswith("sqlite"):
+        return None
+    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
+        if url.startswith(prefix):
+            raw = url[len(prefix) :]
+            if raw and raw != ":memory:":
+                return pathlib.Path(raw).expanduser().resolve()
+    return None
+
+
+def _guard_sqlite_internal_db(db_path: str) -> None:
+    """Block SQLite attachment targeting AutoSage's own internal metadata/credentials database."""
+    if not db_path or db_path == ":memory:":
+        return
+    target = pathlib.Path(db_path).expanduser().resolve()
+    internal = _active_sqlite_db_path()
+    if internal is not None and target == internal:
+        raise ValueError("Attaching the internal metadata SQLite database is not permitted")
 
 
 def _esc_sql_str(val: str) -> str:
@@ -139,6 +163,7 @@ def _bind_connection_node(
     if ctype == "sqlite":
         parts = _validate_table_ref_parts(table_name)
         db_path = connector_service._sqlite_path_from_config(cfg)
+        _guard_sqlite_internal_db(db_path)
         if db_path != ":memory:" and not pathlib.Path(db_path).exists():
             raise ValueError(f"SQLite file not found: {db_path}")
         if _try_load_duckdb_extension(con, "sqlite"):
@@ -221,6 +246,11 @@ def execute_federated_join(
     execution_modes: Dict[str, str] = {}
 
     with duckdb.connect() as con:
+        try:
+            con.execute("SET allow_community_extensions = false")
+        except Exception:
+            pass
+
         for idx, spec in enumerate(node_specs):
             alias = spec["alias"]
             if spec["kind"] == "dataset":
@@ -244,11 +274,6 @@ def execute_federated_join(
 
         if preview_limit is not None:
             exec_sql = f"{exec_sql} LIMIT {int(preview_limit)}"
-
-        try:
-            con.execute("SET allow_community_extensions = false")
-        except Exception:
-            pass
 
         result_df = visual_sql_service._run_duckdb_polars(con, exec_sql, params)
         col_names = list(result_df.columns)
