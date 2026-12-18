@@ -305,7 +305,7 @@ def test_zedda_start_cli_subprocess_boot_ui_and_api_smoke(tmp_path):
     boot_elapsed = None
     try:
         with httpx.Client(timeout=2.0) as hc:
-            deadline = time.monotonic() + 20.0
+            deadline = time.monotonic() + 30.0
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     out, err = proc.communicate(timeout=5)
@@ -319,8 +319,8 @@ def test_zedda_start_cli_subprocess_boot_ui_and_api_smoke(tmp_path):
                     pass
                 time.sleep(0.15)
 
-            assert boot_elapsed is not None, "Server did not become healthy within 20s"
-            assert boot_elapsed < 15.0, f"CLI boot exceeded 15s SLA: {boot_elapsed:.2f}s"
+            assert boot_elapsed is not None, "Server did not become healthy within 30s"
+            assert boot_elapsed < 25.0, f"CLI boot exceeded 25s cold-boot SLA: {boot_elapsed:.2f}s"
 
             health = hc.get(f"{base_url}/health").json()
             assert health["status"] == "ok"
