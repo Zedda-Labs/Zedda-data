@@ -497,3 +497,32 @@ def test_federation_dsn_encoding_internal_db_guard_and_row_limits(isolated_env, 
     )
     assert bounded.status_code == 200, bounded.text
     assert bounded.json()["row_count"] == 10
+
+
+def test_project_delete_purges_feature_store_keys(isolated_env):
+    """Verify deleting a project removes OnlineFeatureView ORM rows and purges Redis/memory cache."""
+    http_client, _, _, _ = isolated_env
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    feature_store_service.set_redis_client_override(fake_redis)
+
+    proj = http_client.post("/api/v1/projects", json={"name": "Delete Purge Project"}).json()
+    pid = proj["id"]
+    ds = http_client.post(
+        "/api/v1/datasets/upload",
+        data={"project_id": pid},
+        files={"file": ("entities.csv", b"cid,score\n1,42.5\n2,84.0\n", "text/csv")},
+    ).json()
+
+    fv = http_client.post(
+        f"/api/v1/projects/{pid}/feature-views",
+        json={"name": "purge_fv", "dataset_id": ds["id"], "entity_key": "cid"},
+    )
+    assert fv.status_code == 200, fv.text
+    fv_id = fv.json()["featureView"]["id"]
+    assert feature_store_service.get_entity_features(fv_id, "1")["cache_hit"] is True
+    assert len(fake_redis.keys(f"fs:v1:{fv_id}:*")) == 2
+
+    deleted = http_client.delete(f"/api/v1/projects/{pid}")
+    assert deleted.status_code == 200, deleted.text
+    assert feature_store_service.get_entity_features(fv_id, "1")["cache_hit"] is False
+    assert fake_redis.keys(f"fs:v1:{fv_id}:*") == []
