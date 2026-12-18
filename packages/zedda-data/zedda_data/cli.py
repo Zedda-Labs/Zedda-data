@@ -186,6 +186,9 @@ def configure_environment(
 
 def run_migrations(engine_dir: pathlib.Path, db_url: str) -> None:
     """Run Alembic migrations programmatically to `head` before serving traffic."""
+    if os.environ.get("ZEDDA_SKIP_MIGRATIONS", "").strip().lower() in {"1", "true", "yes"}:
+        return
+
     alembic_ini = engine_dir / "alembic.ini"
     alembic_dir = engine_dir / "alembic"
     if not alembic_ini.is_file() or not alembic_dir.is_dir():
@@ -196,7 +199,8 @@ def run_migrations(engine_dir: pathlib.Path, db_url: str) -> None:
 
     cfg = Config(str(alembic_ini))
     cfg.set_main_option("script_location", str(alembic_dir))
-    cfg.set_main_option("sqlalchemy.url", db_url)
+    # Escape '%' for ConfigParser interpolation safety with percent-encoded DB credentials.
+    cfg.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
     command.upgrade(cfg, "head")
 
 
