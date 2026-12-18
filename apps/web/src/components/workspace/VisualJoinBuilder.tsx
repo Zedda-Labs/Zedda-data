@@ -171,14 +171,28 @@ export function VisualJoinBuilder({
   }, [projectId, selConnId]);
 
   useEffect(() => {
-    if (!selConnId) return;
+    let active = true;
+    if (!selConnId) {
+      Promise.resolve().then(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+      return () => { active = false; };
+    }
     api.listConnectorTables(selConnId)
       .then(res => {
+        if (!active) return;
         const tbls = res.tables || [];
         setSelConnTables(tbls);
-        if (tbls.length > 0) setSelTableName(tbls[0]);
+        setSelTableName(tbls[0] || "");
       })
-      .catch(() => setSelConnTables([]));
+      .catch(() => {
+        if (!active) return;
+        setSelConnTables([]);
+        setSelTableName("");
+      });
+    return () => { active = false; };
   }, [selConnId]);
 
   // Always hydrate latest column names from colsMap onto rendered Dataset nodes
@@ -204,22 +218,25 @@ export function VisualJoinBuilder({
     setAddingExt(true);
     try {
       const prev = await api.previewConnector(conn.id, tName || conn.name, 5);
-      const nextIdx = syncedNodes.length + 1;
-      const alias = `ext${nextIdx}`;
+      const usedAliases = new Set(syncedNodes.map(n => n.id));
+      let nextExtNum = 1;
+      while (usedAliases.has(`ext${nextExtNum}`)) nextExtNum += 1;
+      const alias = `ext${nextExtNum}`;
+      const extCount = syncedNodes.filter(n => n.data.sourceType === "connection").length;
       const cols: string[] = prev.columns || [];
       setNodes(prevNodes => [
         ...prevNodes,
         {
           id: alias,
           type: "tableNode",
-          position: { x: 40 + ((nextIdx - 1) % 2) * 320, y: 30 + Math.floor((nextIdx - 1) / 2) * 165 },
+          position: { x: 40 + ((syncedNodes.length) % 2) * 320, y: 30 + Math.floor((syncedNodes.length) / 2) * 165 },
           data: {
             alias,
             label: `${conn.name}.${tName || conn.connectorType}`,
             sourceType: "connection",
             connectionId: conn.id,
             connectorType: conn.connectorType,
-            tableName: tName,
+            tableName: tName || `source_${extCount + 1}`,
             rowCount: (prev.rows || []).length,
             columns: cols,
           },
@@ -293,7 +310,7 @@ export function VisualJoinBuilder({
   };
 
   const handleSyncTables = () => {
-    const fresh: Node<TableNodeData>[] = datasets.slice(0, 6).map((ds, idx) => ({
+    const freshDatasets: Node<TableNodeData>[] = datasets.slice(0, 6).map((ds, idx) => ({
       id: `t${idx + 1}`,
       type: "tableNode",
       position: { x: 40 + (idx % 2) * 320, y: 30 + Math.floor(idx / 2) * 165 },
@@ -306,7 +323,12 @@ export function VisualJoinBuilder({
         columns: colsMap[ds.id] || [],
       },
     }));
-    setNodes(fresh);
+    const existingExternal = syncedNodes.filter(n => n.data.sourceType === "connection");
+    const mergedNodes = [...freshDatasets, ...existingExternal];
+    const validIds = new Set(mergedNodes.map(n => n.id));
+    setNodes(mergedNodes);
+    setJoinSpecs(prev => prev.filter(s => validIds.has(s.leftAlias) && validIds.has(s.rightAlias)));
+    setEdges(eds => eds.filter(e => validIds.has(e.source) && validIds.has(e.target)));
   };
 
   const hasExternalNodes = syncedNodes.some(n => n.data.sourceType === "connection");

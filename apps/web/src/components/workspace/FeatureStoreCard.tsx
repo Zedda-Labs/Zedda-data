@@ -57,16 +57,21 @@ export function FeatureStoreCard({
 
   useEffect(() => {
     if (!activeDsId) return;
+    let active = true;
     api.getDatasetPreview(activeDsId, 3)
       .then(prev => {
+        if (!active) return;
         const c = prev.columns || [];
         setCols(c);
-        if (c.length > 0 && !c.includes(entityKey)) {
-          setEntityKey(c.find((col: string) => col.toLowerCase().includes("id")) || c[0]);
-        }
+        setEntityKey(prevKey => {
+          if (c.length === 0) return "";
+          if (prevKey && c.includes(prevKey)) return prevKey;
+          return c.find((col: string) => col.toLowerCase().includes("id")) || c[0];
+        });
       })
       .catch(() => {});
-  }, [activeDsId, entityKey]);
+    return () => { active = false; };
+  }, [activeDsId]);
 
   const handleSyncNew = async () => {
     if (!activeDsId || !entityKey) {
