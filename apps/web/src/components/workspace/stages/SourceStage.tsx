@@ -128,13 +128,19 @@ export function SourceStage() {
   };
 
   useEffect(() => {
-    if (modalityTab === "connector" && currentProjectId) {
-      api.listConnectors(currentProjectId).then(list => {
+    if (!currentProjectId) return;
+    let active = true;
+    api.listConnectors(currentProjectId)
+      .then(list => {
+        if (!active) return;
         setConnectors(list);
-        if (list.length > 0 && !selectedConnId) setSelectedConnId(list[0].id);
-      }).catch(() => {});
-    }
-  }, [modalityTab, currentProjectId, selectedConnId]);
+        setSelectedConnId(prev =>
+          prev && list.some(c => c.id === prev) ? prev : (list[0]?.id || "")
+        );
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [currentProjectId, modalityTab]);
 
   const handleLoadSampleVision = async (taskType: "classification" | "object_detection" = "classification") => {
     setUploading(true);
