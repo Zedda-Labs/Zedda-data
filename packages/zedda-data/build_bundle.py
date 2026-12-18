@@ -36,6 +36,15 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     "*.pyc",
     "*.pyo",
     ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".venv",
+    "venv",
+    "env",
+    "node_modules",
+    "*.egg-info",
+    "dist",
+    "build",
     "tests",
     "storage_data",
     "mlruns",
@@ -46,9 +55,20 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     "*.db-*",
     "*.sqlite*",
     "*.duckdb*",
+    "*.log",
 )
 
-COMMON_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store")
+COMMON_IGNORE = shutil.ignore_patterns(
+    "__pycache__",
+    "*.pyc",
+    "*.pyo",
+    ".DS_Store",
+    ".pytest_cache",
+    ".venv",
+    "venv",
+    "node_modules",
+    "*.egg-info",
+)
 
 
 def _reset_dir(path: pathlib.Path) -> None:
