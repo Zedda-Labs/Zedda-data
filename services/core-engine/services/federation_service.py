@@ -148,6 +148,51 @@ def _stage_via_connector_arrow(
     return visual_sql_service._quote_ident(staging_name), list(df.columns), mode_label
 
 
+_SQL_ATTACH_META: Dict[str, Tuple[str, str]] = {
+    "sqlite": ("sqlite", "SQLITE"),
+    "postgres": ("postgres", "POSTGRES"),
+    "mysql": ("mysql", "MYSQL"),
+}
+
+
+def _attach_sql_catalog(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    ctype: str,
+    cfg: Dict[str, Any],
+    table_name: str,
+    catalog_alias: str,
+    staging_name: str,
+    source_row_limit: int,
+) -> Tuple[str, List[str], str]:
+    """Bind a SQLite, PostgreSQL, or MySQL table via DuckDB ATTACH READ_ONLY with Arrow fallback."""
+    parts = _validate_table_ref_parts(table_name)
+    ext, duck_type = _SQL_ATTACH_META[ctype]
+
+    if ctype == "sqlite":
+        db_path = connector_service._sqlite_path_from_config(cfg)
+        _guard_sqlite_internal_db(db_path)
+        if db_path != ":memory:" and not pathlib.Path(db_path).exists():
+            raise ValueError(f"SQLite file not found: {db_path}")
+        attach_target = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
+        fallback_tbl = parts[-1]
+    else:
+        attach_target = _build_attach_dsn(ctype, cfg)
+        fallback_tbl = ".".join(parts)
+
+    if _try_load_duckdb_extension(con, ext):
+        try:
+            q_alias = visual_sql_service._quote_ident(catalog_alias)
+            con.execute(f"ATTACH '{_esc_sql_str(attach_target)}' AS {q_alias} (TYPE {duck_type}, READ_ONLY)")
+            raw_rel = ".".join([q_alias] + [visual_sql_service._quote_ident(p) for p in parts])
+            bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
+            return bounded_rel, cols, "duckdb_attach"
+        except Exception as e:
+            logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({e})")
+
+    return _stage_via_connector_arrow(con, staging_name, ctype, cfg, fallback_tbl, source_row_limit, "arrow_fallback")
+
+
 def _bind_connection_node(
     con: duckdb.DuckDBPyConnection,
     idx: int,
@@ -171,38 +216,16 @@ def _bind_connection_node(
             raise ValueError("MongoDB node requires collection name in table_name")
         return _stage_via_connector_arrow(con, staging_name, "mongodb", cfg, target, source_row_limit, "mongo_arrow_federated")
 
-    if ctype == "sqlite":
-        parts = _validate_table_ref_parts(table_name)
-        db_path = connector_service._sqlite_path_from_config(cfg)
-        _guard_sqlite_internal_db(db_path)
-        if db_path != ":memory:" and not pathlib.Path(db_path).exists():
-            raise ValueError(f"SQLite file not found: {db_path}")
-        if _try_load_duckdb_extension(con, "sqlite"):
-            try:
-                norm_path = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
-                con.execute(f"ATTACH '{_esc_sql_str(norm_path)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE SQLITE, READ_ONLY)")
-                raw_rel = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
-                bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
-                return bounded_rel, cols, "duckdb_attach"
-            except Exception as e:
-                logger.warning(f"DuckDB SQLite ATTACH fallback triggered ({e})")
-        return _stage_via_connector_arrow(con, staging_name, "sqlite", cfg, parts[-1], source_row_limit, "arrow_fallback")
-
-    if ctype in ("postgres", "mysql"):
-        parts = _validate_table_ref_parts(table_name)
-        ext = "postgres" if ctype == "postgres" else "mysql"
-        duck_type = "POSTGRES" if ctype == "postgres" else "MYSQL"
-        if _try_load_duckdb_extension(con, ext):
-            try:
-                dsn = _build_attach_dsn(ctype, cfg)
-                con.execute(f"ATTACH '{_esc_sql_str(dsn)}' AS {visual_sql_service._quote_ident(catalog_alias)} (TYPE {duck_type}, READ_ONLY)")
-                raw_rel = ".".join([visual_sql_service._quote_ident(catalog_alias)] + [visual_sql_service._quote_ident(p) for p in parts])
-                bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
-                return bounded_rel, cols, "duckdb_attach"
-            except Exception as e:
-                logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({e})")
-        safe_tbl = ".".join(parts)
-        return _stage_via_connector_arrow(con, staging_name, ctype, cfg, safe_tbl, source_row_limit, "arrow_fallback")
+    if ctype in _SQL_ATTACH_META:
+        return _attach_sql_catalog(
+            con,
+            ctype=ctype,
+            cfg=cfg,
+            table_name=table_name,
+            catalog_alias=catalog_alias,
+            staging_name=staging_name,
+            source_row_limit=source_row_limit,
+        )
 
     if ctype == "s3_parquet":
         bucket, key = connector_service._parse_s3_location(cfg)
