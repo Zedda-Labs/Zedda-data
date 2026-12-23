@@ -16,6 +16,7 @@ def _valid_prod_kwargs(**overrides):
         "ENV": "production",
         "SECRET_KEY": "prod-jwt-secret-key-that-is-very-long-and-random-123456",
         "ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
+        "ARTIFACT_SIGNING_KEY": "prod-artifact-signing-key-distinct-and-random-789012",
         "REQUIRE_AUTH": True,
         "DATABASE_URL": "postgresql+asyncpg://autosage_prod:StrongPgPass!2026@postgres:5432/autosage",
         "S3_ENDPOINT_URL": "http://minio:9000",
@@ -89,6 +90,7 @@ def test_production_validation_accepts_secure_config_and_lifespan_fails_fast(tmp
     monkeypatch.setattr(settings, "REQUIRE_AUTH", True)
     monkeypatch.setattr(settings, "SECRET_KEY", "prod-jwt-secret-key-that-is-very-long-and-random-123456")
     monkeypatch.setattr(settings, "ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_KEY", "prod-artifact-signing-key-distinct-and-random-789012")
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
     monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
     monkeypatch.setattr(settings, "WORKER_MODE", "inline")
@@ -128,8 +130,11 @@ def test_docker_compose_and_env_example_enforce_secure_defaults():
         env_block = "\n".join(services[app_svc]["environment"])
         assert "SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}" in env_block
         assert "ENCRYPTION_KEY=${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}" in env_block
+        assert "ARTIFACT_SIGNING_KEY=${ARTIFACT_SIGNING_KEY:?Set ARTIFACT_SIGNING_KEY in .env}" in env_block
         assert "ENCRYPTION_FALLBACK_KEYS=" in env_block
         assert "ALLOW_LEGACY_SECRET_KEY_DECRYPTION=" in env_block
+        assert "ARTIFACT_SIGNING_FALLBACK_KEYS=" in env_block
+        assert "ALLOW_LEGACY_SECRET_KEY_ARTIFACT_VERIFY=" in env_block
         assert "REQUIRE_AUTH=${REQUIRE_AUTH:-true}" in env_block
         assert "REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0" in env_block
         assert "S3_ACCESS_KEY=${MINIO_ROOT_USER}" in env_block
@@ -138,6 +143,39 @@ def test_docker_compose_and_env_example_enforce_secure_defaults():
     root_env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
     assert "REQUIRE_AUTH=true" in root_env_example
     assert "ENCRYPTION_KEY=" in root_env_example
+    assert "ARTIFACT_SIGNING_KEY=" in root_env_example
     assert "REDIS_PASSWORD=" in root_env_example
     assert "POSTGRES_PASSWORD=autosage" not in root_env_example
     assert "MINIO_ROOT_PASSWORD=minioadmin" not in root_env_example
+
+
+def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, caplog):
+    """INFRA-01 follow-up: ml-worker run_worker_loop never logs plaintext REDIS_URL password."""
+    import asyncio
+    import logging
+    import sys
+
+    worker_dir = str(REPO_ROOT / "services" / "ml-worker")
+    if worker_dir not in sys.path:
+        sys.path.insert(0, worker_dir)
+    import worker as ml_worker
+
+    secret_pw = "SuperSecretRedisPass_2026_Canary"
+    monkeypatch.setattr(settings, "ENV", "development")
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{(tmp_path / 'w.db').as_posix()}")
+    monkeypatch.setattr(settings, "REDIS_URL", f"redis://default:{secret_pw}@redis.internal:6379/0")
+    monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
+
+    class _FakeRedis:
+        def blpop(self, *a, **kw):
+            return None
+
+    monkeypatch.setattr(ml_worker.redis.Redis, "from_url", staticmethod(lambda *a, **kw: _FakeRedis()))
+
+    with caplog.at_level(logging.INFO, logger="autosage.ml_worker"):
+        asyncio.run(ml_worker.run_worker_loop(once=True))
+
+    logged_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "AutoSage ML Worker listening on Redis queue" in logged_text
+    assert secret_pw not in logged_text
+    assert "redis://default:***@redis.internal:6379/0" in logged_text

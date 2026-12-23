@@ -63,6 +63,17 @@ def test_studio_chat_rejects_sensitive_context_fields_and_masks_tokens(isolated_
     )
     assert r_nested.status_code == 422
 
+    # Sensitive metadata or unexpected keys in chat history MUST also be rejected
+    r_hist = client.post(
+        "/api/v1/llm/studio-chat",
+        json={
+            "question": "Summarize dataset",
+            "context": {"projectName": "P"},
+            "history": [{"role": "user", "content": "hi", "context": {"apiKey": "sec_live_123"}}],
+        },
+    )
+    assert r_hist.status_code == 422
+
     # 2. Safe non-secret deployment context works and redacts any accidental secret token in question
     r_ok = client.post(
         "/api/v1/llm/studio-chat",

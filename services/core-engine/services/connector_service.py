@@ -12,7 +12,7 @@ import sqlite3
 import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
 
 import httpx
 import pandas as pd
@@ -142,6 +142,230 @@ def _allow_private_egress() -> bool:
     return bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
 
 
+_FORBIDDEN_LIBPQ_PARAMS = frozenset({
+    "host",
+    "hostaddr",
+    "passfile",
+    "service",
+    "sslkey",
+    "sslcert",
+    "sslrootcert",
+    "sslcrl",
+    "sslpassword",
+    "krbsrvname",
+})
+_SAFE_LIBPQ_PARAMS = frozenset({"sslmode", "application_name", "connect_timeout", "target_session_attrs"})
+
+
+def _split_authority_uri(uri: str) -> Tuple[str, str, str, str, str, str]:
+    """Split URI into (scheme, user, password, authority_hosts, dbname_path, query)."""
+    raw = (uri or "").strip()
+    if "://" not in raw:
+        raise ValueError("Connection URI must include a scheme (e.g. postgresql:// or mongodb://)")
+    scheme, rest = raw.split("://", 1)
+    cut_candidates = [idx for idx in (rest.find("/"), rest.find("?")) if idx >= 0]
+    cut = min(cut_candidates) if cut_candidates else len(rest)
+    authority = rest[:cut]
+    tail = rest[cut:]
+    if "?" in tail:
+        path_part, query_part = tail.split("?", 1)
+    else:
+        path_part, query_part = tail, ""
+
+    user = ""
+    password = ""
+    hosts_raw = authority
+    if "@" in authority:
+        userinfo, hosts_raw = authority.rsplit("@", 1)
+        if ":" in userinfo:
+            raw_u, raw_p = userinfo.split(":", 1)
+            user = unquote(raw_u)
+            password = unquote(raw_p)
+        else:
+            user = unquote(userinfo)
+
+    return scheme.lower(), user, password, hosts_raw, path_part.lstrip("/"), query_part
+
+
+def _prepare_postgres_connect_kwargs(config: Dict[str, Any], allow_priv: bool) -> Dict[str, Any]:
+    """Parse single or multi-host Postgres URI/dict, validate IPs, and return libpq host+hostaddr kwargs."""
+    uri = str(config.get("uri") or "").strip()
+    extra_params: Dict[str, Any] = {}
+    if uri:
+        scheme, user, password, hosts_raw, dbname, query_part = _split_authority_uri(uri)
+        if scheme not in ("postgres", "postgresql"):
+            raise ValueError("PostgreSQL URI must start with postgresql:// or postgres://")
+        seeds = network_security.parse_authority_hosts(hosts_raw, 5432)
+        for k, v in parse_qsl(query_part, keep_blank_values=True):
+            kl = k.strip().lower()
+            if kl in _FORBIDDEN_LIBPQ_PARAMS:
+                raise ValueError(f"PostgreSQL URI parameter '{k}' is not permitted for security")
+            if kl in _SAFE_LIBPQ_PARAMS:
+                extra_params[kl] = v
+        dbname = dbname or str(config.get("database") or "postgres")
+        user = user or str(config.get("username") or config.get("user") or "postgres")
+        password = password or str(config.get("password") or "")
+    else:
+        raw_host = str(config.get("host") or "localhost")
+        default_port = int(config.get("port", 5432))
+        seeds = network_security.parse_authority_hosts(raw_host, default_port)
+        dbname = str(config.get("database", "postgres"))
+        user = str(config.get("username", config.get("user", "postgres")))
+        password = str(config.get("password", ""))
+        if config.get("sslmode"):
+            extra_params["sslmode"] = str(config["sslmode"])
+
+    pinned_ips: List[str] = []
+    hosts: List[str] = []
+    ports: List[str] = []
+    for h, p in seeds:
+        pinned = network_security.resolve_and_validate_ip(h, port=p, allow_private=allow_priv)
+        hosts.append(h.strip().strip("[]"))
+        pinned_ips.append(pinned)
+        ports.append(str(p))
+
+    port_val: Any = int(ports[0]) if len(ports) == 1 else ",".join(ports)
+    kwargs: Dict[str, Any] = {
+        "host": ",".join(hosts),
+        "hostaddr": ",".join(pinned_ips),
+        "port": port_val,
+        "dbname": dbname,
+        "user": user,
+        "password": password,
+        "connect_timeout": int(extra_params.pop("connect_timeout", 8)),
+    }
+    kwargs.update(extra_params)
+    return kwargs
+
+
+def _prepare_mysql_connect_kwargs(config: Dict[str, Any], allow_priv: bool) -> Dict[str, Any]:
+    uri = str(config.get("uri") or "").strip()
+    if uri:
+        scheme, user, password, hosts_raw, dbname, _ = _split_authority_uri(uri)
+        if scheme not in ("mysql", "mysql+pymysql"):
+            raise ValueError("MySQL URI must start with mysql://")
+        seeds = network_security.parse_authority_hosts(hosts_raw, 3306)
+        user = user or "root"
+    else:
+        raw_host = str(config.get("host") or "localhost")
+        default_port = int(config.get("port", 3306))
+        seeds = network_security.parse_authority_hosts(raw_host, default_port)
+        dbname = str(config.get("database", ""))
+        user = str(config.get("username", config.get("user", "root")))
+        password = str(config.get("password", ""))
+
+    h, p = seeds[0]
+    for sh, sp in seeds:
+        network_security.resolve_and_validate_ip(sh, port=sp, allow_private=allow_priv)
+    pinned_ip = network_security.resolve_and_validate_ip(h, port=p, allow_private=allow_priv)
+    return {
+        "host": pinned_ip,
+        "port": p,
+        "database": dbname,
+        "user": user,
+        "password": password,
+        "connect_timeout": 8,
+    }
+
+
+def _validate_s3_endpoint(endpoint_url: str, allow_priv: bool) -> str:
+    validated = network_security.validate_outbound_url(endpoint_url, allow_private=allow_priv, resolve_dns=True)
+    parsed = urlparse(validated)
+    host = (parsed.hostname or "").lower().strip("[]")
+    host_port = f"{host}:{parsed.port}" if parsed.port else host
+    allowed = settings.s3_connector_allowed_hosts_list
+    if allowed:
+        if host not in allowed and host_port not in allowed:
+            raise ValueError(f"Custom S3 endpoint host '{host}' is not in S3_CONNECTOR_ALLOWED_HOSTS")
+    elif settings.is_production and not allow_priv:
+        raise ValueError("Custom S3 endpoints are disabled in production unless allowlisted in S3_CONNECTOR_ALLOWED_HOSTS")
+    return validated
+
+
+def _prepare_mongo_connect_spec(config: Dict[str, Any], allow_priv: bool) -> Tuple[str, str, Dict[str, Any]]:
+    """
+    Validate MongoDB URI or host/port against SSRF & SDAM internal pivoting.
+    Returns `(uri_or_host, db_name, client_kwargs)`.
+    """
+    allowed_srv = settings.mongodb_srv_allowed_hosts_list
+    uri = str(config.get("uri") or "").strip()
+    if uri:
+        scheme, user, password, hosts_raw, path_db, query_part = _split_authority_uri(uri)
+        qparams = dict((k.lower(), v) for k, v in parse_qsl(query_part, keep_blank_values=True))
+        uses_tls = qparams.get("tls", "").lower() == "true" or qparams.get("ssl", "").lower() == "true"
+        db_name = path_db or str(config.get("database") or "").strip() or "test"
+
+        if scheme == "mongodb+srv":
+            if ":" in hosts_raw or "," in hosts_raw:
+                raise ValueError("mongodb+srv:// URI must contain a single SRV hostname without ports")
+            srv_host = hosts_raw.strip().lower()
+            network_security.validate_outbound_host(srv_host, allow_private=allow_priv, resolve_dns=False)
+            if (settings.is_production or not allow_priv) and srv_host not in allowed_srv:
+                raise ValueError(
+                    "mongodb+srv:// is blocked in strict SSRF mode unless allowlisted in MONGODB_SRV_ALLOWED_HOSTS"
+                )
+            return uri, db_name, {"serverSelectionTimeoutMS": 5000, "connectTimeoutMS": 5000}
+
+        if scheme != "mongodb":
+            raise ValueError("MongoDB URI must use mongodb:// or mongodb+srv://")
+
+        seeds = network_security.parse_authority_hosts(hosts_raw, 27017)
+        pinned_seeds: List[Tuple[str, int, str]] = []
+        for h, p in seeds:
+            pinned = network_security.resolve_and_validate_ip(h, port=p, allow_private=allow_priv)
+            pinned_seeds.append((h.strip().strip("[]").lower(), p, pinned))
+
+        if len(pinned_seeds) > 1 and (settings.is_production or not allow_priv):
+            if not all(h in allowed_srv for h, _, _ in pinned_seeds):
+                raise ValueError(
+                    "Multi-host MongoDB replica set URIs require host allowlisting in MONGODB_SRV_ALLOWED_HOSTS"
+                )
+
+        if not uses_tls:
+            # Rewrite seed hosts to validated pinned IPs + lock directConnection on single host to prevent SDAM pivot
+            def _fmt_seed(ip_str: str, port_int: int) -> str:
+                return f"[{ip_str}]:{port_int}" if ":" in ip_str else f"{ip_str}:{port_int}"
+
+            auth_prefix = ""
+            if user or password:
+                auth_prefix = f"{quote(user, safe='')}:{quote(password, safe='')}@"
+            pinned_authority = auth_prefix + ",".join(_fmt_seed(ip, prt) for _, prt, ip in pinned_seeds)
+            path_suffix = f"/{path_db}" if path_db else "/"
+            q_suffix = f"?{query_part}" if query_part else ""
+            safe_uri = f"mongodb://{pinned_authority}{path_suffix}{q_suffix}"
+            kw: Dict[str, Any] = {"serverSelectionTimeoutMS": 5000, "connectTimeoutMS": 5000}
+            if len(pinned_seeds) == 1:
+                kw["directConnection"] = True
+            return safe_uri, db_name, kw
+
+        if settings.is_production and not allow_priv and not all(h in allowed_srv for h, _, _ in pinned_seeds):
+            raise ValueError(
+                "TLS MongoDB URIs require MONGODB_SRV_ALLOWED_HOSTS allowlisting in production"
+            )
+        kw_tls: Dict[str, Any] = {"serverSelectionTimeoutMS": 5000, "connectTimeoutMS": 5000}
+        if len(pinned_seeds) == 1:
+            kw_tls["directConnection"] = True
+        return uri, db_name, kw_tls
+
+    host = str(config.get("host", "localhost"))
+    port = int(config.get("port", 27017))
+    pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
+    db_name = str(config.get("database") or "test").strip()
+    kw_dict: Dict[str, Any] = {
+        "host": pinned_ip,
+        "port": port,
+        "directConnection": True,
+        "serverSelectionTimeoutMS": 5000,
+        "connectTimeoutMS": 5000,
+    }
+    user = config.get("username", config.get("user"))
+    password = config.get("password")
+    if user:
+        kw_dict["username"] = user
+        kw_dict["password"] = password or ""
+    return "", db_name, kw_dict
+
+
 def validate_connector_network_config(connector_type: str, config: Dict[str, Any]) -> None:
     """Validate connector network targets against SSRF and unsafe local SQLite access before persisting or connecting."""
     allow_priv = _allow_private_egress()
@@ -156,30 +380,13 @@ def validate_connector_network_config(connector_type: str, config: Dict[str, Any
     elif connector_type == "s3_parquet":
         ep_url = str(config.get("endpoint_url") or "").strip()
         if ep_url:
-            network_security.validate_outbound_url(ep_url, allow_private=allow_priv, resolve_dns=True)
-    elif connector_type in ("postgres", "mysql"):
-        default_port = 5432 if connector_type == "postgres" else 3306
-        uri = str(config.get("uri") or "").strip()
-        if uri:
-            _validate_db_uri_target(uri, default_port)
-        else:
-            host = str(config.get("host", "localhost"))
-            port = int(config.get("port", default_port))
-            network_security.validate_outbound_host(host, port=port, allow_private=allow_priv, resolve_dns=True)
-
-
-def _validate_db_uri_target(uri: str, default_port: int) -> str:
-    parsed = urlparse(uri)
-    if not parsed.hostname:
-        raise ValueError("Database URI must include a valid host")
-    port = parsed.port or default_port
-    network_security.validate_outbound_host(
-        parsed.hostname,
-        port=port,
-        allow_private=_allow_private_egress(),
-        resolve_dns=True,
-    )
-    return uri
+            _validate_s3_endpoint(ep_url, allow_priv)
+    elif connector_type == "postgres":
+        _prepare_postgres_connect_kwargs(config, allow_priv)
+    elif connector_type == "mysql":
+        _prepare_mysql_connect_kwargs(config, allow_priv)
+    elif connector_type == "mongodb":
+        _prepare_mongo_connect_spec(config, allow_priv)
 
 
 def _connect_sql(connector_type: str, config: Dict[str, Any]):
@@ -196,51 +403,14 @@ def _connect_sql(connector_type: str, config: Dict[str, Any]):
     if connector_type == "postgres":
         import psycopg2
 
-        uri = config.get("uri")
-        if uri:
-            _validate_db_uri_target(str(uri), 5432)
-            return psycopg2.connect(uri, connect_timeout=8)
-        host = str(config.get("host", "localhost"))
-        port = int(config.get("port", 5432))
-        pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
-        return psycopg2.connect(
-            host=host,
-            hostaddr=pinned_ip,
-            port=port,
-            dbname=config.get("database", "postgres"),
-            user=config.get("username", config.get("user", "postgres")),
-            password=config.get("password", ""),
-            connect_timeout=8,
-        )
+        kwargs = _prepare_postgres_connect_kwargs(config, allow_priv)
+        return psycopg2.connect(**kwargs)
 
     if connector_type == "mysql":
         import pymysql
 
-        uri = config.get("uri")
-        if uri:
-            parsed = urlparse(uri)
-            host = parsed.hostname or ""
-            port = parsed.port or 3306
-            pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
-            return pymysql.connect(
-                host=pinned_ip,
-                port=port,
-                database=(parsed.path or "/").lstrip("/"),
-                user=parsed.username or "root",
-                password=parsed.password or "",
-                connect_timeout=8,
-            )
-        host = str(config.get("host", "localhost"))
-        port = int(config.get("port", 3306))
-        pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
-        return pymysql.connect(
-            host=pinned_ip,
-            port=port,
-            database=config.get("database", ""),
-            user=config.get("username", config.get("user", "root")),
-            password=config.get("password", ""),
-            connect_timeout=8,
-        )
+        kwargs = _prepare_mysql_connect_kwargs(config, allow_priv)
+        return pymysql.connect(**kwargs)
 
     raise ValueError(f"Unsupported SQL connector type: {connector_type}")
 
@@ -274,37 +444,11 @@ def _connect_mongo(config: Dict[str, Any]):
     from pymongo import MongoClient
 
     allow_priv = _allow_private_egress()
-    uri = str(config.get("uri") or "").strip()
-    if uri:
-        parsed = urlparse(uri)
-        if not parsed.hostname:
-            raise ValueError("MongoDB URI must include a valid host")
-        network_security.validate_outbound_host(
-            parsed.hostname,
-            port=parsed.port or 27017,
-            allow_private=allow_priv,
-            resolve_dns=True,
-        )
-        db_name = (parsed.path or "").lstrip("/").split("?", 1)[0] or str(config.get("database") or "").strip() or "test"
-        client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
-        return client, client[db_name]
-
-    host = str(config.get("host", "localhost"))
-    port = int(config.get("port", 27017))
-    pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
-    db_name = str(config.get("database") or "test").strip()
-    user = config.get("username", config.get("user"))
-    password = config.get("password")
-    kwargs: Dict[str, Any] = {
-        "host": pinned_ip,
-        "port": port,
-        "serverSelectionTimeoutMS": 5000,
-        "connectTimeoutMS": 5000,
-    }
-    if user:
-        kwargs["username"] = user
-        kwargs["password"] = password or ""
-    client = MongoClient(**kwargs)
+    safe_uri, db_name, kwargs = _prepare_mongo_connect_spec(config, allow_priv)
+    if safe_uri:
+        client = MongoClient(safe_uri, **kwargs)
+    else:
+        client = MongoClient(**kwargs)
     return client, client[db_name]
 
 
@@ -341,15 +485,13 @@ def _parse_s3_location(config: Dict[str, Any]) -> Tuple[str, str]:
 
 def _build_s3_connector_client(config: Dict[str, Any]):
     import boto3
+    from botocore.config import Config
 
-    kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
+    boto_cfg = Config(retries={"max_attempts": 1}, connect_timeout=5, read_timeout=15)
+    kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1"), "config": boto_cfg}
     endpoint_url = str(config.get("endpoint_url") or "").strip()
     if endpoint_url:
-        kwargs["endpoint_url"] = network_security.validate_outbound_url(
-            endpoint_url,
-            allow_private=_allow_private_egress(),
-            resolve_dns=True,
-        )
+        kwargs["endpoint_url"] = _validate_s3_endpoint(endpoint_url, _allow_private_egress())
     if config.get("access_key"):
         kwargs["aws_access_key_id"] = config["access_key"]
     if config.get("secret_key"):

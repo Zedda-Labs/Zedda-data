@@ -252,3 +252,169 @@ def test_connectors_federation_and_llm_gateway_enforce_ssrf_and_gemini_header(is
     # Explicit ALLOW_PRIVATE_NETWORK_EGRESS=True permits dev local target
     monkeypatch.setattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", True)
     assert network_security.validate_outbound_url("http://127.0.0.1:9000", allow_private=True) == "http://127.0.0.1:9000"
+
+
+def test_postgres_uri_mongodb_s3_and_duckdb_native_drivers_enforced(monkeypatch):
+    """SEC-07 follow-up: Verify Postgres multi-host pinning, Mongo SRV/SDAM controls, S3 allowlist, DuckDB fallback & proxy guard."""
+    monkeypatch.setattr(settings, "ENV", "development")
+    monkeypatch.setattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)
+    monkeypatch.setattr(settings, "S3_CONNECTOR_ALLOWED_HOSTS", "")
+    monkeypatch.setattr(settings, "MONGODB_SRV_ALLOWED_HOSTS", "")
+
+    # 1. Proxy env vars do NOT hijack create_safe_sync_client
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:59999")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:59999")
+    safe_c = network_security.create_safe_sync_client()
+    try:
+        assert safe_c.trust_env is False
+        assert safe_c._mounts == {}
+    finally:
+        safe_c.close()
+
+    # 2. Multi-host Postgres URI preserves hostnames for TLS while pinning hostaddr IPs and blocking override params
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [
+                (
+                    socket.AF_INET,
+                    socket.SOCK_STREAM,
+                    6,
+                    "",
+                    ("93.184.216.34" if "pg1" in host else "93.184.216.35", port or 5432),
+                )
+            ],
+        )
+        kw = connector_service._prepare_postgres_connect_kwargs(
+            {"uri": "postgresql://u:p@pg1.example.com:5432,pg2.example.com:5433/db?sslmode=verify-full"},
+            allow_priv=False,
+        )
+        assert kw["host"] == "pg1.example.com,pg2.example.com"
+        assert kw["hostaddr"] == "93.184.216.34,93.184.216.35"
+        assert kw["port"] == "5432,5433"
+        assert kw["sslmode"] == "verify-full"
+
+        # Dangerous libpq URI query params rejected
+        with pytest.raises(ValueError, match="not permitted"):
+            connector_service._prepare_postgres_connect_kwargs(
+                {"uri": "postgresql://u:p@pg1.example.com:5432/db?hostaddr=127.0.0.1"},
+                allow_priv=False,
+            )
+
+    # 3. MongoDB URI pinning + directConnection + mongodb+srv blocking & allowlist
+    with pytest.raises(ValueError, match="mongodb\\+srv"):
+        connector_service._prepare_mongo_connect_spec(
+            {"uri": "mongodb+srv://u:p@cluster0.example.com/crm"},
+            allow_priv=False,
+        )
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.40", port or 27017))],
+        )
+        safe_uri, db_name, mongo_kw = connector_service._prepare_mongo_connect_spec(
+            {"uri": "mongodb://u:p@mongo1.example.com:27017/crm"},
+            allow_priv=False,
+        )
+        assert safe_uri == "mongodb://u:p@93.184.216.40:27017/crm"
+        assert db_name == "crm"
+        assert mongo_kw["directConnection"] is True
+
+        # Multi-host replica set URI blocked without allowlist
+        with pytest.raises(ValueError, match="MONGODB_SRV_ALLOWED_HOSTS"):
+            connector_service._prepare_mongo_connect_spec(
+                {"uri": "mongodb://u:p@m1.example.com:27017,m2.example.com:27017/crm"},
+                allow_priv=False,
+            )
+
+    # Allowlisted SRV works when explicitly configured
+    monkeypatch.setattr(settings, "MONGODB_SRV_ALLOWED_HOSTS", "cluster0.example.com")
+    srv_uri, _, _ = connector_service._prepare_mongo_connect_spec(
+        {"uri": "mongodb+srv://u:p@cluster0.example.com/crm"},
+        allow_priv=False,
+    )
+    assert srv_uri == "mongodb+srv://u:p@cluster0.example.com/crm"
+
+    # 4. S3 custom endpoints disabled in production unless allowlisted
+    monkeypatch.setattr(settings, "ENV", "production")
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.50", port or 443))],
+        )
+        with pytest.raises(ValueError, match="S3_CONNECTOR_ALLOWED_HOSTS"):
+            connector_service.validate_connector_network_config(
+                "s3_parquet",
+                {"uri": "s3://bucket/data.parquet", "endpoint_url": "https://s3.untrusted.example.com"},
+            )
+        monkeypatch.setattr(settings, "S3_CONNECTOR_ALLOWED_HOSTS", "s3.trusted.example.com")
+        connector_service.validate_connector_network_config(
+            "s3_parquet",
+            {"uri": "s3://bucket/data.parquet", "endpoint_url": "https://s3.trusted.example.com"},
+        )
+
+    # 5. DuckDB federation forces Arrow/Python fallback in strict mode (never invoking C++ ATTACH / httpfs)
+    import duckdb
+    import polars as pl
+
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.60", port or 5432))],
+        )
+        mp.setattr(
+            federation_service,
+            "_try_load_duckdb_extension",
+            lambda *a, **kw: (_ for _ in ()).throw(AssertionError("DuckDB native network extension must not load in strict mode")),
+        )
+        mp.setattr(
+            connector_service,
+            "snapshot_to_polars",
+            lambda *a, **kw: pl.DataFrame({"id": [1], "v": [10]}),
+        )
+        with duckdb.connect() as con:
+            _, _, mode_pg = federation_service._bind_connection_node(
+                con,
+                0,
+                {"connector_type": "postgres", "table_name": "users", "config": {"host": "pg.example.com", "port": 5432}},
+                100,
+            )
+            _, _, mode_s3 = federation_service._bind_connection_node(
+                con,
+                1,
+                {"connector_type": "s3_parquet", "config": {"uri": "s3://b/f.parquet", "endpoint_url": "https://s3.trusted.example.com"}},
+                100,
+            )
+            assert mode_pg == "arrow_fallback"
+            assert mode_s3 == "arrow_fallback"
+
+    # 6. Webhook 3xx redirect treated as failure in alert_service
+    from models.orm_models import AlertChannel
+    import asyncio
+
+    class _Fake302Resp:
+        status_code = 302
+        text = "Found"
+
+    class _Fake302Client:
+        async def post(self, url, json=None, timeout=8.0):
+            return _Fake302Resp()
+
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "ENV", "development")
+        mp.setattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)
+        mp.setattr(alert_service, "validate_webhook_url", lambda u: u)
+        ch = AlertChannel(id="ch-302", channel_type="slack", encrypted_url="", name="r", enabled=True)
+        mp.setattr(alert_service.auth_service, "decrypt_secret", lambda _: "https://hooks.example.com/a")
+        res = asyncio.run(
+            alert_service.send_channel_webhook(ch, event="test", title="t", message="m", http_client=_Fake302Client())
+        )
+        assert res["sent"] is False
+        assert "redirect" in (res["error"] or "").lower()

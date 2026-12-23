@@ -570,6 +570,13 @@ interface AutoSageStore {
 // STORE IMPLEMENTATION
 // ============================================================
 
+export function buildSafeStudioHistory(messages: ChatMessage[]) {
+  return (messages || []).slice(-10).map(m => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: String(m.content || ""),
+  }));
+}
+
 export function buildSafeStudioContext(project: Project) {
   const safeDeployments = (project.deployments || []).map(d => ({
     id: d.id,
@@ -2110,7 +2117,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     try {
       const context = buildSafeStudioContext(project);
 
-      const existingMessages = (get().chatMessages[pid] || []).slice(-10);
+      const history = buildSafeStudioHistory(get().chatMessages[pid] || []);
 
       const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
       const authToken = api.getAuthToken();
@@ -2122,7 +2129,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         body: JSON.stringify({
           question,
           context,
-          history: existingMessages,
+          history,
         }),
       });
 

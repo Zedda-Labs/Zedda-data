@@ -903,9 +903,23 @@ class StudioChatContext(BaseModel):
         return self
 
 
+class StudioChatHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = Field(..., max_length=16000)
+
+
 class StudioChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(..., min_length=1, max_length=4000)
     context: StudioChatContext = Field(default_factory=StudioChatContext)
-    history: List[Dict[str, Any]] = Field(default_factory=list)
+    history: List[StudioChatHistoryItem] = Field(default_factory=list)
     provider: Optional[str] = None
     model: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _reject_sensitive_history_or_context(self) -> "StudioChatRequest":
+        _assert_no_secret_keys(self.model_dump())
+        return self

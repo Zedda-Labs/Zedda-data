@@ -191,6 +191,12 @@ def test_mongodb_connector_flatten_security_and_federated_join(isolated_env, mon
         def close(self):
             pass
 
+    import socket
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 27017))],
+    )
     monkeypatch.setattr(connector_service, "_connect_mongo", lambda cfg: (_FakeMongoClient(), _FakeDb()))
 
     proj = http_client.post("/api/v1/projects", json={"name": "Mongo Federation"}).json()
@@ -201,7 +207,7 @@ def test_mongodb_connector_flatten_security_and_federated_join(isolated_env, mon
         json={
             "name": "ProdMongo",
             "connector_type": "mongodb",
-            "config": {"uri": "mongodb://user:pass@mongo.example.local:27017/crm"},
+            "config": {"uri": "mongodb://user:pass@mongo.example.com:27017/crm"},
         },
     )
     assert conn_res.status_code == 200, conn_res.text

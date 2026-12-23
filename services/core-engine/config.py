@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     ENCRYPTION_FALLBACK_KEYS: str = ""
     ALLOW_LEGACY_SECRET_KEY_DECRYPTION: bool = True
 
+    # Dedicated Artifact Provenance Signing & Key Rotation (SEC-02)
+    ARTIFACT_SIGNING_KEY: str = ""
+    ARTIFACT_SIGNING_FALLBACK_KEYS: str = ""
+    ALLOW_LEGACY_SECRET_KEY_ARTIFACT_VERIFY: bool = True
+
     # Billing / Webhooks
     STRIPE_API_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
@@ -98,6 +103,8 @@ class Settings(BaseSettings):
     ALLOW_PRIVATE_NETWORK_EGRESS: bool = False
     ALLOW_LOCAL_OLLAMA: bool = True
     SQLITE_CONNECTOR_ALLOWED_DIR: str = ""
+    S3_CONNECTOR_ALLOWED_HOSTS: str = ""
+    MONGODB_SRV_ALLOWED_HOSTS: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:
@@ -106,6 +113,18 @@ class Settings(BaseSettings):
     @property
     def encryption_fallback_keys_list(self) -> List[str]:
         return [k.strip() for k in self.ENCRYPTION_FALLBACK_KEYS.split(",") if k.strip()]
+
+    @property
+    def artifact_signing_fallback_keys_list(self) -> List[str]:
+        return [k.strip() for k in self.ARTIFACT_SIGNING_FALLBACK_KEYS.split(",") if k.strip()]
+
+    @property
+    def s3_connector_allowed_hosts_list(self) -> List[str]:
+        return [h.strip().lower() for h in self.S3_CONNECTOR_ALLOWED_HOSTS.split(",") if h.strip()]
+
+    @property
+    def mongodb_srv_allowed_hosts_list(self) -> List[str]:
+        return [h.strip().lower() for h in self.MONGODB_SRV_ALLOWED_HOSTS.split(",") if h.strip()]
 
     @property
     def is_development(self) -> bool:
@@ -131,6 +150,14 @@ class Settings(BaseSettings):
             errors.append("ENCRYPTION_KEY must be set to a strong dedicated key (>= 32 characters or Fernet key)")
         elif secret_key and enc_key == secret_key:
             errors.append("ENCRYPTION_KEY must be distinct from JWT SECRET_KEY")
+
+        art_key = (self.ARTIFACT_SIGNING_KEY or "").strip()
+        if not art_key or art_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(art_key) < 32:
+            errors.append("ARTIFACT_SIGNING_KEY must be set to a strong dedicated key (>= 32 characters)")
+        elif secret_key and art_key == secret_key:
+            errors.append("ARTIFACT_SIGNING_KEY must be distinct from JWT SECRET_KEY")
+        elif enc_key and art_key == enc_key:
+            errors.append("ARTIFACT_SIGNING_KEY must be distinct from ENCRYPTION_KEY")
 
         if not self.REQUIRE_AUTH:
             errors.append("REQUIRE_AUTH must be true in production")

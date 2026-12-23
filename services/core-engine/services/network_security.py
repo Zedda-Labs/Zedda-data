@@ -147,6 +147,44 @@ def validate_outbound_host(
     return clean
 
 
+def parse_authority_hosts(authority: str, default_port: int) -> list[tuple[str, int]]:
+    """Parse single or comma-separated `host[:port]` authority entries, stripping any userinfo."""
+    raw = (authority or "").strip()
+    if "@" in raw:
+        raw = raw.rsplit("@", 1)[1]
+    if not raw:
+        raise ValueError("Outbound URI must include a valid host")
+
+    seeds: list[tuple[str, int]] = []
+    for part in raw.split(","):
+        item = part.strip()
+        if not item:
+            raise ValueError("Outbound URI contains an empty host entry")
+        if item.startswith("["):
+            end_bracket = item.find("]")
+            if end_bracket == -1:
+                raise ValueError(f"Malformed IPv6 authority entry: {item!r}")
+            host = item[1:end_bracket]
+            rest = item[end_bracket + 1 :]
+            if rest:
+                if not rest.startswith(":"):
+                    raise ValueError(f"Malformed IPv6 port entry: {item!r}")
+                port = int(rest[1:])
+            else:
+                port = default_port
+        elif ":" in item:
+            host_part, port_part = item.rsplit(":", 1)
+            host = host_part
+            port = int(port_part)
+        else:
+            host = item
+            port = default_port
+        if port < 1 or port > 65535:
+            raise ValueError(f"Invalid port: {port}")
+        seeds.append((host, port))
+    return seeds
+
+
 def validate_outbound_url(
     url: str,
     *,
@@ -226,17 +264,17 @@ class SafeAsyncBackend(AnyIOBackend):
 
 
 def create_safe_sync_client(*, timeout: float = 10.0, allow_private: bool = False) -> httpx.Client:
-    """Create a redirect-disabled httpx.Client pinned against DNS rebinding."""
+    """Create a redirect-disabled, proxy-env-disabled httpx.Client pinned against DNS rebinding."""
     transport = httpx.HTTPTransport()
     transport._pool._network_backend = SafeSyncBackend(allow_private=allow_private)
-    return httpx.Client(timeout=timeout, follow_redirects=False, transport=transport)
+    return httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport)
 
 
 def create_safe_async_client(*, timeout: float = 45.0, allow_private: bool = False) -> httpx.AsyncClient:
-    """Create a redirect-disabled httpx.AsyncClient pinned against DNS rebinding."""
+    """Create a redirect-disabled, proxy-env-disabled httpx.AsyncClient pinned against DNS rebinding."""
     transport = httpx.AsyncHTTPTransport()
     transport._pool._network_backend = SafeAsyncBackend(allow_private=allow_private)
-    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=transport)
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False, transport=transport)
 
 
 def fetch_bounded_bytes(

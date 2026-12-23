@@ -124,6 +124,9 @@ async def send_channel_webhook(
             ) as client:
                 resp = await client.post(url, json=payload)
         channel.last_triggered_at = utc_now()
+        if 300 <= resp.status_code < 400:
+            channel.last_error = f"HTTP {resp.status_code}: Webhook redirect blocked for security"
+            return {"channel_id": channel.id, "sent": False, "status_code": resp.status_code, "error": channel.last_error}
         if resp.status_code >= 400:
             channel.last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
             return {"channel_id": channel.id, "sent": False, "status_code": resp.status_code, "error": channel.last_error}

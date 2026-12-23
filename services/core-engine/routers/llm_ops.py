@@ -821,8 +821,14 @@ async def studio_cortex_chat(
     sanitized_sys, _ = ai_security_service.redact_pii(sys_prompt)
     msgs = [{"role": "system", "content": sanitized_sys}]
     for item in (request.history or [])[-10:]:
-        role = "user" if item.get("role") == "user" else "assistant"
-        msgs.append({"role": role, "content": str(item.get("content") or "")})
+        if hasattr(item, "role"):
+            raw_role = item.role
+            raw_content = item.content
+        else:
+            raw_role = item.get("role")
+            raw_content = item.get("content")
+        role = "user" if raw_role == "user" else "assistant"
+        msgs.append({"role": role, "content": str(raw_content or "")})
     msgs.append({"role": "user", "content": request.question})
 
     sanitized_msgs, _ = ai_security_service.inspect_messages(msgs, redact=True, scan_injection=False)

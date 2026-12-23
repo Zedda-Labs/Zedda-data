@@ -152,3 +152,56 @@ def test_external_or_untrusted_artifacts_blocked_at_serving_and_export(isolated_
         json={"features": {"x": 1}},
     )
     assert pred_spoof.status_code == 422
+
+
+def test_dedicated_artifact_signing_key_separation_and_rotation(monkeypatch):
+    """SEC-02 follow-up: Dedicated ARTIFACT_SIGNING_KEY, legacy v1 verification, fallback rotation & prod enforcement."""
+    import hashlib
+    import hmac
+
+    jwt_secret = "jwt-signing-secret-distinct-and-long-enough-123456"
+    art_key_v1 = "artifact-signing-key-v1-strong-distinct-secret-12345"
+    art_key_v2 = "artifact-signing-key-v2-strong-distinct-secret-67890"
+
+    monkeypatch.setattr(settings, "ENV", "development")
+    monkeypatch.setattr(settings, "SECRET_KEY", jwt_secret)
+    monkeypatch.setattr(settings, "ENCRYPTION_KEY", "enc-key-distinct-and-long-enough-for-test-987654")
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_KEY", art_key_v1)
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_FALLBACK_KEYS", "")
+    monkeypatch.setattr(settings, "ALLOW_LEGACY_SECRET_KEY_ARTIFACT_VERIFY", True)
+
+    payload = b"model-payload-bytes"
+    signed_v1 = artifact_security.sign_artifact_bytes(payload)
+    assert artifact_security.verify_artifact_bytes(signed_v1) == payload
+
+    # Legacy v1 signature derived from SECRET_KEY still verifies when migration flag is True
+    legacy_key = hashlib.sha256(b"autosage-artifact-provenance-v1:" + jwt_secret.encode("utf-8")).digest()
+    legacy_mac = hmac.new(legacy_key, payload, hashlib.sha256).hexdigest().encode("ascii")
+    legacy_env = b"ASGSIG1:" + legacy_mac + b":" + payload
+    assert artifact_security.verify_artifact_bytes(legacy_env) == payload
+
+    # Rotate to art_key_v2 with art_key_v1 in fallback -> verify both and re-sign to art_key_v2
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_KEY", art_key_v2)
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_FALLBACK_KEYS", art_key_v1)
+    assert artifact_security.verify_artifact_bytes(signed_v1) == payload
+    resigned = artifact_security.resign_artifact_bytes(legacy_env)
+    assert resigned != legacy_env
+
+    # Disable legacy & fallback -> only art_key_v2-signed artifact verifies
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_FALLBACK_KEYS", "")
+    monkeypatch.setattr(settings, "ALLOW_LEGACY_SECRET_KEY_ARTIFACT_VERIFY", False)
+    assert artifact_security.verify_artifact_bytes(resigned) == payload
+    with pytest.raises(ValueError, match="signature verification failed"):
+        artifact_security.verify_artifact_bytes(signed_v1)
+    with pytest.raises(ValueError, match="signature verification failed"):
+        artifact_security.verify_artifact_bytes(legacy_env)
+
+    # Production fails cleanly when ARTIFACT_SIGNING_KEY is missing or equals SECRET_KEY
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_KEY", "")
+    with pytest.raises(RuntimeError, match="ARTIFACT_SIGNING_KEY"):
+        artifact_security.sign_artifact_bytes(payload)
+
+    monkeypatch.setattr(settings, "ARTIFACT_SIGNING_KEY", jwt_secret)
+    with pytest.raises(RuntimeError, match="distinct"):
+        artifact_security.sign_artifact_bytes(payload)

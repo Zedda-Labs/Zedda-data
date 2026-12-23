@@ -149,6 +149,11 @@ _SQL_ATTACH_META: Dict[str, Tuple[str, str]] = {
 }
 
 
+def _strict_federation_network_mode() -> bool:
+    """Disable native C++ DuckDB network extensions unless private egress is explicitly allowed in non-prod."""
+    return settings.is_production or not bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
+
+
 def _attach_sql_catalog(
     con: duckdb.DuckDBPyConnection,
     *,
@@ -171,22 +176,12 @@ def _attach_sql_catalog(
         attach_target = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
         fallback_tbl = parts[-1]
     else:
-        attach_target = _build_attach_dsn(ctype, cfg)
-        parsed_target = urlparse(attach_target) if "://" in attach_target else None
-        host_to_resolve = parsed_target.hostname if parsed_target and parsed_target.hostname else str(cfg.get("host") or "")
-        port_to_resolve = (
-            parsed_target.port
-            if parsed_target and parsed_target.port
-            else int(cfg.get("port") or (5432 if ctype == "postgres" else 3306))
-        )
-        if host_to_resolve:
-            network_security.validate_outbound_host(
-                host_to_resolve,
-                port=port_to_resolve,
-                allow_private=bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)),
-                resolve_dns=True,
-            )
+        connector_service.validate_connector_network_config(ctype, cfg)
         fallback_tbl = ".".join(parts)
+        if _strict_federation_network_mode():
+            # Force pinned Python connector -> Arrow staging; avoid unpinned DuckDB C++ network driver.
+            return _stage_via_connector_arrow(con, staging_name, ctype, cfg, fallback_tbl, source_row_limit, "arrow_fallback")
+        attach_target = _build_attach_dsn(ctype, cfg)
 
     if _try_load_duckdb_extension(con, ext):
         try:
@@ -236,17 +231,11 @@ def _bind_connection_node(
         )
 
     if ctype == "s3_parquet":
-        allow_priv = bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
-        ep_url = str(cfg.get("endpoint_url") or "").strip()
-        if ep_url:
-            ep_url = network_security.validate_outbound_url(
-                ep_url,
-                allow_private=allow_priv,
-                resolve_dns=True,
-            )
+        connector_service.validate_connector_network_config("s3_parquet", cfg)
         bucket, key = connector_service._parse_s3_location(cfg)
         s3_uri = f"s3://{bucket}/{key}"
-        if _try_load_duckdb_extension(con, "httpfs"):
+        ep_url = str(cfg.get("endpoint_url") or "").strip()
+        if not _strict_federation_network_mode() and _try_load_duckdb_extension(con, "httpfs"):
             try:
                 region = _esc_sql_str(str(cfg.get("region") or "us-east-1"))
                 ak = _esc_sql_str(str(cfg.get("access_key") or ""))
