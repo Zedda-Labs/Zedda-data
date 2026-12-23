@@ -62,13 +62,21 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
 
+    # Outbound Network / SSRF Policy (SEC-07)
+    ALLOW_PRIVATE_NETWORK_EGRESS: bool = False
+    ALLOW_LOCAL_OLLAMA: bool = True
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     @property
     def is_development(self) -> bool:
-        return self.ENV == "development"
+        return (self.ENV or "").strip().lower() == "development"
+
+    @property
+    def is_production(self) -> bool:
+        return (self.ENV or "").strip().lower() == "production"
 
     model_config = SettingsConfigDict(
         env_file=".env",

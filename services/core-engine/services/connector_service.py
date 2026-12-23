@@ -16,7 +16,8 @@ import httpx
 import pandas as pd
 import polars as pl
 
-from services import auth_service, data_service
+from config import settings
+from services import auth_service, data_service, network_security
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FORBIDDEN_SQL_RE = re.compile(
@@ -79,7 +80,50 @@ def _sqlite_path_from_config(config: Dict[str, Any]) -> str:
     raise ValueError("SQLite connector requires 'path' or 'uri'")
 
 
+def _allow_private_egress() -> bool:
+    return bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
+
+
+def validate_connector_network_config(connector_type: str, config: Dict[str, Any]) -> None:
+    """Validate connector network targets against SSRF before persisting or connecting."""
+    allow_priv = _allow_private_egress()
+    if connector_type == "http_csv":
+        network_security.validate_outbound_url(
+            str(config.get("url") or ""),
+            allow_private=allow_priv,
+            resolve_dns=True,
+        )
+    elif connector_type == "s3_parquet":
+        ep_url = str(config.get("endpoint_url") or "").strip()
+        if ep_url:
+            network_security.validate_outbound_url(ep_url, allow_private=allow_priv, resolve_dns=True)
+    elif connector_type in ("postgres", "mysql"):
+        default_port = 5432 if connector_type == "postgres" else 3306
+        uri = str(config.get("uri") or "").strip()
+        if uri:
+            _validate_db_uri_target(uri, default_port)
+        else:
+            host = str(config.get("host", "localhost"))
+            port = int(config.get("port", default_port))
+            network_security.validate_outbound_host(host, port=port, allow_private=allow_priv, resolve_dns=True)
+
+
+def _validate_db_uri_target(uri: str, default_port: int) -> str:
+    parsed = urlparse(uri)
+    if not parsed.hostname:
+        raise ValueError("Database URI must include a valid host")
+    port = parsed.port or default_port
+    network_security.validate_outbound_host(
+        parsed.hostname,
+        port=port,
+        allow_private=_allow_private_egress(),
+        resolve_dns=True,
+    )
+    return uri
+
+
 def _connect_sql(connector_type: str, config: Dict[str, Any]):
+    allow_priv = _allow_private_egress()
     if connector_type == "sqlite":
         db_path = _sqlite_path_from_config(config)
         return sqlite3.connect(db_path, timeout=10)
@@ -89,10 +133,15 @@ def _connect_sql(connector_type: str, config: Dict[str, Any]):
 
         uri = config.get("uri")
         if uri:
+            _validate_db_uri_target(str(uri), 5432)
             return psycopg2.connect(uri, connect_timeout=8)
+        host = str(config.get("host", "localhost"))
+        port = int(config.get("port", 5432))
+        pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
         return psycopg2.connect(
-            host=config.get("host", "localhost"),
-            port=int(config.get("port", 5432)),
+            host=host,
+            hostaddr=pinned_ip,
+            port=port,
             dbname=config.get("database", "postgres"),
             user=config.get("username", config.get("user", "postgres")),
             password=config.get("password", ""),
@@ -105,17 +154,23 @@ def _connect_sql(connector_type: str, config: Dict[str, Any]):
         uri = config.get("uri")
         if uri:
             parsed = urlparse(uri)
+            host = parsed.hostname or ""
+            port = parsed.port or 3306
+            pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
             return pymysql.connect(
-                host=parsed.hostname or "localhost",
-                port=parsed.port or 3306,
+                host=pinned_ip,
+                port=port,
                 database=(parsed.path or "/").lstrip("/"),
                 user=parsed.username or "root",
                 password=parsed.password or "",
                 connect_timeout=8,
             )
+        host = str(config.get("host", "localhost"))
+        port = int(config.get("port", 3306))
+        pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
         return pymysql.connect(
-            host=config.get("host", "localhost"),
-            port=int(config.get("port", 3306)),
+            host=pinned_ip,
+            port=port,
             database=config.get("database", ""),
             user=config.get("username", config.get("user", "root")),
             password=config.get("password", ""),
@@ -153,20 +208,30 @@ def _sanitize_mongo_value(val: Any) -> Any:
 def _connect_mongo(config: Dict[str, Any]):
     from pymongo import MongoClient
 
+    allow_priv = _allow_private_egress()
     uri = str(config.get("uri") or "").strip()
     if uri:
         parsed = urlparse(uri)
+        if not parsed.hostname:
+            raise ValueError("MongoDB URI must include a valid host")
+        network_security.validate_outbound_host(
+            parsed.hostname,
+            port=parsed.port or 27017,
+            allow_private=allow_priv,
+            resolve_dns=True,
+        )
         db_name = (parsed.path or "").lstrip("/").split("?", 1)[0] or str(config.get("database") or "").strip() or "test"
         client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
         return client, client[db_name]
 
-    host = config.get("host", "localhost")
+    host = str(config.get("host", "localhost"))
     port = int(config.get("port", 27017))
+    pinned_ip = network_security.resolve_and_validate_ip(host, port=port, allow_private=allow_priv)
     db_name = str(config.get("database") or "test").strip()
     user = config.get("username", config.get("user"))
     password = config.get("password")
     kwargs: Dict[str, Any] = {
-        "host": host,
+        "host": pinned_ip,
         "port": port,
         "serverSelectionTimeoutMS": 5000,
         "connectTimeoutMS": 5000,
@@ -209,20 +274,32 @@ def _parse_s3_location(config: Dict[str, Any]) -> Tuple[str, str]:
     return bucket, key
 
 
-def _fetch_s3_bytes(config: Dict[str, Any]) -> bytes:
+def _build_s3_connector_client(config: Dict[str, Any]):
     import boto3
 
-    bucket, key = _parse_s3_location(config)
     kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
-    if config.get("endpoint_url"):
-        kwargs["endpoint_url"] = config["endpoint_url"]
+    endpoint_url = str(config.get("endpoint_url") or "").strip()
+    if endpoint_url:
+        kwargs["endpoint_url"] = network_security.validate_outbound_url(
+            endpoint_url,
+            allow_private=_allow_private_egress(),
+            resolve_dns=True,
+        )
     if config.get("access_key"):
         kwargs["aws_access_key_id"] = config["access_key"]
     if config.get("secret_key"):
         kwargs["aws_secret_access_key"] = config["secret_key"]
-    client = boto3.client("s3", **kwargs)
+    return boto3.client("s3", **kwargs)
+
+
+def _fetch_s3_bytes(config: Dict[str, Any]) -> bytes:
+    bucket, key = _parse_s3_location(config)
+    client = _build_s3_connector_client(config)
     obj = client.get_object(Bucket=bucket, Key=key)
-    return obj["Body"].read()
+    body = obj["Body"].read(network_security.MAX_HTTP_CSV_BYTES + 1)
+    if len(body) > network_security.MAX_HTTP_CSV_BYTES:
+        raise ValueError("S3 Parquet object exceeds maximum allowed import size")
+    return body
 
 
 def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, Any]:
@@ -238,27 +315,25 @@ def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, An
             finally:
                 conn.close()
         elif connector_type == "s3_parquet":
-            import boto3
-
             bucket, key = _parse_s3_location(config)
-            kwargs: Dict[str, Any] = {"region_name": config.get("region", "us-east-1")}
-            if config.get("endpoint_url"):
-                kwargs["endpoint_url"] = config["endpoint_url"]
-            if config.get("access_key"):
-                kwargs["aws_access_key_id"] = config["access_key"]
-            if config.get("secret_key"):
-                kwargs["aws_secret_access_key"] = config["secret_key"]
-            client = boto3.client("s3", **kwargs)
+            client = _build_s3_connector_client(config)
             client.head_object(Bucket=bucket, Key=key)
         elif connector_type == "http_csv":
-            url = str(config.get("url") or "").strip()
-            if not url.startswith(("http://", "https://")):
-                raise ValueError("HTTP CSV connector requires a valid http:// or https:// URL")
-            with httpx.Client(timeout=8.0, follow_redirects=True) as client:
+            allow_priv = _allow_private_egress()
+            url = network_security.validate_outbound_url(
+                str(config.get("url") or ""),
+                allow_private=allow_priv,
+                resolve_dns=True,
+            )
+            with network_security.create_safe_sync_client(timeout=8.0, allow_private=allow_priv) as client:
                 r = client.head(url)
+                if 300 <= r.status_code < 400:
+                    raise ValueError("Outbound HTTP redirects are blocked for security")
                 if r.status_code >= 400:
-                    r = client.get(url)
-                r.raise_for_status()
+                    with client.stream("GET", url) as gr:
+                        if 300 <= gr.status_code < 400:
+                            raise ValueError("Outbound HTTP redirects are blocked for security")
+                        gr.raise_for_status()
         elif connector_type == "mongodb":
             client, _ = _connect_mongo(config)
             try:
@@ -350,13 +425,14 @@ def snapshot_to_polars(
         return df.head(limit) if limit is not None else df
 
     if connector_type == "http_csv":
-        url = str(config.get("url") or sql_or_table or "").strip()
-        if not url.startswith(("http://", "https://")):
-            raise ValueError("Invalid HTTP URL")
-        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-            r = client.get(url)
-            r.raise_for_status()
-            raw = r.content
+        allow_priv = _allow_private_egress()
+        url = network_security.validate_outbound_url(
+            str(config.get("url") or sql_or_table or ""),
+            allow_private=allow_priv,
+            resolve_dns=True,
+        )
+        with network_security.create_safe_sync_client(timeout=20.0, allow_private=allow_priv) as client:
+            raw = network_security.fetch_bounded_bytes(client, url, max_bytes=network_security.MAX_HTTP_CSV_BYTES)
         fname = url.split("?")[0].rsplit("/", 1)[-1] or "remote.csv"
         df = data_service.load_to_polars(raw, fname if "." in fname else "remote.csv")
         return df.head(limit) if limit is not None else df

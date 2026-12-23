@@ -155,6 +155,13 @@ async def upsert_provider_key(
     if user is not None and (user.role or "viewer") not in ("admin", "data_scientist"):
         raise HTTPException(status_code=403, detail="Only admin or data_scientist can configure provider API keys")
     org_id = user.org_id if user else None
+    validated_base_url: Optional[str] = None
+    if request.base_url:
+        try:
+            validated_base_url = llm_gateway_service.validate_provider_base_url(request.provider, request.base_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     stmt = (
         select(OrgProviderKey)
         .where(OrgProviderKey.org_id == org_id if org_id else OrgProviderKey.org_id.is_(None))
@@ -166,7 +173,7 @@ async def upsert_provider_key(
         if request.api_key:
             existing.encrypted_api_key = enc
         if request.base_url is not None:
-            existing.base_url = request.base_url
+            existing.base_url = validated_base_url
         if request.default_model is not None:
             existing.default_model = request.default_model
         existing.is_active = True
@@ -178,7 +185,7 @@ async def upsert_provider_key(
             org_id=org_id,
             provider=request.provider,
             encrypted_api_key=enc,
-            base_url=request.base_url,
+            base_url=validated_base_url,
             default_model=request.default_model,
             is_active=True,
         )

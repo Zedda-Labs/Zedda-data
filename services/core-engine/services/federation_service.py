@@ -15,7 +15,7 @@ import duckdb
 import polars as pl
 
 from config import settings
-from services import connector_service, visual_sql_service
+from services import connector_service, network_security, visual_sql_service
 
 logger = logging.getLogger("autosage.federation")
 
@@ -178,6 +178,20 @@ def _attach_sql_catalog(
         fallback_tbl = parts[-1]
     else:
         attach_target = _build_attach_dsn(ctype, cfg)
+        parsed_target = urlparse(attach_target) if "://" in attach_target else None
+        host_to_resolve = parsed_target.hostname if parsed_target and parsed_target.hostname else str(cfg.get("host") or "")
+        port_to_resolve = (
+            parsed_target.port
+            if parsed_target and parsed_target.port
+            else int(cfg.get("port") or (5432 if ctype == "postgres" else 3306))
+        )
+        if host_to_resolve:
+            network_security.validate_outbound_host(
+                host_to_resolve,
+                port=port_to_resolve,
+                allow_private=bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)),
+                resolve_dns=True,
+            )
         fallback_tbl = ".".join(parts)
 
     if _try_load_duckdb_extension(con, ext):
@@ -228,6 +242,14 @@ def _bind_connection_node(
         )
 
     if ctype == "s3_parquet":
+        allow_priv = bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
+        ep_url = str(cfg.get("endpoint_url") or "").strip()
+        if ep_url:
+            ep_url = network_security.validate_outbound_url(
+                ep_url,
+                allow_private=allow_priv,
+                resolve_dns=True,
+            )
         bucket, key = connector_service._parse_s3_location(cfg)
         s3_uri = f"s3://{bucket}/{key}"
         if _try_load_duckdb_extension(con, "httpfs"):
@@ -235,7 +257,6 @@ def _bind_connection_node(
                 region = _esc_sql_str(str(cfg.get("region") or "us-east-1"))
                 ak = _esc_sql_str(str(cfg.get("access_key") or ""))
                 sk = _esc_sql_str(str(cfg.get("secret_key") or ""))
-                ep_url = str(cfg.get("endpoint_url") or "").strip()
                 secret_parts = [f"TYPE S3", f"REGION '{region}'"]
                 if ak:
                     secret_parts.append(f"KEY_ID '{ak}'")

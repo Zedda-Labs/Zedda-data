@@ -7,6 +7,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from config import settings
+from services import network_security
+
 # Pricing per 1,000,000 tokens in USD (input, output)
 PRICING_REGISTRY: Dict[str, Dict[str, Dict[str, float]]] = {
     "openai": {
@@ -63,6 +66,33 @@ def estimate_cost_usd(provider: str, model: str, prompt_tokens: int, completion_
     return round(cost, 8)
 
 
+def _allow_private_for_provider(provider: str) -> bool:
+    global_priv = bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
+    if global_priv:
+        return True
+    prov = (provider or "").strip().lower()
+    if prov == "ollama" and not settings.is_production and bool(getattr(settings, "ALLOW_LOCAL_OLLAMA", False)):
+        return True
+    return False
+
+
+def validate_provider_base_url(provider: str, base_url: Optional[str]) -> Optional[str]:
+    """Validate an LLM provider base_url against SSRF and cleartext credential leakage."""
+    clean = (base_url or "").strip()
+    if not clean:
+        return None
+    prov = (provider or "").strip().lower()
+    allow_priv = _allow_private_for_provider(prov)
+    global_priv = bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False))
+    require_https = prov != "ollama" and not global_priv
+    return network_security.validate_outbound_url(
+        clean,
+        allow_private=allow_priv,
+        require_https=require_https,
+        resolve_dns=True,
+    )
+
+
 async def invoke_llm_provider(
     provider: str,
     model: str,
@@ -111,14 +141,22 @@ async def invoke_llm_provider(
             }
         raise ValueError(f"No API key configured for provider '{prov}'. Configure an org provider key or enable simulation.")
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    default_bases = {
+        "openai": "https://api.openai.com/v1",
+        "groq": "https://api.groq.com/openai/v1",
+        "ollama": str(getattr(settings, "OLLAMA_BASE_URL", "") or "http://localhost:11434/v1"),
+        "anthropic": "https://api.anthropic.com",
+        "gemini": "https://generativelanguage.googleapis.com/v1beta",
+    }
+    raw_base = (base_url or "").strip() or default_bases.get(prov, "")
+    if not raw_base:
+        raise ValueError(f"Unsupported provider: {provider}")
+    effective_base = validate_provider_base_url(prov, raw_base) or raw_base
+    allow_priv = _allow_private_for_provider(prov)
+
+    async with network_security.create_safe_async_client(timeout=45.0, allow_private=allow_priv) as client:
         if prov in ("openai", "groq", "ollama"):
-            default_bases = {
-                "openai": "https://api.openai.com/v1",
-                "groq": "https://api.groq.com/openai/v1",
-                "ollama": "http://localhost:11434/v1",
-            }
-            endpoint = f"{(base_url or default_bases[prov]).rstrip('/')}/chat/completions"
+            endpoint = f"{effective_base.rstrip('/')}/chat/completions"
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
@@ -145,7 +183,7 @@ async def invoke_llm_provider(
             }
 
         if prov == "anthropic":
-            endpoint = f"{(base_url or 'https://api.anthropic.com').rstrip('/')}/v1/messages"
+            endpoint = f"{effective_base.rstrip('/')}/v1/messages"
             sys_msgs = [m["content"] for m in messages if m.get("role") == "system"]
             chat_msgs = [
                 {"role": "assistant" if m.get("role") == "assistant" else "user", "content": m.get("content", "")}
@@ -187,10 +225,7 @@ async def invoke_llm_provider(
             }
 
         if prov == "gemini":
-            endpoint = (
-                f"{(base_url or 'https://generativelanguage.googleapis.com/v1beta').rstrip('/')}"
-                f"/models/{model}:generateContent?key={api_key}"
-            )
+            endpoint = f"{effective_base.rstrip('/')}/models/{model}:generateContent"
             contents = [
                 {
                     "role": "model" if m.get("role") == "assistant" else "user",
@@ -200,6 +235,10 @@ async def invoke_llm_provider(
             ]
             resp = await client.post(
                 endpoint,
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                },
                 json={"contents": contents, "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}},
             )
             resp.raise_for_status()
