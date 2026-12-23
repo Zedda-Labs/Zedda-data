@@ -9,14 +9,15 @@ Example:
       -d '{"features": {"age": 34, "fare": 72.5, "pclass": 1}}'
 """
 
-import io
-import uuid
-import secrets
 import asyncio
 import gzip
+import hmac
+import io
 import json
+import secrets
 import threading
 import time
+import uuid
 from collections import OrderedDict
 from datetime import datetime
 from typing import Dict, Any, List, Optional
@@ -600,11 +601,50 @@ async def _resolve_stage_deployment(
     project_id: str,
     stage: str,
     model_name: Optional[str],
+    raw_request: Request,
     authorization: Optional[str],
     db: AsyncSession,
 ) -> Deployment:
     from models.orm_models import RegisteredModel, ModelVersion
     from services.governance_service import record_audit_log
+
+    # Extract credential strictly — missing Authorization/X-API-Key is NEVER permitted.
+    provided_token = ""
+    if authorization is not None:
+        if not authorization.lower().startswith("bearer "):
+            raise HTTPException(status_code=401, detail="Invalid Authorization header format")
+        provided_token = authorization.split(" ", 1)[1].strip()
+    elif raw_request.headers.get("X-API-Key"):
+        provided_token = (raw_request.headers.get("X-API-Key") or "").strip()
+
+    if not provided_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required (Bearer deployment API key, JWT, or X-API-Key)",
+        )
+
+    user: Optional[User] = None
+    token_dep: Optional[Deployment] = None
+    if provided_token.startswith("sec_live_"):
+        dep_res = await db.execute(select(Deployment).where(Deployment.api_key == provided_token))
+        token_dep = dep_res.scalar_one_or_none()
+        if not token_dep or not hmac.compare_digest(token_dep.api_key or "", provided_token):
+            raise HTTPException(status_code=403, detail="Invalid API key for stage inference")
+        if token_dep.project_id != project_id:
+            raise HTTPException(status_code=403, detail="API key does not belong to target project")
+        if token_dep.status != "active":
+            raise HTTPException(status_code=403, detail=f"Deployment API key is {token_dep.status}")
+        if (token_dep.stage or "production") != stage:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Deployment API key is scoped to '{token_dep.stage}', not '{stage}'",
+            )
+    else:
+        user = await auth_service.get_optional_user(raw_request, db)
+        if user is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        project = await db.get(Project, project_id)
+        auth_service.enforce_project_access(project, user, require_write=False)
 
     deployment: Optional[Deployment] = None
     if model_name:
@@ -625,7 +665,7 @@ async def _resolve_stage_deployment(
         mv = mv_res.scalars().first()
         if mv and mv.deployment_id:
             dep = await db.get(Deployment, mv.deployment_id)
-            if dep and dep.status == "active":
+            if dep and dep.status == "active" and dep.project_id == project_id and (dep.stage or "production") == stage:
                 deployment = dep
 
     if deployment is None and not model_name:
@@ -645,28 +685,18 @@ async def _resolve_stage_deployment(
             + (f" and model '{model_name}'" if model_name else ""),
         )
 
-    if authorization is not None:
-        if not authorization.startswith("Bearer "):
-            raise HTTPException(status_code=401, detail="Invalid Authorization header format")
-        provided_key = authorization.replace("Bearer ", "").strip()
-        if provided_key != deployment.api_key:
-            proj_keys_res = await db.execute(
-                select(Deployment.id).where(
-                    Deployment.project_id == project_id,
-                    Deployment.api_key == provided_key,
-                )
+    if token_dep is not None:
+        if token_dep.id != deployment.id or not hmac.compare_digest(deployment.api_key or "", provided_token):
+            record_audit_log(
+                db,
+                project_id,
+                "deployment",
+                deployment.id,
+                "auth_rejected",
+                actor="sdk",
+                details={"stage": stage},
             )
-            if proj_keys_res.first() is None:
-                record_audit_log(
-                    db,
-                    project_id,
-                    "deployment",
-                    deployment.id,
-                    "auth_rejected",
-                    actor="sdk",
-                    details={"stage": stage},
-                )
-                raise HTTPException(status_code=403, detail="Invalid API key for stage inference")
+            raise HTTPException(status_code=403, detail="Invalid API key for stage inference")
 
     return deployment
 
@@ -676,13 +706,13 @@ async def _authorize_deployment_key(
     authorization: str,
     db: AsyncSession,
 ) -> Deployment:
-    if not authorization.startswith("Bearer "):
+    if not authorization.lower().startswith("bearer "):
         raise HTTPException(status_code=401, detail="Invalid Authorization header format")
-    provided_key = authorization.replace("Bearer ", "").strip()
+    provided_key = authorization.split(" ", 1)[1].strip()
     deployment = await db.get(Deployment, deployment_id)
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found")
-    if deployment.api_key != provided_key:
+    if not provided_key or not hmac.compare_digest(deployment.api_key or "", provided_key):
         raise HTTPException(status_code=403, detail="Invalid API key")
     return deployment
 
@@ -720,12 +750,13 @@ async def predict_batch(
 @router.post("/inference/predict", response_model=PredictResponse)
 async def stage_predict(
     request: StagePredictRequest,
+    raw_request: Request,
     authorization: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Stage-resolved single prediction endpoint for AutoSage SDK & promoted Registry models."""
     deployment = await _resolve_stage_deployment(
-        request.project_id, request.stage, request.model_name, authorization, db
+        request.project_id, request.stage, request.model_name, raw_request, authorization, db
     )
     return await execute_deployment_prediction(
         deployment,
@@ -739,12 +770,13 @@ async def stage_predict(
 @router.post("/inference/predict-batch", response_model=BatchPredictResponse)
 async def stage_predict_batch(
     request: StageBatchPredictRequest,
+    raw_request: Request,
     authorization: Optional[str] = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Stage-resolved vectorized batch prediction endpoint across up to 500 records."""
     deployment = await _resolve_stage_deployment(
-        request.project_id, request.stage, request.model_name, authorization, db
+        request.project_id, request.stage, request.model_name, raw_request, authorization, db
     )
     return await execute_deployment_batch_prediction(deployment, request.records, db)
 
