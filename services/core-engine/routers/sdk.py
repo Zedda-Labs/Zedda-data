@@ -4,28 +4,78 @@ Allows external Python scripts (via `autosage` SDK) to track custom Scikit-Learn
 PyTorch, and Computer Vision runs, log epoch curves, upload model binaries, and auto-register versions.
 """
 
+import asyncio
+import hmac
+import json
 import uuid
 from typing import Dict, Any, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database import get_db
 from models.orm_models import (
+    Deployment,
     ModelArtifact,
     ModelVersion,
     Project,
     RegisteredModel,
     TrainingRun,
+    User,
     utc_now,
 )
 from schemas import SDKRunCreateRequest, SDKRunUpdateRequest
-from services import governance_service
+from services import auth_service, governance_service, quota_service
 import storage as s3
 
 router = APIRouter(prefix="/api/v1/sdk", tags=["Developer SDK"])
+
+ALLOWED_SDK_ARTIFACT_FORMATS = frozenset({"onnx", "safetensors", "json"})
+MAX_SDK_ARTIFACT_BYTES = 100 * 1024 * 1024  # 100 MB
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _extract_raw_bearer_or_key(request: Request) -> str:
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        return auth_header.split(" ", 1)[1].strip()
+    return (request.headers.get("X-API-Key") or "").strip()
+
+
+async def _authorize_sdk_caller(request: Request, db: AsyncSession) -> tuple[Optional[User], Optional[Deployment]]:
+    user, token_dep = await auth_service.resolve_deployment_or_user(request, db)
+    if user is None and token_dep is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required for SDK endpoints (Bearer JWT, X-API-Key, or active deployment key)",
+        )
+    if token_dep is not None:
+        raw_token = _extract_raw_bearer_or_key(request)
+        if not raw_token or not hmac.compare_digest(token_dep.api_key or "", raw_token):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid deployment API key")
+        if token_dep.status != "active":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Deployment API key is not active")
+    return user, token_dep
+
+
+def _authorize_sdk_project_access(
+    project: Optional[Project],
+    user: Optional[User],
+    token_dep: Optional[Deployment],
+) -> str:
+    if token_dep is not None:
+        if project is None or token_dep.project_id != project.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: deployment key does not belong to this project",
+            )
+        return f"sdk:deployment:{token_dep.id}"
+
+    auth_service.enforce_project_access(project, user, require_write=True)
+    assert user is not None
+    return user.email or user.id
 
 
 def _extract_primary_score(metrics: Dict[str, float]) -> float:
@@ -39,11 +89,15 @@ def _extract_primary_score(metrics: Dict[str, float]) -> float:
 
 
 @router.post("/runs", response_model=dict)
-async def create_sdk_run(request: SDKRunCreateRequest, db: AsyncSession = Depends(get_db)):
+async def create_sdk_run(
+    request: SDKRunCreateRequest,
+    raw_request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     """Start an SDK-tracked experiment run."""
+    user, token_dep = await _authorize_sdk_caller(raw_request, db)
     project = await db.get(Project, request.project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    actor = _authorize_sdk_project_access(project, user, token_dep)
 
     run_id = str(uuid.uuid4())
     artifact_id = str(uuid.uuid4())
@@ -80,7 +134,7 @@ async def create_sdk_run(request: SDKRunCreateRequest, db: AsyncSession = Depend
         "training_run",
         run_id,
         "sdk_run_started",
-        actor="sdk",
+        actor=actor,
         details={"name": request.name, "framework": request.framework, "params": request.params},
     )
     project.updated_at = now_ts
@@ -98,12 +152,18 @@ async def create_sdk_run(request: SDKRunCreateRequest, db: AsyncSession = Depend
 async def update_sdk_run(
     run_id: str,
     request: SDKRunUpdateRequest,
+    raw_request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Log metrics, epoch curves, completion status, and optional Model Registry registration."""
+    user, token_dep = await _authorize_sdk_caller(raw_request, db)
     run = await db.get(TrainingRun, run_id)
     if not run:
+        if token_dep is not None:
+            raise HTTPException(status_code=403, detail="Access denied")
         raise HTTPException(status_code=404, detail="SDK training run not found")
+    project = await db.get(Project, run.project_id)
+    actor = _authorize_sdk_project_access(project, user, token_dep)
 
     arts_res = await db.execute(select(ModelArtifact).where(ModelArtifact.training_run_id == run_id))
     artifact = arts_res.scalars().first()
@@ -189,7 +249,7 @@ async def update_sdk_run(
             "model_version",
             mv.id,
             "sdk_run_logged",
-            actor="sdk",
+            actor=actor,
             to_stage=target_stage,
             details={"registeredModelName": reg_name, "version": mv.version, "metrics": artifact.metrics_json},
         )
@@ -212,25 +272,70 @@ async def update_sdk_run(
 @router.post("/runs/{run_id}/artifact", response_model=dict)
 async def upload_sdk_artifact(
     run_id: str,
+    raw_request: Request,
     file: UploadFile = File(...),
-    artifact_format: str = Form(default="joblib"),
+    artifact_format: str = Form(default="onnx"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Upload a trained serialized model artifact (.joblib, .pt, .onnx, .json) for an SDK run."""
+    """Upload a safe external model artifact (.onnx, .safetensors, .json) for an SDK run."""
+    user, token_dep = await _authorize_sdk_caller(raw_request, db)
     run = await db.get(TrainingRun, run_id)
     if not run:
+        if token_dep is not None:
+            raise HTTPException(status_code=403, detail="Access denied")
         raise HTTPException(status_code=404, detail="SDK training run not found")
+    project = await db.get(Project, run.project_id)
+    _authorize_sdk_project_access(project, user, token_dep)
+
+    fmt = (artifact_format or "").strip().lower().lstrip(".")
+    if fmt not in ALLOWED_SDK_ARTIFACT_FORMATS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Unsupported or unsafe external artifact_format '{artifact_format}'. "
+                f"Allowed formats: {sorted(ALLOWED_SDK_ARTIFACT_FORMATS)}"
+            ),
+        )
 
     arts_res = await db.execute(select(ModelArtifact).where(ModelArtifact.training_run_id == run_id))
     artifact = arts_res.scalars().first()
     if not artifact:
         raise HTTPException(status_code=404, detail="Associated artifact record missing")
 
-    raw_bytes = await file.read()
-    filename = file.filename or f"model.{artifact_format}"
-    storage_key = f"projects/{run.project_id}/models/{run_id}/{artifact.id}_{filename}"
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > MAX_SDK_ARTIFACT_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Artifact exceeds maximum allowed size ({MAX_SDK_ARTIFACT_BYTES // (1024 * 1024)} MB)",
+            )
+        chunks.append(chunk)
 
-    import asyncio
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HTTPException(status_code=422, detail="Uploaded artifact file is empty")
+
+    if fmt == "json":
+        try:
+            json.loads(raw_bytes.decode("utf-8"))
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid JSON artifact payload: {e}")
+
+    await quota_service.enforce_quota(
+        db,
+        project.org_id if project else None,
+        "csv_size",
+        file_size_bytes=len(raw_bytes),
+    )
+
+    # Always generate storage key server-side; never trust client-supplied filename.
+    storage_key = f"projects/{run.project_id}/models/{run_id}/{artifact.id}.{fmt}"
+
     await asyncio.to_thread(
         s3.upload_file,
         raw_bytes,
@@ -240,13 +345,15 @@ async def upload_sdk_artifact(
     )
 
     artifact.storage_key = storage_key
-    artifact.artifact_format = artifact_format
+    if fmt == "onnx":
+        artifact.onnx_storage_key = storage_key
+    artifact.artifact_format = fmt
     await db.flush()
 
     return {
         "run_id": run.id,
         "artifact_id": artifact.id,
         "storage_key": storage_key,
-        "artifact_format": artifact_format,
+        "artifact_format": fmt,
         "size_bytes": len(raw_bytes),
     }
