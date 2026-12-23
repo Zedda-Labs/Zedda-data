@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 import bcrypt
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, MultiFernet
 from fastapi import Depends, HTTPException, Request, status
 from jose import JWTError, jwt
 from sqlalchemy import select
@@ -48,9 +48,69 @@ def hash_personal_api_key(plaintext_key: str) -> str:
     return "sha256:" + hashlib.sha256(plaintext_key.encode("utf-8")).hexdigest()
 
 
-def _get_fernet() -> Fernet:
-    digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+_PLACEHOLDER_SECRETS = frozenset({
+    "change-me-to-a-long-random-secret-key",
+    "change-me-to-a-long-random-secret-key-for-production",
+    "autosage-production-secret-key-change-me",
+    "change-me-to-a-dedicated-fernet-encryption-key",
+    "change-this-in-production-use-strong-random-key",
+})
+
+
+def _build_fernet(secret_or_key: str) -> Fernet:
+    raw = (secret_or_key or "").strip()
+    if not raw:
+        raise ValueError("Encryption secret/key cannot be empty")
+    if len(raw) == 44:
+        try:
+            decoded = base64.urlsafe_b64decode(raw.encode("ascii"))
+            if len(decoded) == 32:
+                return Fernet(raw.encode("ascii"))
+        except Exception:
+            pass
+    digest = hashlib.sha256(raw.encode("utf-8")).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
+
+
+def validate_encryption_config() -> None:
+    """Validate dedicated encryption key configuration (fail-fast in production)."""
+    primary = (getattr(settings, "ENCRYPTION_KEY", "") or "").strip()
+    jwt_secret = (getattr(settings, "SECRET_KEY", "") or "").strip()
+    if settings.is_production:
+        if not primary or primary in _PLACEHOLDER_SECRETS or len(primary) < 32:
+            raise RuntimeError(
+                "Production misconfiguration: ENCRYPTION_KEY must be set to a strong key (>=32 chars or Fernet key)"
+            )
+        if jwt_secret and primary == jwt_secret:
+            raise RuntimeError(
+                "Production misconfiguration: ENCRYPTION_KEY must be distinct from JWT SECRET_KEY"
+            )
+
+
+def _get_keyring_fernets() -> list[Fernet]:
+    validate_encryption_config()
+    primary_raw = (getattr(settings, "ENCRYPTION_KEY", "") or "").strip()
+    jwt_secret = (getattr(settings, "SECRET_KEY", "") or "").strip()
+
+    fernets: list[Fernet] = []
+    if primary_raw:
+        fernets.append(_build_fernet(primary_raw))
+    else:
+        # Non-production local/dev fallback: separate domain from legacy JWT SECRET_KEY
+        dev_derived = hashlib.sha256(f"autosage-dev-encryption:{jwt_secret}".encode("utf-8")).hexdigest()
+        fernets.append(_build_fernet(dev_derived))
+
+    for fallback_raw in getattr(settings, "encryption_fallback_keys_list", []):
+        fernets.append(_build_fernet(fallback_raw))
+
+    if getattr(settings, "ALLOW_LEGACY_SECRET_KEY_DECRYPTION", True) and jwt_secret:
+        fernets.append(_build_fernet(jwt_secret))
+
+    return fernets
+
+
+def _get_fernet() -> MultiFernet:
+    return MultiFernet(_get_keyring_fernets())
 
 
 def encrypt_secret(plaintext: str) -> str:
@@ -59,6 +119,32 @@ def encrypt_secret(plaintext: str) -> str:
 
 def decrypt_secret(ciphertext: str) -> str:
     return _get_fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+
+def rotate_ciphertext(ciphertext: str) -> str:
+    """Re-encrypt an existing fallback/legacy ciphertext under the current primary ENCRYPTION_KEY."""
+    return _get_fernet().rotate(ciphertext.encode("utf-8")).decode("utf-8")
+
+
+async def rotate_all_encrypted_records(db: AsyncSession) -> dict[str, int]:
+    """Safely re-encrypt stored connector, alert webhook, and LLM provider credentials onto the primary key."""
+    from models.orm_models import AlertChannel, DataConnection, OrgProviderKey
+
+    counts = {"data_connections": 0, "alert_channels": 0, "org_provider_keys": 0}
+    for row in (await db.execute(select(DataConnection))).scalars().all():
+        if row.encrypted_config:
+            row.encrypted_config = rotate_ciphertext(row.encrypted_config)
+            counts["data_connections"] += 1
+    for row in (await db.execute(select(AlertChannel))).scalars().all():
+        if row.encrypted_url:
+            row.encrypted_url = rotate_ciphertext(row.encrypted_url)
+            counts["alert_channels"] += 1
+    for row in (await db.execute(select(OrgProviderKey))).scalars().all():
+        if row.encrypted_api_key:
+            row.encrypted_api_key = rotate_ciphertext(row.encrypted_api_key)
+            counts["org_provider_keys"] += 1
+    await db.flush()
+    return counts
 
 
 def create_access_token(

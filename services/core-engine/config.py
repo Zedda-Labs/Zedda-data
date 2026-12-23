@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 10080  # 7 days
     REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
 
+    # Dedicated Data Encryption & Key Rotation (AUTH-01)
+    ENCRYPTION_KEY: str = ""
+    ENCRYPTION_FALLBACK_KEYS: str = ""
+    ALLOW_LEGACY_SECRET_KEY_DECRYPTION: bool = True
+
     # Billing / Webhooks
     STRIPE_API_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
@@ -70,6 +75,10 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def encryption_fallback_keys_list(self) -> List[str]:
+        return [k.strip() for k in self.ENCRYPTION_FALLBACK_KEYS.split(",") if k.strip()]
 
     @property
     def is_development(self) -> bool:

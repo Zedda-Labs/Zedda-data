@@ -760,8 +760,8 @@ async def list_prompt_evals(
     ]
 
 
-def _build_studio_system_prompt(context: Dict[str, Any]) -> str:
-    ctx = context or {}
+def _build_studio_system_prompt(context: Any) -> str:
+    ctx = context.model_dump() if hasattr(context, "model_dump") else (context or {})
     lines = [
         "You are Zedda Cortex, an AI Data Scientist assistant integrated into Zedda Data Studio.",
         "Answer in the user's language using concrete numbers, column names, and metrics from context below.",
@@ -818,13 +818,15 @@ async def studio_cortex_chat(
     """Unified FastAPI Cortex assistant endpoint replacing Next.js /api/chat so static builds run node-free."""
     org_id = user.org_id if user else None
     sys_prompt = _build_studio_system_prompt(request.context)
-    msgs = [{"role": "system", "content": sys_prompt}]
+    sanitized_sys, _ = ai_security_service.redact_pii(sys_prompt)
+    msgs = [{"role": "system", "content": sanitized_sys}]
     for item in (request.history or [])[-10:]:
         role = "user" if item.get("role") == "user" else "assistant"
         msgs.append({"role": role, "content": str(item.get("content") or "")})
     msgs.append({"role": "user", "content": request.question})
 
     sanitized_msgs, _ = ai_security_service.inspect_messages(msgs, redact=True, scan_injection=False)
+    redacted_preview, _ = ai_security_service.redact_pii(request.question)
     candidates = (
         [(request.provider, request.model or "gpt-4o-mini")]
         if request.provider
@@ -887,7 +889,7 @@ async def studio_cortex_chat(
             estimated_cost_usd=cost,
             latency_ms=float(res.get("latency_ms", 0.0)),
             status="ok",
-            prompt_preview=request.question[:300],
+            prompt_preview=redacted_preview[:300],
         )
     )
     await db.flush()
