@@ -969,13 +969,18 @@ def _train_clustering(
 
 
 def _serialize_pipeline(obj) -> bytes:
+    from services.artifact_security import sign_artifact_bytes
+
     buf = io.BytesIO()
     joblib.dump(obj, buf, compress=3)
-    return buf.getvalue()
+    return sign_artifact_bytes(buf.getvalue())
 
 
 def deserialize_pipeline(pipeline_bytes: bytes):
-    buf = io.BytesIO(pipeline_bytes)
+    from services.artifact_security import verify_artifact_bytes
+
+    verified_bytes = verify_artifact_bytes(pipeline_bytes)
+    buf = io.BytesIO(verified_bytes)
     return joblib.load(buf)
 
 

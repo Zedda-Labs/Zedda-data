@@ -267,6 +267,8 @@ async def rollback_deployment(
 # ============================================================
 
 async def _validate_tabular_artifact(deployment: Deployment, db: AsyncSession) -> ModelArtifact:
+    from services import artifact_security
+
     if deployment.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {deployment.status} — not accepting predictions")
 
@@ -278,6 +280,11 @@ async def _validate_tabular_artifact(deployment: Deployment, db: AsyncSession) -
             status_code=400,
             detail="Vision CNN models require image input via POST /api/v1/vision/predict/{deployment_id}",
         )
+    run = await db.get(TrainingRun, artifact.training_run_id)
+    try:
+        artifact_security.assert_trusted_tabular_artifact(artifact, run=run)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return artifact
 
 
