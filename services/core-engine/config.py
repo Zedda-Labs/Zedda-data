@@ -62,9 +62,10 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
 
-    # Outbound Network / SSRF Policy (SEC-07)
+    # Outbound Network / SSRF Policy (SEC-07) & SQLite Sandbox (SEC-08)
     ALLOW_PRIVATE_NETWORK_EGRESS: bool = False
     ALLOW_LOCAL_OLLAMA: bool = True
+    SQLITE_CONNECTOR_ALLOWED_DIR: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:

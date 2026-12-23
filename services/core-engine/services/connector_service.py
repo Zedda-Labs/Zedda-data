@@ -6,10 +6,12 @@ Supports PostgreSQL, MySQL, SQLite, S3 Parquet, and HTTP CSV/Parquet with Fernet
 import datetime as dt
 import io
 import json
+import pathlib
 import re
 import sqlite3
+import tempfile
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -67,17 +69,73 @@ def _build_read_query(sql_or_table: str, limit: int | None = None) -> str:
     return sql
 
 
+def _active_sqlite_db_path() -> Optional[pathlib.Path]:
+    """Return resolved filesystem path of AutoSage's active SQLite metadata DB, if any."""
+    url = str(getattr(settings, "DATABASE_URL", "") or "").strip()
+    if not url.lower().startswith("sqlite"):
+        return None
+    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
+        if url.startswith(prefix):
+            raw = url[len(prefix) :].split("?", 1)[0]
+            if raw and raw != ":memory:":
+                return pathlib.Path(raw).expanduser().resolve()
+    return None
+
+
 def _sqlite_path_from_config(config: Dict[str, Any]) -> str:
+    raw = ""
     if config.get("path"):
-        return str(config["path"])
-    uri = str(config.get("uri") or "")
-    if uri.startswith("sqlite:///"):
-        return uri[len("sqlite:///"):]
-    if uri.startswith("sqlite://"):
-        return uri[len("sqlite://"):]
-    if uri:
-        return uri
-    raise ValueError("SQLite connector requires 'path' or 'uri'")
+        raw = str(config["path"]).strip()
+    elif config.get("uri"):
+        raw = str(config["uri"]).strip()
+    if not raw:
+        raise ValueError("SQLite connector requires 'path' or 'uri'")
+    if "\x00" in raw or "?" in raw or "#" in raw or "%" in raw:
+        raise ValueError("SQLite URI query parameters, fragments, and percent-encoded paths are not permitted")
+    lower = raw.lower()
+    if lower.startswith("file:"):
+        raise ValueError("SQLite file: URIs are not permitted")
+    if lower.startswith("sqlite:///"):
+        raw = raw[len("sqlite:///"):]
+    elif lower.startswith("sqlite://"):
+        raise ValueError("Unsupported SQLite URI format")
+    if not raw:
+        raise ValueError("SQLite connector requires a valid path")
+    if raw.startswith("\\\\"):
+        raise ValueError("UNC SQLite network paths are not permitted")
+    return raw
+
+
+def resolve_safe_sqlite_path(config: Dict[str, Any]) -> str:
+    """
+    Validate and resolve a SQLite connector target (SEC-08).
+    - Allows `:memory:` in-memory databases.
+    - Blocks all local filesystem SQLite connectors in production.
+    - Blocks internal platform SQLite database access.
+    - Confines dev local SQLite paths (after symlink resolution) to SQLITE_CONNECTOR_ALLOWED_DIR (or temp dir).
+    """
+    raw = _sqlite_path_from_config(config)
+    if raw == ":memory:":
+        return ":memory:"
+
+    if settings.is_production:
+        raise ValueError("Local filesystem SQLite connectors are disabled in production")
+
+    target = pathlib.Path(raw).expanduser().resolve()
+    internal = _active_sqlite_db_path()
+    if internal is not None and target == internal:
+        raise ValueError("Accessing the internal platform SQLite database is not permitted")
+
+    configured_sandbox = str(getattr(settings, "SQLITE_CONNECTOR_ALLOWED_DIR", "") or "").strip()
+    if configured_sandbox:
+        allowed_roots = [pathlib.Path(configured_sandbox).expanduser().resolve()]
+    else:
+        allowed_roots = [pathlib.Path(tempfile.gettempdir()).resolve()]
+
+    if not any(target.is_relative_to(root) and target != root for root in allowed_roots):
+        raise ValueError("SQLite database path is outside the allowed sandbox directory")
+
+    return str(target)
 
 
 def _allow_private_egress() -> bool:
@@ -85,9 +143,11 @@ def _allow_private_egress() -> bool:
 
 
 def validate_connector_network_config(connector_type: str, config: Dict[str, Any]) -> None:
-    """Validate connector network targets against SSRF before persisting or connecting."""
+    """Validate connector network targets against SSRF and unsafe local SQLite access before persisting or connecting."""
     allow_priv = _allow_private_egress()
-    if connector_type == "http_csv":
+    if connector_type == "sqlite":
+        resolve_safe_sqlite_path(config)
+    elif connector_type == "http_csv":
         network_security.validate_outbound_url(
             str(config.get("url") or ""),
             allow_private=allow_priv,
@@ -125,8 +185,13 @@ def _validate_db_uri_target(uri: str, default_port: int) -> str:
 def _connect_sql(connector_type: str, config: Dict[str, Any]):
     allow_priv = _allow_private_egress()
     if connector_type == "sqlite":
-        db_path = _sqlite_path_from_config(config)
-        return sqlite3.connect(db_path, timeout=10)
+        db_path = resolve_safe_sqlite_path(config)
+        if db_path == ":memory:":
+            return sqlite3.connect(":memory:", timeout=10)
+        resolved = pathlib.Path(db_path)
+        if not resolved.is_file():
+            raise ValueError(f"SQLite file not found: {resolved.name}")
+        return sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True, timeout=10)
 
     if connector_type == "postgres":
         import psycopg2

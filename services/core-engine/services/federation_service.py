@@ -22,21 +22,15 @@ logger = logging.getLogger("autosage.federation")
 
 def _active_sqlite_db_path() -> Optional[pathlib.Path]:
     """Return resolved filesystem path of AutoSage's active SQLite metadata DB, if any."""
-    url = str(getattr(settings, "DATABASE_URL", "") or "").strip()
-    if not url.lower().startswith("sqlite"):
-        return None
-    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
-        if url.startswith(prefix):
-            raw = url[len(prefix) :]
-            if raw and raw != ":memory:":
-                return pathlib.Path(raw).expanduser().resolve()
-    return None
+    return connector_service._active_sqlite_db_path()
 
 
 def _guard_sqlite_internal_db(db_path: str) -> None:
     """Block SQLite attachment targeting AutoSage's own internal metadata/credentials database."""
     if not db_path or db_path == ":memory:":
         return
+    if "\x00" in db_path or "?" in db_path or "#" in db_path or "%" in db_path or db_path.lower().startswith("file:"):
+        raise ValueError("Unsafe SQLite URI syntax is not permitted")
     target = pathlib.Path(db_path).expanduser().resolve()
     internal = _active_sqlite_db_path()
     if internal is not None and target == internal:
@@ -170,10 +164,10 @@ def _attach_sql_catalog(
     ext, duck_type = _SQL_ATTACH_META[ctype]
 
     if ctype == "sqlite":
-        db_path = connector_service._sqlite_path_from_config(cfg)
+        db_path = connector_service.resolve_safe_sqlite_path(cfg)
         _guard_sqlite_internal_db(db_path)
-        if db_path != ":memory:" and not pathlib.Path(db_path).exists():
-            raise ValueError(f"SQLite file not found: {db_path}")
+        if db_path != ":memory:" and not pathlib.Path(db_path).is_file():
+            raise ValueError(f"SQLite file not found: {pathlib.Path(db_path).name}")
         attach_target = pathlib.Path(db_path).as_posix() if db_path != ":memory:" else db_path
         fallback_tbl = parts[-1]
     else:
