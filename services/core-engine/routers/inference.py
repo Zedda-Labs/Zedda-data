@@ -226,8 +226,15 @@ async def deploy_model(
 
 
 @router.get("/projects/{project_id}/deployments")
-async def list_deployments(project_id: str, db: AsyncSession = Depends(get_db)):
+async def list_deployments(
+    project_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     """List all deployments for a project."""
+    project = await db.get(Project, project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
+
     result = await db.execute(
         select(Deployment).where(Deployment.project_id == project_id)
         .order_by(Deployment.created_at.desc())
@@ -252,9 +259,13 @@ async def list_deployments(project_id: str, db: AsyncSession = Depends(get_db)):
 async def rollback_deployment(
     project_id: str,
     deployment_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Retire an active deployment (rollback)."""
+    project = await db.get(Project, project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
     deployment = await db.get(Deployment, deployment_id)
     if not deployment or deployment.project_id != project_id:
         raise HTTPException(status_code=404, detail="Deployment not found")
@@ -792,18 +803,39 @@ def _feedback_matches(predicted: Any, actual: Any) -> Optional[bool]:
         return str(predicted) == str(actual)
 
 
+async def _authorize_deployment_resource(
+    deployment_id: str,
+    raw_request: Request,
+    db: AsyncSession,
+    *,
+    require_write: bool,
+) -> tuple[Deployment, Optional[User], Optional[Deployment]]:
+    user, token_dep = await auth_service.resolve_deployment_or_user(raw_request, db)
+    deployment = await db.get(Deployment, deployment_id)
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found")
+    if token_dep is not None:
+        if token_dep.id != deployment.id or token_dep.status != "active":
+            raise HTTPException(status_code=403, detail="Deployment key does not match active deployment")
+        return deployment, None, token_dep
+    project = await db.get(Project, deployment.project_id)
+    auth_service.enforce_project_access(project, user, require_write=require_write)
+    return deployment, user, None
+
+
 @router.post("/deployments/{deployment_id}/feedback", response_model=dict)
 async def submit_feedback(
     deployment_id: str,
     request: FeedbackCreateRequest,
+    raw_request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Record real ground-truth feedback for a prediction or deployment."""
     from services.governance_service import record_audit_log
 
-    deployment = await db.get(Deployment, deployment_id)
-    if not deployment:
-        raise HTTPException(status_code=404, detail="Deployment not found")
+    deployment, user, token_dep = await _authorize_deployment_resource(
+        deployment_id, raw_request, db, require_write=True
+    )
 
     pred_log: Optional[PredictionLog] = None
     if request.prediction_log_id:
@@ -850,12 +882,13 @@ async def submit_feedback(
 @router.get("/deployments/{deployment_id}/feedback", response_model=dict)
 async def get_feedback_summary(
     deployment_id: str,
+    raw_request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     """Return recorded feedback items and measured ground-truth accuracy for a deployment."""
-    deployment = await db.get(Deployment, deployment_id)
-    if not deployment:
-        raise HTTPException(status_code=404, detail="Deployment not found")
+    deployment, _, _ = await _authorize_deployment_resource(
+        deployment_id, raw_request, db, require_write=False
+    )
 
     res = await db.execute(
         select(PredictionFeedback)
@@ -897,12 +930,16 @@ async def get_feedback_summary(
 async def compute_drift(
     project_id: str,
     deployment_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Compute real PSI-based drift report for a deployment.
     Compares production inference input distributions against the training baseline.
     """
+    project = await db.get(Project, project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
     deployment = await db.get(Deployment, deployment_id)
     if not deployment or deployment.project_id != project_id:
         raise HTTPException(status_code=404, detail="Deployment not found")

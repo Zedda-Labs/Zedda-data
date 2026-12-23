@@ -206,10 +206,16 @@ async def save_bi_dashboard(
 
 
 @router.delete("/dashboards/{dashboard_id}", response_model=dict)
-async def delete_bi_dashboard(dashboard_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_bi_dashboard(
+    dashboard_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
     dash = await db.get(BIDashboard, dashboard_id)
     if not dash:
         raise HTTPException(status_code=404, detail="Dashboard not found")
+    project = await db.get(Project, dash.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
     await db.delete(dash)
     await db.flush()
     return {"deleted": True, "id": dashboard_id}

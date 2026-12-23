@@ -475,12 +475,15 @@ async def get_time_series(
     date_column: str,
     value_column: str,
     max_points: int = 300,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Return chronologically sorted full-dataset time series for Discover charts."""
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     df = await _load_dataset_df(dataset)
     try:
@@ -498,6 +501,7 @@ async def get_time_series(
 @router.get("/{dataset_id}/auto-clean-steps")
 async def get_auto_clean_steps(
     dataset_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -507,6 +511,8 @@ async def get_auto_clean_steps(
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
 
     profile = dataset.profile_json
     if not profile:
