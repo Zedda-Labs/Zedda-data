@@ -435,6 +435,16 @@ async def llm_chat_completions(
     return res
 
 
+def _resolve_llm_read_org_id(user: Optional[User]) -> Optional[str]:
+    if user is not None:
+        if not user.org_id:
+            raise HTTPException(status_code=403, detail="User is not attached to an organization")
+        return user.org_id
+    if (settings.ENV or "").strip().lower() == "production":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return None
+
+
 @router.get("/analytics", response_model=dict)
 async def get_cost_intelligence_analytics(
     project_id: Optional[str] = None,
@@ -443,10 +453,17 @@ async def get_cost_intelligence_analytics(
     db: AsyncSession = Depends(get_db),
 ):
     """Return LLM Cost Intelligence: spend per model/provider/project/tag/day, token efficiency, security blocks, and logs."""
-    org_id = user.org_id if user else None
+    org_id = _resolve_llm_read_org_id(user)
+    if project_id:
+        project = await db.get(Project, project_id)
+        if project is not None:
+            auth_service.enforce_project_access(project, user, require_write=False)
+
     stmt = select(LLMRequestLog).order_by(LLMRequestLog.created_at.desc())
-    if org_id:
+    if org_id is not None:
         stmt = stmt.where(LLMRequestLog.org_id == org_id)
+    else:
+        stmt = stmt.where(LLMRequestLog.org_id.is_(None))
     if project_id:
         stmt = stmt.where(LLMRequestLog.project_id == project_id)
     if project_tag:
@@ -702,10 +719,17 @@ async def list_prompt_evals(
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    org_id = user.org_id if user else None
+    org_id = _resolve_llm_read_org_id(user)
+    if project_id:
+        project = await db.get(Project, project_id)
+        if project is not None:
+            auth_service.enforce_project_access(project, user, require_write=False)
+
     stmt = select(LLMEvalRun).order_by(LLMEvalRun.created_at.desc())
-    if org_id:
+    if org_id is not None:
         stmt = stmt.where(LLMEvalRun.org_id == org_id)
+    else:
+        stmt = stmt.where(LLMEvalRun.org_id.is_(None))
     if project_id:
         stmt = stmt.where(LLMEvalRun.project_id == project_id)
     runs = (await db.execute(stmt.limit(50))).scalars().all()
