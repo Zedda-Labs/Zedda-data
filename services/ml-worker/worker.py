@@ -83,6 +83,7 @@ async def process_job_payload(payload: dict) -> None:
 
 
 async def run_worker_loop(once: bool = False):
+    settings.validate_production_security()
     await create_tables()
     client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
     logger.info(f"AutoSage ML Worker listening on Redis queue '{QUEUE_KEY}' ({settings.REDIS_URL})")

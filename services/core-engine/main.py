@@ -50,6 +50,7 @@ logger = logging.getLogger("autosage.core")
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context — runs setup on startup and tears down cleanly."""
     logger.info("AutoSage Core Engine starting up...")
+    settings.validate_production_security()
 
     try:
         await create_tables()

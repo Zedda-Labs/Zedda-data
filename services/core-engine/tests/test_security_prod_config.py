@@ -1,0 +1,143 @@
+import pathlib
+import pytest
+import yaml
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from config import Settings, settings
+import main
+
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
+def _valid_prod_kwargs(**overrides):
+    data = {
+        "ENV": "production",
+        "SECRET_KEY": "prod-jwt-secret-key-that-is-very-long-and-random-123456",
+        "ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
+        "REQUIRE_AUTH": True,
+        "DATABASE_URL": "postgresql+asyncpg://autosage_prod:StrongPgPass!2026@postgres:5432/autosage",
+        "S3_ENDPOINT_URL": "http://minio:9000",
+        "S3_ACCESS_KEY": "autosage_prod_s3_user",
+        "S3_SECRET_KEY": "StrongMinioSecret!2026",
+        "WORKER_MODE": "redis",
+        "REDIS_URL": "redis://:StrongRedisPass!2026@redis:6379/0",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_production_validation_rejects_weak_secrets_auth_off_and_default_creds():
+    # 1. Weak / placeholder / short SECRET_KEY
+    for bad_secret in ("", "short", "autosage-production-secret-key-change-me", "change-me-to-a-long-random-secret-key"):
+        s = Settings(**_valid_prod_kwargs(SECRET_KEY=bad_secret))
+        with pytest.raises(RuntimeError, match="SECRET_KEY"):
+            s.validate_production_security()
+
+    # 2. Missing, weak, or identical ENCRYPTION_KEY
+    for bad_enc in ("", "short", "change-me-to-a-dedicated-fernet-encryption-key"):
+        s = Settings(**_valid_prod_kwargs(ENCRYPTION_KEY=bad_enc))
+        with pytest.raises(RuntimeError, match="ENCRYPTION_KEY"):
+            s.validate_production_security()
+
+    same_key = "same-long-key-used-for-both-jwt-and-fernet-is-forbidden-12345"
+    s_same = Settings(**_valid_prod_kwargs(SECRET_KEY=same_key, ENCRYPTION_KEY=same_key))
+    with pytest.raises(RuntimeError, match="distinct"):
+        s_same.validate_production_security()
+
+    # 3. REQUIRE_AUTH=false in production -> rejected
+    s_no_auth = Settings(**_valid_prod_kwargs(REQUIRE_AUTH=False))
+    with pytest.raises(RuntimeError, match="REQUIRE_AUTH"):
+        s_no_auth.validate_production_security()
+
+    # 4. Default Postgres credentials -> rejected
+    s_pg = Settings(**_valid_prod_kwargs(DATABASE_URL="postgresql+asyncpg://autosage:autosage@postgres:5432/autosage"))
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        s_pg.validate_production_security()
+
+    # 5. Default MinIO credentials -> rejected
+    s_minio = Settings(**_valid_prod_kwargs(S3_ACCESS_KEY="minioadmin", S3_SECRET_KEY="minioadmin"))
+    with pytest.raises(RuntimeError, match="S3_"):
+        s_minio.validate_production_security()
+
+    # 6. Unauthenticated Redis URL when WORKER_MODE=redis -> rejected
+    s_redis = Settings(**_valid_prod_kwargs(WORKER_MODE="redis", REDIS_URL="redis://redis:6379/0"))
+    with pytest.raises(RuntimeError, match="REDIS_URL"):
+        s_redis.validate_production_security()
+
+
+def test_production_validation_accepts_secure_config_and_lifespan_fails_fast(tmp_path, monkeypatch):
+    # Valid full Postgres+MinIO+Redis production config passes
+    valid_settings = Settings(**_valid_prod_kwargs())
+    valid_settings.validate_production_security()
+
+    # Development default settings remain usable
+    dev_settings = Settings(ENV="development")
+    dev_settings.validate_production_security()
+
+    # App lifespan aborts startup when production config is insecure
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "REQUIRE_AUTH", False)
+    with pytest.raises(RuntimeError, match="REQUIRE_AUTH"):
+        with TestClient(main.app):
+            pass
+
+    # App lifespan succeeds when strong production settings are supplied
+    db_file = tmp_path / "prod_valid.db"
+    monkeypatch.setattr(settings, "ENV", "production")
+    monkeypatch.setattr(settings, "REQUIRE_AUTH", True)
+    monkeypatch.setattr(settings, "SECRET_KEY", "prod-jwt-secret-key-that-is-very-long-and-random-123456")
+    monkeypatch.setattr(settings, "ENCRYPTION_KEY", Fernet.generate_key().decode("ascii"))
+    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
+    monkeypatch.setattr(settings, "WORKER_MODE", "inline")
+    monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
+
+    with TestClient(main.app) as client:
+        resp = client.get("/health")
+        assert resp.status_code == 200
+
+
+def test_docker_compose_and_env_example_enforce_secure_defaults():
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    compose = yaml.safe_load(compose_text)
+    services = compose["services"]
+
+    # No hardcoded default secrets anywhere in compose
+    assert "autosage-production-secret-key-change-me" not in compose_text
+    assert "autosage:autosage@" not in compose_text
+    assert "minioadmin" not in compose_text
+
+    # Internal infrastructure services must not expose host ports by default
+    for internal_svc in ("postgres", "minio", "redis"):
+        assert "ports" not in services[internal_svc], f"{internal_svc} should not publish ports by default"
+
+    assert services["core-engine"]["ports"] == ["8000:8000"]
+    assert services["web"]["ports"] == ["3000:3000"]
+
+    # Redis auth configured
+    redis_cmd = " ".join(services["redis"]["command"])
+    assert "--requirepass" in redis_cmd
+    redis_env = "\n".join(services["redis"]["environment"])
+    assert "REDIS_PASSWORD=" in redis_env
+    assert "REDISCLI_AUTH=" in redis_env
+
+    # Core engine & worker enforce REQUIRE_AUTH:-true, dedicated ENCRYPTION_KEY, authenticated Redis & DB URLs
+    for app_svc in ("core-engine", "ml-worker"):
+        env_block = "\n".join(services[app_svc]["environment"])
+        assert "SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY in .env}" in env_block
+        assert "ENCRYPTION_KEY=${ENCRYPTION_KEY:?Set ENCRYPTION_KEY in .env}" in env_block
+        assert "ENCRYPTION_FALLBACK_KEYS=" in env_block
+        assert "ALLOW_LEGACY_SECRET_KEY_DECRYPTION=" in env_block
+        assert "REQUIRE_AUTH=${REQUIRE_AUTH:-true}" in env_block
+        assert "REDIS_URL=redis://:${REDIS_PASSWORD}@redis:6379/0" in env_block
+        assert "S3_ACCESS_KEY=${MINIO_ROOT_USER}" in env_block
+        assert "S3_SECRET_KEY=${MINIO_ROOT_PASSWORD}" in env_block
+
+    root_env_example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "REQUIRE_AUTH=true" in root_env_example
+    assert "ENCRYPTION_KEY=" in root_env_example
+    assert "REDIS_PASSWORD=" in root_env_example
+    assert "POSTGRES_PASSWORD=autosage" not in root_env_example
+    assert "MINIO_ROOT_PASSWORD=minioadmin" not in root_env_example
