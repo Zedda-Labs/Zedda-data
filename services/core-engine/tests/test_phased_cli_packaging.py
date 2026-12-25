@@ -344,7 +344,8 @@ def test_zedda_start_cli_subprocess_boot_ui_and_api_smoke(tmp_path):
             # Unknown /api/* still returns JSON 404 (not SPA index.html)
             r_404 = hc.get(f"{base_url}/api/v1/does-not-exist")
             assert r_404.status_code == 404
-            assert r_404.json()["detail"] == "Not found"
+            expected_404 = "Not found" if cli.resolve_web_dir() is not None else "Not Found"
+            assert r_404.json()["detail"] == expected_404
 
             # End-to-end API smoke inside CLI process: project + CSV upload + DuckDB federation SQL
             r_proj = hc.post(f"{base_url}/api/v1/projects", json={"name": "CLI Local Project"}, timeout=15.0)

@@ -1,64 +1,18 @@
-import asyncio
 import json
-import pathlib
 import re
-import shutil
-import tempfile
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
-from helpers import wait_for_training_run
+from helpers import isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
 def isolated_client(monkeypatch):
-    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="autosage_p14_"))
-    db_path = tmp_dir / "test.db"
-    storage_dir = tmp_dir / "storage_data"
-    storage_dir.mkdir(parents=True, exist_ok=True)
-
     from config import settings
-    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
+
     monkeypatch.setattr(settings, "PUBLIC_API_URL", "http://127.0.0.1:8000")
-    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
-
-    import database
-    import main as main_mod
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-    from sqlalchemy.pool import StaticPool
-    from sqlalchemy import event
-
-    asyncio.run(database.engine.dispose())
-    test_engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path}",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-    @event.listens_for(test_engine.sync_engine, "connect")
-    def _enable_fk(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    database.engine = test_engine
-    database.AsyncSessionLocal = async_sessionmaker(
-        bind=test_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
-        autocommit=False,
-        autoflush=False,
-    )
-
-    try:
-        with TestClient(main_mod.app) as client:
-            yield client
-    finally:
-        asyncio.run(test_engine.dispose())
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    with isolated_app_client(monkeypatch, prefix="autosage_p14_") as (client, _, _, _):
+        yield client
 
 
 def test_cached_serving_label_decode_missing_feature_and_real_drift(isolated_client, monkeypatch):

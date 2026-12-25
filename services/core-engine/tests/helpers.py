@@ -6,9 +6,7 @@ import time
 from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
-from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 def wait_for_training_run(client, run_id: str, timeout: float = 90.0) -> dict:
@@ -42,18 +40,7 @@ def isolated_app_client(monkeypatch, prefix: str = "autosage_p2_"):
     import main as main_mod
 
     asyncio.run(database.engine.dispose())
-    test_engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path}",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-    @event.listens_for(test_engine.sync_engine, "connect")
-    def _enable_fk(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+    test_engine = database.create_app_engine(f"sqlite+aiosqlite:///{db_path}", echo=False)
 
     test_session_factory = async_sessionmaker(
         bind=test_engine,

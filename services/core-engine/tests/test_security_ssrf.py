@@ -22,7 +22,11 @@ def test_network_policy_blocks_all_ssrf_ip_and_hostname_edge_cases():
         "http://localhost:3000/hook",
         "http://[::1]:8000/",
         "http://[::ffff:127.0.0.1]/",
+        "http://[::ffff:10.0.0.5]/",
         "http://[64:ff9b::127.0.0.1]/",
+        "http://[64:ff9b::169.254.169.254]/",
+        "http://[64:ff9b::10.0.0.1]/",
+        "http://[64:ff9b:1::13.227.249.116]/",
         "http://[2002:7f00:0001::]/",
         "http://2130706433/",
         "http://0x7f000001/",
@@ -45,6 +49,14 @@ def test_network_policy_blocks_all_ssrf_ip_and_hostname_edge_cases():
             network_security.validate_outbound_url(url, resolve_dns=False)
         with pytest.raises(ValueError):
             alert_service.validate_webhook_url(url)
+
+    # Public IPv4 embedded in DNS64 NAT64 (64:ff9b::/96) or IPv4-mapped IPv6 MUST be allowed
+    for ok_url in (
+        "https://[64:ff9b::13.227.249.116]/services/T0/B0/ABC",
+        "https://[::ffff:13.227.249.116]/services/T0/B0/ABC",
+    ):
+        assert network_security.validate_outbound_url(ok_url, resolve_dns=False) == ok_url
+        assert alert_service.validate_webhook_url(ok_url) == ok_url
 
     # DNS failure fails closed
     with pytest.raises(ValueError, match="DNS resolution failed"):
@@ -86,6 +98,39 @@ def test_dns_rebinding_pinned_ip_and_redirect_blocking(monkeypatch):
         res = backend.connect_tcp("public.example.com", 443)
         assert res == "fake-stream"
         assert calls["dialed_hosts"] == [("93.184.216.34", 443)]
+
+        # DNS64 dual-record response: validates public NAT64 + native IPv4, prefers native IPv4 for dial
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::de3:f974", port or 443, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("13.227.249.116", port or 443)),
+            ],
+        )
+        assert network_security.resolve_and_validate_ip("hooks.slack.com", 443) == "13.227.249.116"
+
+        # DNS64-only response (IPv6 NAT64 host with no native IPv4) succeeds when embedded IPv4 is public
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::de3:f974", port or 443, 0, 0)),
+            ],
+        )
+        assert network_security.resolve_and_validate_ip("hooks.slack.com", 443) == "64:ff9b::de3:f974"
+
+        # Mixed public IPv4 + NAT64 wrapping internal IP MUST still fail
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("13.227.249.116", port or 443)),
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("64:ff9b::127.0.0.1", port or 443, 0, 0)),
+            ],
+        )
+        with pytest.raises(ValueError, match="disallowed"):
+            network_security.resolve_and_validate_ip("evil-nat64.example.com", 443)
 
     # Redirect blocking + bounded streaming download via real local test server (using allow_private=True for test server)
     class _Handler(http.server.BaseHTTPRequestHandler):

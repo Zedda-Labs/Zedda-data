@@ -1,63 +1,12 @@
-import asyncio
-import importlib
-import pathlib
-import tempfile
-import shutil
-
 import pytest
-from fastapi.testclient import TestClient
+
+from helpers import isolated_app_client
 
 
 @pytest.fixture()
 def isolated_client(monkeypatch):
-    tmp_dir = pathlib.Path(tempfile.mkdtemp(prefix="autosage_p11_"))
-    db_path = tmp_dir / "test.db"
-    storage_dir = tmp_dir / "storage_data"
-    storage_dir.mkdir(parents=True, exist_ok=True)
-
-    from config import settings
-    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
-    monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
-    # Force local storage fallback cleanly without waiting on MinIO
-    monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
-
-    import database
-    import main as main_mod
-
-    # Recreate engine bound to the temporary SQLite file
-    asyncio.run(database.engine.dispose())
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-    from sqlalchemy.pool import StaticPool
-    from sqlalchemy import event
-
-    test_engine = create_async_engine(
-        f"sqlite+aiosqlite:///{db_path}",
-        echo=False,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-
-    @event.listens_for(test_engine.sync_engine, "connect")
-    def _enable_fk(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    database.engine = test_engine
-    database.AsyncSessionLocal = async_sessionmaker(
-        bind=test_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
-        autocommit=False,
-        autoflush=False,
-    )
-
-    try:
-        with TestClient(main_mod.app) as client:
-            yield client, storage_dir
-    finally:
-        asyncio.run(test_engine.dispose())
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+    with isolated_app_client(monkeypatch, prefix="autosage_p11_") as (client, _, _, storage_dir):
+        yield client, storage_dir
 
 
 def test_upload_rejects_missing_project(isolated_client):

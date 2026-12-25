@@ -7,32 +7,45 @@ from typing import AsyncGenerator
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import NullPool, StaticPool
 from config import settings
 
-# SQLite needs special pool settings to avoid "database is locked" errors
+
+def create_app_engine(database_url: str, *, echo: bool = False):
+    """Create the async SQLAlchemy engine with transaction-safe SQLite settings.
+
+    File-backed SQLite must use NullPool (not StaticPool) so concurrent async sessions
+    never share a single DBAPI connection and roll back or expose each other's
+    uncommitted writes. StaticPool is reserved strictly for in-memory SQLite.
+    """
+    is_sqlite = database_url.startswith("sqlite")
+    is_memory = is_sqlite and (":memory:" in database_url or "mode=memory" in database_url.lower())
+
+    engine_kwargs = {
+        "echo": echo,
+        "pool_pre_ping": not is_sqlite,
+    }
+    if is_sqlite:
+        engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+        engine_kwargs["poolclass"] = StaticPool if is_memory else NullPool
+
+    configured_engine = create_async_engine(database_url, **engine_kwargs)
+
+    if is_sqlite:
+        @event.listens_for(configured_engine.sync_engine, "connect")
+        def _set_sqlite_pragma(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+    return configured_engine
+
+
 _is_sqlite = settings.DATABASE_URL.startswith("sqlite")
-
-_engine_kwargs = {
-    "echo": settings.is_development,
-    "pool_pre_ping": True,
-}
-
-if _is_sqlite:
-    _engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
-    _engine_kwargs["poolclass"] = StaticPool
-
-engine = create_async_engine(
-    settings.DATABASE_URL,
-    **_engine_kwargs,
-)
-
-if _is_sqlite:
-    @event.listens_for(engine.sync_engine, "connect")
-    def _set_sqlite_pragma(dbapi_connection, _connection_record):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
+engine = create_app_engine(settings.DATABASE_URL, echo=settings.is_development)
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,

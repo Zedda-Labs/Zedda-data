@@ -33,15 +33,32 @@ MAX_HTTP_CSV_BYTES = 50 * 1024 * 1024  # 50 MB
 
 
 def _unwrap_ip(addr: ipaddress._BaseAddress) -> Iterable[ipaddress._BaseAddress]:
-    """Yield an IP address plus any embedded IPv4 addresses (mapped, NAT64, 6to4)."""
-    yield addr
+    """Yield concrete IP addresses to policy-check (unwrapping NAT64 and IPv4-mapped wrappers)."""
     if isinstance(addr, ipaddress.IPv6Address):
         if addr.ipv4_mapped is not None:
+            # IPv4-mapped IPv6 represents the embedded IPv4 target directly.
             yield addr.ipv4_mapped
+            return
         if addr in _NAT64_PREFIX:
+            # RFC 6052 well-known NAT64 (64:ff9b::/96) carries is_reserved=True in Python's
+            # stdlib; validate the embedded IPv4 destination so public DNS64 hosts succeed while
+            # internal targets (e.g. 64:ff9b::127.0.0.1) remain blocked.
             yield ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return
+        yield addr
         if addr in _6TO4_PREFIX:
             yield ipaddress.IPv4Address((int(addr) >> 80) & 0xFFFFFFFF)
+        return
+    yield addr
+
+
+def _prefer_direct_ip(resolved_ips: list[str]) -> str:
+    """Prefer native IPv4/IPv6 over synthesized NAT64 addresses when both are returned."""
+    for ip in resolved_ips:
+        lit = parse_ip_literal(ip)
+        if not (isinstance(lit, ipaddress.IPv6Address) and lit in _NAT64_PREFIX):
+            return ip
+    return resolved_ips[0]
 
 
 def parse_ip_literal(host: str) -> Optional[ipaddress._BaseAddress]:
@@ -126,7 +143,7 @@ def resolve_and_validate_ip(
 
     if not resolved_ips:
         raise ValueError(f"DNS resolution returned no addresses for outbound host '{clean}'")
-    return resolved_ips[0]
+    return _prefer_direct_ip(resolved_ips)
 
 
 def validate_outbound_host(

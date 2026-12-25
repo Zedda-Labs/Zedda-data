@@ -1,11 +1,39 @@
+import asyncio
+from contextlib import contextmanager
 import pathlib
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import yaml
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from config import Settings, settings
+import database
 import main
+
+
+@contextmanager
+def _isolated_sqlite_engine(monkeypatch, db_path: pathlib.Path):
+    """Bind database.engine cleanly to `db_path` so earlier test mutations never leak."""
+    asyncio.run(database.engine.dispose())
+    db_url = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+    test_engine = database.create_app_engine(db_url, echo=False)
+
+    test_session_factory = async_sessionmaker(
+        bind=test_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autocommit=False,
+        autoflush=False,
+    )
+    monkeypatch.setattr(settings, "DATABASE_URL", db_url)
+    monkeypatch.setattr(database, "engine", test_engine)
+    monkeypatch.setattr(database, "AsyncSessionLocal", test_session_factory)
+    monkeypatch.setattr(database, "_is_sqlite", True)
+    try:
+        yield test_engine
+    finally:
+        asyncio.run(test_engine.dispose())
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -96,9 +124,10 @@ def test_production_validation_accepts_secure_config_and_lifespan_fails_fast(tmp
     monkeypatch.setattr(settings, "WORKER_MODE", "inline")
     monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
 
-    with TestClient(main.app) as client:
-        resp = client.get("/health")
-        assert resp.status_code == 200
+    with _isolated_sqlite_engine(monkeypatch, db_file):
+        with TestClient(main.app) as client:
+            resp = client.get("/health")
+            assert resp.status_code == 200
 
 
 def test_docker_compose_and_env_example_enforce_secure_defaults():
@@ -151,7 +180,6 @@ def test_docker_compose_and_env_example_enforce_secure_defaults():
 
 def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, caplog):
     """INFRA-01 follow-up: ml-worker run_worker_loop never logs plaintext REDIS_URL password."""
-    import asyncio
     import logging
     import sys
 
@@ -162,7 +190,6 @@ def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, cap
 
     secret_pw = "SuperSecretRedisPass_2026_Canary"
     monkeypatch.setattr(settings, "ENV", "development")
-    monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{(tmp_path / 'w.db').as_posix()}")
     monkeypatch.setattr(settings, "REDIS_URL", f"redis://default:{secret_pw}@redis.internal:6379/0")
     monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
 
@@ -172,8 +199,9 @@ def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, cap
 
     monkeypatch.setattr(ml_worker.redis.Redis, "from_url", staticmethod(lambda *a, **kw: _FakeRedis()))
 
-    with caplog.at_level(logging.INFO, logger="autosage.ml_worker"):
-        asyncio.run(ml_worker.run_worker_loop(once=True))
+    with _isolated_sqlite_engine(monkeypatch, tmp_path / "w.db"):
+        with caplog.at_level(logging.INFO, logger="autosage.ml_worker"):
+            asyncio.run(ml_worker.run_worker_loop(once=True))
 
     logged_text = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "AutoSage ML Worker listening on Redis queue" in logged_text
