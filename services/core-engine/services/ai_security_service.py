@@ -11,7 +11,11 @@ _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _AADHAAR_RE = re.compile(r"\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b")
 _CARD_RE = re.compile(r"\b(?:\d[ -]*?){13,19}\b")
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d{1,3}[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b")
-_API_KEY_RE = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{12,}|sec_live_[A-Za-z0-9_-]{8,}|asg_[A-Za-z0-9_-]{8,})\b")
+_API_KEY_RE = re.compile(
+    r"\b(?:sk-[A-Za-z0-9_-]{12,}|sec_live_[A-Za-z0-9_-]{8,}|asg_[A-Za-z0-9_-]{8,}|"
+    r"ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b"
+    r"|Bearer\s+[A-Za-z0-9._-]{16,}"
+)
 
 _INJECTION_RULES: List[Tuple[str, float, re.Pattern]] = [
     (

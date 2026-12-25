@@ -570,6 +570,71 @@ interface AutoSageStore {
 // STORE IMPLEMENTATION
 // ============================================================
 
+export function buildSafeStudioHistory(messages: ChatMessage[]) {
+  return (messages || []).slice(-10).map(m => ({
+    role: m.role === "assistant" ? "assistant" : "user",
+    content: String(m.content || ""),
+  }));
+}
+
+export function buildSafeStudioContext(project: Project) {
+  const safeDeployments = (project.deployments || []).map(d => ({
+    id: d.id,
+    modelName: d.modelName,
+    version: d.version,
+    stage: d.stage,
+    status: d.status,
+    endpoint: d.endpoint,
+    predictionCount: d.predictionCount,
+    createdAt: d.createdAt,
+  }));
+
+  return {
+    projectName: project.name,
+    currentStage: project.currentStage,
+    dataset: project.source
+      ? {
+          id: project.source.id,
+          name: project.source.name,
+          format: project.source.format,
+          rowCount: project.source.rowCount,
+          colCount: project.source.colCount,
+        }
+      : undefined,
+    profile: project.profile
+      ? {
+          qualityScore: project.profile.qualityScore,
+          detectedTargetColumn: project.profile.detectedTargetColumn,
+          detectedProblemType: project.profile.detectedProblemType,
+          columns: (project.profile.columns || []).slice(0, 30).map(c => ({
+            name: c.name,
+            type: c.type,
+            nullPct: c.nullPct,
+          })),
+        }
+      : undefined,
+    trainingRun: project.trainingRun
+      ? {
+          problemType: project.trainingRun.problemType,
+          targetColumn: project.trainingRun.targetColumn,
+          models: (project.trainingRun.models || []).map(m => ({
+            name: m.name,
+            algorithm: m.algorithm,
+            isBest: m.isBest,
+            cvScore: m.cvScore,
+            testScore: m.testScore,
+          })),
+        }
+      : undefined,
+    deployments: safeDeployments,
+    driftReports: (project.driftReports || []).slice(0, 5).map(r => ({
+      overallDriftScore: r.overallDriftScore,
+      driftDetected: r.driftDetected,
+      retrainingRecommended: r.retrainingRecommended,
+    })),
+  };
+}
+
 export const useAutoSage = create<AutoSageStore>((set, get) => ({
   bootstrapped: false,
   backendReady: false,
@@ -2050,20 +2115,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     // Try LLM-based answer first
     let answer = "";
     try {
-      const context = {
-        projectName: project.name,
-        currentStage: project.currentStage,
-        dataset: project.source,
-        profile: project.profile,
-        cleaning: project.cleaning,
-        trainingRun: project.trainingRun,
-        explainability: project.explainability,
-        deployments: project.deployments,
-        driftReports: project.driftReports,
-        insights: project.insights,
-      };
+      const context = buildSafeStudioContext(project);
 
-      const existingMessages = (get().chatMessages[pid] || []).slice(-10);
+      const history = buildSafeStudioHistory(get().chatMessages[pid] || []);
 
       const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
       const authToken = api.getAuthToken();
@@ -2075,7 +2129,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         body: JSON.stringify({
           question,
           context,
-          history: existingMessages,
+          history,
         }),
       });
 

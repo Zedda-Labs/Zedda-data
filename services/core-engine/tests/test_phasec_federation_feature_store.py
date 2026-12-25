@@ -191,6 +191,12 @@ def test_mongodb_connector_flatten_security_and_federated_join(isolated_env, mon
         def close(self):
             pass
 
+    import socket
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 27017))],
+    )
     monkeypatch.setattr(connector_service, "_connect_mongo", lambda cfg: (_FakeMongoClient(), _FakeDb()))
 
     proj = http_client.post("/api/v1/projects", json={"name": "Mongo Federation"}).json()
@@ -201,7 +207,7 @@ def test_mongodb_connector_flatten_security_and_federated_join(isolated_env, mon
         json={
             "name": "ProdMongo",
             "connector_type": "mongodb",
-            "config": {"uri": "mongodb://user:pass@mongo.example.local:27017/crm"},
+            "config": {"uri": "mongodb://user:pass@mongo.example.com:27017/crm"},
         },
     )
     assert conn_res.status_code == 200, conn_res.text
@@ -450,27 +456,21 @@ def test_federation_dsn_encoding_internal_db_guard_and_row_limits(isolated_env, 
     )
     assert "password='pa\\'ss word'" in my_kv
 
-    # 2. Internal active SQLite metadata DB cannot be attached via federation
+    # 2. Internal active SQLite metadata DB cannot be registered as a connector or attached via federation
     internal_db = federation_service._active_sqlite_db_path()
     assert internal_db is not None
     proj = http_client.post("/api/v1/projects", json={"name": "Security & Limits"}).json()
     pid = proj["id"]
 
-    conn_self = http_client.post(
+    blocked_conn = http_client.post(
         f"/api/v1/projects/{pid}/connectors",
         json={"name": "SelfDB", "connector_type": "sqlite", "config": {"path": str(internal_db)}},
-    ).json()["connection"]["id"]
-
-    blocked = http_client.post(
-        "/api/v1/federation/query",
-        json={
-            "project_id": pid,
-            "nodes": [{"source_type": "connection", "connection_id": conn_self, "table_name": "users", "alias": "u"}],
-            "dry_run": True,
-        },
     )
-    assert blocked.status_code == 400
-    assert "internal" in blocked.text.lower()
+    assert blocked_conn.status_code == 400
+    assert "internal" in blocked_conn.text.lower()
+
+    with pytest.raises(ValueError, match="internal"):
+        federation_service._guard_sqlite_internal_db(str(internal_db))
 
     # 3. Verify source_row_limit wraps native DuckDB ATTACH relation consistently
     big_db = tmp_path / "five_rows.db"

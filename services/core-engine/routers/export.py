@@ -142,16 +142,21 @@ async def export_model_onnx(
             onnx_bytes = None
 
     if onnx_bytes is None:
-        raw_model_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key)
+        from services import artifact_security
+
         try:
             if artifact.artifact_format == "torch_state" or artifact.problem_type == "vision":
                 from services import cv_service
 
+                artifact_security.assert_trusted_vision_artifact(artifact, run=run)
+                raw_model_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key)
                 loaded = await asyncio.to_thread(cv_service.load_vision_checkpoint, raw_model_bytes)
                 onnx_bytes = await asyncio.to_thread(onnx_service.export_vision_model_to_onnx, loaded)
             else:
                 from services import ml_service
 
+                artifact_security.assert_trusted_tabular_artifact(artifact, run=run)
+                raw_model_bytes = await asyncio.to_thread(s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key)
                 pipeline = await asyncio.to_thread(ml_service.deserialize_pipeline, raw_model_bytes)
                 onnx_bytes = await asyncio.to_thread(
                     onnx_service.export_sklearn_or_pytorch_tabular_to_onnx,

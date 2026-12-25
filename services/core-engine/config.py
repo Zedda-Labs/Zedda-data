@@ -4,8 +4,35 @@ Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
 import pathlib
-from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
+from urllib.parse import urlparse
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_WEAK_PLACEHOLDER_SECRETS = frozenset({
+    "change-me-to-a-long-random-secret-key",
+    "change-me-to-a-long-random-secret-key-for-production",
+    "autosage-production-secret-key-change-me",
+    "change-me-to-a-dedicated-fernet-encryption-key",
+    "change-this-in-production-use-strong-random-key",
+    "secret",
+    "changeme",
+    "change-me",
+    "default",
+    "password",
+})
+
+_WEAK_SERVICE_PASSWORDS = frozenset({
+    "",
+    "autosage",
+    "postgres",
+    "minioadmin",
+    "password",
+    "admin",
+    "redis",
+    "changeme",
+    "change-me",
+})
 
 
 class Settings(BaseSettings):
@@ -47,6 +74,16 @@ class Settings(BaseSettings):
     JWT_EXPIRE_MINUTES: int = 10080  # 7 days
     REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
 
+    # Dedicated Data Encryption & Key Rotation (AUTH-01)
+    ENCRYPTION_KEY: str = ""
+    ENCRYPTION_FALLBACK_KEYS: str = ""
+    ALLOW_LEGACY_SECRET_KEY_DECRYPTION: bool = True
+
+    # Dedicated Artifact Provenance Signing & Key Rotation (SEC-02)
+    ARTIFACT_SIGNING_KEY: str = ""
+    ARTIFACT_SIGNING_FALLBACK_KEYS: str = ""
+    ALLOW_LEGACY_SECRET_KEY_ARTIFACT_VERIFY: bool = True
+
     # Billing / Webhooks
     STRIPE_API_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
@@ -62,13 +99,102 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
 
+    # Outbound Network / SSRF Policy (SEC-07) & SQLite Sandbox (SEC-08)
+    ALLOW_PRIVATE_NETWORK_EGRESS: bool = False
+    ALLOW_LOCAL_OLLAMA: bool = True
+    SQLITE_CONNECTOR_ALLOWED_DIR: str = ""
+    S3_CONNECTOR_ALLOWED_HOSTS: str = ""
+    MONGODB_SRV_ALLOWED_HOSTS: str = ""
+
     @property
     def cors_origins_list(self) -> List[str]:
         return [o.strip() for o in self.CORS_ORIGINS.split(",") if o.strip()]
 
     @property
+    def encryption_fallback_keys_list(self) -> List[str]:
+        return [k.strip() for k in self.ENCRYPTION_FALLBACK_KEYS.split(",") if k.strip()]
+
+    @property
+    def artifact_signing_fallback_keys_list(self) -> List[str]:
+        return [k.strip() for k in self.ARTIFACT_SIGNING_FALLBACK_KEYS.split(",") if k.strip()]
+
+    @property
+    def s3_connector_allowed_hosts_list(self) -> List[str]:
+        return [h.strip().lower() for h in self.S3_CONNECTOR_ALLOWED_HOSTS.split(",") if h.strip()]
+
+    @property
+    def mongodb_srv_allowed_hosts_list(self) -> List[str]:
+        return [h.strip().lower() for h in self.MONGODB_SRV_ALLOWED_HOSTS.split(",") if h.strip()]
+
+    @property
     def is_development(self) -> bool:
-        return self.ENV == "development"
+        return (self.ENV or "").strip().lower() == "development"
+
+    @property
+    def is_production(self) -> bool:
+        return (self.ENV or "").strip().lower() == "production"
+
+    def validate_production_security(self) -> None:
+        """Fail fast on insecure defaults or missing secrets when running in production."""
+        if not self.is_production:
+            return
+
+        errors: List[str] = []
+
+        secret_key = (self.SECRET_KEY or "").strip()
+        if not secret_key or secret_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(secret_key) < 32:
+            errors.append("SECRET_KEY must be set to a strong non-placeholder secret (>= 32 characters)")
+
+        enc_key = (self.ENCRYPTION_KEY or "").strip()
+        if not enc_key or enc_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(enc_key) < 32:
+            errors.append("ENCRYPTION_KEY must be set to a strong dedicated key (>= 32 characters or Fernet key)")
+        elif secret_key and enc_key == secret_key:
+            errors.append("ENCRYPTION_KEY must be distinct from JWT SECRET_KEY")
+
+        art_key = (self.ARTIFACT_SIGNING_KEY or "").strip()
+        if not art_key or art_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(art_key) < 32:
+            errors.append("ARTIFACT_SIGNING_KEY must be set to a strong dedicated key (>= 32 characters)")
+        elif secret_key and art_key == secret_key:
+            errors.append("ARTIFACT_SIGNING_KEY must be distinct from JWT SECRET_KEY")
+        elif enc_key and art_key == enc_key:
+            errors.append("ARTIFACT_SIGNING_KEY must be distinct from ENCRYPTION_KEY")
+
+        if not self.REQUIRE_AUTH:
+            errors.append("REQUIRE_AUTH must be true in production")
+
+        db_url = (self.DATABASE_URL or "").strip()
+        if db_url:
+            parsed_db = urlparse(db_url)
+            if (parsed_db.scheme or "").lower().startswith("postgres"):
+                db_user = (parsed_db.username or "").strip().lower()
+                db_pass = parsed_db.password or ""
+                if not db_pass or db_pass.strip().lower() in _WEAK_SERVICE_PASSWORDS or (
+                    db_user == "autosage" and db_pass == "autosage"
+                ):
+                    errors.append("DATABASE_URL PostgreSQL password must not be empty or a default/weak password")
+
+        if (self.S3_ENDPOINT_URL or "").strip():
+            s3_access = (self.S3_ACCESS_KEY or "").strip()
+            s3_secret = (self.S3_SECRET_KEY or "").strip()
+            if not s3_access or s3_access.lower() == "minioadmin":
+                errors.append("S3_ACCESS_KEY must not be empty or the default 'minioadmin'")
+            if (
+                not s3_secret
+                or s3_secret.lower() in _WEAK_SERVICE_PASSWORDS
+                or s3_secret.lower() in _WEAK_PLACEHOLDER_SECRETS
+                or len(s3_secret) < 12
+            ):
+                errors.append("S3_SECRET_KEY must not be empty, default 'minioadmin', or shorter than 12 characters")
+
+        if (self.WORKER_MODE or "").strip().lower() == "redis":
+            redis_url = (self.REDIS_URL or "").strip()
+            parsed_redis = urlparse(redis_url) if redis_url else None
+            redis_pass = (parsed_redis.password or "") if parsed_redis else ""
+            if not redis_url or not redis_pass or redis_pass.strip().lower() in _WEAK_SERVICE_PASSWORDS:
+                errors.append("REDIS_URL must include strong authentication credentials when WORKER_MODE=redis in production")
+
+        if errors:
+            raise RuntimeError("Production security configuration invalid: " + "; ".join(errors))
 
     model_config = SettingsConfigDict(
         env_file=".env",

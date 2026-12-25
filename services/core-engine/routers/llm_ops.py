@@ -155,6 +155,13 @@ async def upsert_provider_key(
     if user is not None and (user.role or "viewer") not in ("admin", "data_scientist"):
         raise HTTPException(status_code=403, detail="Only admin or data_scientist can configure provider API keys")
     org_id = user.org_id if user else None
+    validated_base_url: Optional[str] = None
+    if request.base_url:
+        try:
+            validated_base_url = llm_gateway_service.validate_provider_base_url(request.provider, request.base_url)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     stmt = (
         select(OrgProviderKey)
         .where(OrgProviderKey.org_id == org_id if org_id else OrgProviderKey.org_id.is_(None))
@@ -166,7 +173,7 @@ async def upsert_provider_key(
         if request.api_key:
             existing.encrypted_api_key = enc
         if request.base_url is not None:
-            existing.base_url = request.base_url
+            existing.base_url = validated_base_url
         if request.default_model is not None:
             existing.default_model = request.default_model
         existing.is_active = True
@@ -178,7 +185,7 @@ async def upsert_provider_key(
             org_id=org_id,
             provider=request.provider,
             encrypted_api_key=enc,
-            base_url=request.base_url,
+            base_url=validated_base_url,
             default_model=request.default_model,
             is_active=True,
         )
@@ -435,6 +442,16 @@ async def llm_chat_completions(
     return res
 
 
+def _resolve_llm_read_org_id(user: Optional[User]) -> Optional[str]:
+    if user is not None:
+        if not user.org_id:
+            raise HTTPException(status_code=403, detail="User is not attached to an organization")
+        return user.org_id
+    if (settings.ENV or "").strip().lower() == "production":
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return None
+
+
 @router.get("/analytics", response_model=dict)
 async def get_cost_intelligence_analytics(
     project_id: Optional[str] = None,
@@ -443,10 +460,17 @@ async def get_cost_intelligence_analytics(
     db: AsyncSession = Depends(get_db),
 ):
     """Return LLM Cost Intelligence: spend per model/provider/project/tag/day, token efficiency, security blocks, and logs."""
-    org_id = user.org_id if user else None
+    org_id = _resolve_llm_read_org_id(user)
+    if project_id:
+        project = await db.get(Project, project_id)
+        if project is not None:
+            auth_service.enforce_project_access(project, user, require_write=False)
+
     stmt = select(LLMRequestLog).order_by(LLMRequestLog.created_at.desc())
-    if org_id:
+    if org_id is not None:
         stmt = stmt.where(LLMRequestLog.org_id == org_id)
+    else:
+        stmt = stmt.where(LLMRequestLog.org_id.is_(None))
     if project_id:
         stmt = stmt.where(LLMRequestLog.project_id == project_id)
     if project_tag:
@@ -702,10 +726,17 @@ async def list_prompt_evals(
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    org_id = user.org_id if user else None
+    org_id = _resolve_llm_read_org_id(user)
+    if project_id:
+        project = await db.get(Project, project_id)
+        if project is not None:
+            auth_service.enforce_project_access(project, user, require_write=False)
+
     stmt = select(LLMEvalRun).order_by(LLMEvalRun.created_at.desc())
-    if org_id:
+    if org_id is not None:
         stmt = stmt.where(LLMEvalRun.org_id == org_id)
+    else:
+        stmt = stmt.where(LLMEvalRun.org_id.is_(None))
     if project_id:
         stmt = stmt.where(LLMEvalRun.project_id == project_id)
     runs = (await db.execute(stmt.limit(50))).scalars().all()
@@ -729,8 +760,8 @@ async def list_prompt_evals(
     ]
 
 
-def _build_studio_system_prompt(context: Dict[str, Any]) -> str:
-    ctx = context or {}
+def _build_studio_system_prompt(context: Any) -> str:
+    ctx = context.model_dump() if hasattr(context, "model_dump") else (context or {})
     lines = [
         "You are Zedda Cortex, an AI Data Scientist assistant integrated into Zedda Data Studio.",
         "Answer in the user's language using concrete numbers, column names, and metrics from context below.",
@@ -787,13 +818,21 @@ async def studio_cortex_chat(
     """Unified FastAPI Cortex assistant endpoint replacing Next.js /api/chat so static builds run node-free."""
     org_id = user.org_id if user else None
     sys_prompt = _build_studio_system_prompt(request.context)
-    msgs = [{"role": "system", "content": sys_prompt}]
+    sanitized_sys, _ = ai_security_service.redact_pii(sys_prompt)
+    msgs = [{"role": "system", "content": sanitized_sys}]
     for item in (request.history or [])[-10:]:
-        role = "user" if item.get("role") == "user" else "assistant"
-        msgs.append({"role": role, "content": str(item.get("content") or "")})
+        if hasattr(item, "role"):
+            raw_role = item.role
+            raw_content = item.content
+        else:
+            raw_role = item.get("role")
+            raw_content = item.get("content")
+        role = "user" if raw_role == "user" else "assistant"
+        msgs.append({"role": role, "content": str(raw_content or "")})
     msgs.append({"role": "user", "content": request.question})
 
     sanitized_msgs, _ = ai_security_service.inspect_messages(msgs, redact=True, scan_injection=False)
+    redacted_preview, _ = ai_security_service.redact_pii(request.question)
     candidates = (
         [(request.provider, request.model or "gpt-4o-mini")]
         if request.provider
@@ -856,7 +895,7 @@ async def studio_cortex_chat(
             estimated_cost_usd=cost,
             latency_ms=float(res.get("latency_ms", 0.0)),
             status="ok",
-            prompt_preview=request.question[:300],
+            prompt_preview=redacted_preview[:300],
         )
     )
     await db.flush()

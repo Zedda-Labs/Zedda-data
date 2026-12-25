@@ -70,7 +70,7 @@ class SDKRun:
         self,
         artifact: Union[str, pathlib.Path, bytes],
         filename: Optional[str] = None,
-        artifact_format: str = "joblib",
+        artifact_format: str = "onnx",
     ) -> Dict[str, Any]:
         if isinstance(artifact, (str, pathlib.Path)):
             path = pathlib.Path(artifact)

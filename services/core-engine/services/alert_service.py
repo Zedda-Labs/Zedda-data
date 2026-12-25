@@ -4,9 +4,7 @@ Formats and delivers Slack, Discord, and generic JSON alerts on drift spikes,
 auto-retrain failures, and LLM monthly budget threshold breaches.
 """
 
-import ipaddress
 import logging
-import socket
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -14,63 +12,34 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import settings
 from models.orm_models import AlertChannel, utc_now
-from services import auth_service
+from services import auth_service, network_security
 
 logger = logging.getLogger("autosage.alerts")
 
-_BLOCKED_WEBHOOK_HOSTS = {"localhost", "localhost.localdomain", "metadata.google.internal"}
-
-
-_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
-
 
 def _is_disallowed_ip(ip_str: str) -> bool:
-    try:
-        addr = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return False
-    if isinstance(addr, ipaddress.IPv6Address):
-        if addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        elif addr in _NAT64_PREFIX:
-            addr = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
-    return bool(
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
+    return network_security.is_disallowed_ip(ip_str)
 
 
 def validate_webhook_url(url: str) -> str:
-    clean = (url or "").strip()
-    parsed = urlparse(clean)
-    hostname = (parsed.hostname or "").strip().lower().rstrip(".")
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or not hostname:
-        raise ValueError("Webhook URL must be a valid http:// or https:// endpoint")
-    if hostname in _BLOCKED_WEBHOOK_HOSTS or hostname.endswith((".local", ".internal", ".localhost")):
-        raise ValueError("Webhook URL cannot target internal or loopback hosts")
-    if _is_disallowed_ip(hostname):
-        raise ValueError("Webhook URL cannot target private, loopback, or link-local IP ranges")
-    # Resolve hostname if possible and reject internal DNS answers (non-fatal if offline/unresolvable).
     try:
-        infos = socket.getaddrinfo(hostname, None)
-        for info in infos:
-            ip = info[4][0].split("%", 1)[0]
-            if _is_disallowed_ip(ip):
-                raise ValueError("Webhook URL resolves to a private or internal IP address")
-    except OSError:
-        pass
-    return clean
+        return network_security.validate_outbound_url(
+            url,
+            allow_private=bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)),
+            resolve_dns=True,
+        )
+    except ValueError as e:
+        msg = str(e)
+        if "scheme" in msg or "http://" in msg:
+            raise ValueError("Webhook URL must be a valid http:// or https:// endpoint") from e
+        raise ValueError(f"Webhook URL rejected: {msg}") from e
 
 
 def redact_webhook_url(url: str) -> str:
     parsed = urlparse(url or "")
-    tail = url[-6:] if len(url) > 12 else "***"
-    return f"{parsed.scheme}://{parsed.netloc}/***{tail}"
+    return f"{parsed.scheme}://{parsed.netloc}/***"
 
 
 def build_alert_payload(
@@ -145,12 +114,19 @@ async def send_channel_webhook(
     )
 
     try:
+        validate_webhook_url(url)
         if http_client is not None:
             resp = await http_client.post(url, json=payload, timeout=8.0)
         else:
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            async with network_security.create_safe_async_client(
+                timeout=8.0,
+                allow_private=bool(getattr(settings, "ALLOW_PRIVATE_NETWORK_EGRESS", False)),
+            ) as client:
                 resp = await client.post(url, json=payload)
         channel.last_triggered_at = utc_now()
+        if 300 <= resp.status_code < 400:
+            channel.last_error = f"HTTP {resp.status_code}: Webhook redirect blocked for security"
+            return {"channel_id": channel.id, "sent": False, "status_code": resp.status_code, "error": channel.last_error}
         if resp.status_code >= 400:
             channel.last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
             return {"channel_id": channel.id, "sent": False, "status_code": resp.status_code, "error": channel.last_error}

@@ -468,12 +468,15 @@ async def explain_model(
         raise HTTPException(status_code=400, detail="Model artifact has no serialized pipeline")
 
     try:
-        from services import ml_service
+        from services import artifact_security, ml_service
 
+        artifact_security.assert_trusted_tabular_artifact(artifact, run=run)
         pipeline_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key
         )
         pipeline = ml_service.deserialize_pipeline(pipeline_bytes)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 

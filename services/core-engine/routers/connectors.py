@@ -67,6 +67,11 @@ async def create_connector(
     project = await db.get(Project, project_id)
     auth_service.enforce_project_access(project, user, require_write=True)
 
+    try:
+        connector_service.validate_connector_network_config(request.connector_type, request.config)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     test_res = None
     if request.test_before_save:
         test_res = await asyncio.to_thread(

@@ -1,9 +1,10 @@
 import io
-import joblib
 import numpy as np
 import pytest
 from PIL import Image
 from sklearn.linear_model import LogisticRegression
+from skl2onnx import convert_sklearn
+from skl2onnx.common.data_types import FloatTensorType
 
 from autosage import AutoSageClient, GovernanceGateError
 from helpers import isolated_app_client, wait_for_training_run
@@ -86,11 +87,14 @@ def test_python_sdk_prediction_governance_feedback_and_custom_run_tracking(isola
     assert fb["isCorrect"] is True
 
     # 2. Custom experiment tracking via `with sdk.start_run(...) as run:`
-    X_custom = np.array([[0.1, 0.2], [1.1, 1.2], [0.2, 0.1], [1.3, 1.4]])
+    X_custom = np.array([[0.1, 0.2], [1.1, 1.2], [0.2, 0.1], [1.3, 1.4]], dtype=np.float32)
     y_custom = np.array([0, 1, 0, 1])
     clf = LogisticRegression().fit(X_custom, y_custom)
-    buf = io.BytesIO()
-    joblib.dump(clf, buf)
+    onnx_bytes = convert_sklearn(
+        clf,
+        initial_types=[("float_input", FloatTensorType([None, 2]))],
+        target_opset=17,
+    ).SerializeToString()
 
     with sdk.start_run(
         "external-custom-model",
@@ -102,7 +106,7 @@ def test_python_sdk_prediction_governance_feedback_and_custom_run_tracking(isola
         run.log_epoch(1, train_loss=0.61, val_loss=0.55, val_metric=0.75)
         run.log_epoch(2, train_loss=0.32, val_loss=0.29, val_metric=0.95)
         run.log_metrics({"accuracy": 0.95, "f1": 0.95})
-        up_art = run.log_artifact(buf.getvalue(), filename="custom.joblib", artifact_format="joblib")
+        up_art = run.log_artifact(onnx_bytes, filename="custom.onnx", artifact_format="onnx")
         assert up_art["size_bytes"] > 0
         finished = run.finish(register_as="ExternalCustomModel", stage="staging")
         assert finished["status"] == "completed"

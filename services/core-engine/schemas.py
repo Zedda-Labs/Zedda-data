@@ -3,7 +3,7 @@ AutoSage Core Engine — Pydantic Request/Response Schemas
 Used by FastAPI routes for request validation and response serialization.
 """
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Union
 from datetime import datetime
 
@@ -835,9 +835,91 @@ class DeploymentFeatureBindRequest(BaseModel):
     entity_key_column: Optional[str] = None
 
 
+_FORBIDDEN_CONTEXT_KEYS = frozenset({
+    "apikey",
+    "api_key",
+    "accesstoken",
+    "access_token",
+    "token",
+    "secret",
+    "secret_key",
+    "password",
+    "authorization",
+    "curlexample",
+    "curl_example",
+    "encrypted_api_key",
+    "encrypted_config",
+    "encrypted_url",
+    "private_key",
+    "webhook_url",
+})
+
+
+def _assert_no_secret_keys(obj: Any, path: str = "context") -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            if kl in _FORBIDDEN_CONTEXT_KEYS or kl.endswith(("_secret", "_password", "_apikey", "_api_key", "_token")):
+                raise ValueError(f"Sensitive field '{path}.{k}' is not permitted in studio chat context")
+            _assert_no_secret_keys(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            _assert_no_secret_keys(item, f"{path}[{idx}]")
+
+
+class StudioDeploymentContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: Optional[str] = None
+    modelName: Optional[str] = None
+    version: Optional[str] = None
+    stage: Optional[str] = None
+    status: Optional[str] = None
+    endpoint: Optional[str] = None
+    predictionCount: Optional[int] = None
+    totalPredictions: Optional[int] = None
+    avgLatencyMs: Optional[float] = None
+    createdAt: Optional[Union[int, float, str]] = None
+
+
+class StudioChatContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    projectName: Optional[str] = None
+    currentStage: Optional[str] = None
+    activeStage: Optional[str] = None
+    dataset: Optional[Dict[str, Any]] = None
+    profile: Optional[Dict[str, Any]] = None
+    cleaning: Optional[Dict[str, Any]] = None
+    trainingRun: Optional[Dict[str, Any]] = None
+    explainability: Optional[Dict[str, Any]] = None
+    deployments: List[StudioDeploymentContext] = Field(default_factory=list)
+    driftReports: List[Dict[str, Any]] = Field(default_factory=list)
+    insights: List[Dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _reject_sensitive_nested_fields(self) -> "StudioChatContext":
+        _assert_no_secret_keys(self.model_dump())
+        return self
+
+
+class StudioChatHistoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(..., pattern="^(user|assistant)$")
+    content: str = Field(..., max_length=16000)
+
+
 class StudioChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     question: str = Field(..., min_length=1, max_length=4000)
-    context: Dict[str, Any] = Field(default_factory=dict)
-    history: List[Dict[str, Any]] = Field(default_factory=list)
+    context: StudioChatContext = Field(default_factory=StudioChatContext)
+    history: List[StudioChatHistoryItem] = Field(default_factory=list)
     provider: Optional[str] = None
     model: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _reject_sensitive_history_or_context(self) -> "StudioChatRequest":
+        _assert_no_secret_keys(self.model_dump())
+        return self

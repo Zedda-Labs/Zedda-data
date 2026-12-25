@@ -397,7 +397,10 @@ async def _authorize_vision_deployment(
     deployment = await db.get(Deployment, deployment_id)
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found")
-    if deployment.api_key != provided_key:
+    import hmac
+    from services import artifact_security
+
+    if not hmac.compare_digest(deployment.api_key or "", provided_key):
         raise HTTPException(status_code=403, detail="Invalid API key")
     if deployment.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {deployment.status}")
@@ -405,6 +408,11 @@ async def _authorize_vision_deployment(
     artifact = await db.get(ModelArtifact, deployment.model_artifact_id)
     if not artifact or not artifact.storage_key or artifact.artifact_format != "torch_state":
         raise HTTPException(status_code=400, detail="Deployment is not bound to a Vision PyTorch checkpoint")
+    run = await db.get(TrainingRun, artifact.training_run_id)
+    try:
+        artifact_security.assert_trusted_vision_artifact(artifact, run=run)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     return deployment, artifact
 
 

@@ -9,8 +9,10 @@ import json
 import logging
 import os
 import pathlib
+import re
 import sys
 import time
+from urllib.parse import urlparse, urlunparse
 
 # Allow importing shared ORM models, config, database, and services from core-engine
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -82,10 +84,33 @@ async def process_job_payload(payload: dict) -> None:
         logger.warning(f"Unknown job type received by ml-worker: {job_type}")
 
 
+def redact_url_credentials(url: str) -> str:
+    """Redact userinfo passwords from connection URLs before writing startup logs."""
+    raw = str(url or "")
+    if not raw:
+        return ""
+    try:
+        parsed = urlparse(raw)
+        if parsed.password is not None or parsed.username is not None:
+            host_port = parsed.hostname or ""
+            if ":" in host_port and not host_port.startswith("["):
+                host_port = f"[{host_port}]"
+            if parsed.port is not None:
+                host_port = f"{host_port}:{parsed.port}"
+            user_part = f"{parsed.username}:***" if parsed.username else ":***"
+            return urlunparse(parsed._replace(netloc=f"{user_part}@{host_port}"))
+        return raw
+    except Exception:
+        return re.sub(r"://([^/@]+)@", "://***@", raw)
+
+
 async def run_worker_loop(once: bool = False):
+    settings.validate_production_security()
     await create_tables()
     client = redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
-    logger.info(f"AutoSage ML Worker listening on Redis queue '{QUEUE_KEY}' ({settings.REDIS_URL})")
+    logger.info(
+        f"AutoSage ML Worker listening on Redis queue '{QUEUE_KEY}' ({redact_url_credentials(settings.REDIS_URL)})"
+    )
     last_sched_tick = 0.0
 
     while True:

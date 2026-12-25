@@ -581,12 +581,15 @@ def train_vision_cnn(
         "mobilenet_v3_small": "MobileNetV3-Small (Transfer Learning)",
     }.get(architecture, "CompactVisionCNN")
 
+    from services.artifact_security import sign_artifact_bytes
+
+    clean_state = {k: v.detach().cpu() for k, v in model.cpu().state_dict().items()}
     ckpt_buf = io.BytesIO()
     torch.save({
-        "state_dict": model.cpu().state_dict(),
-        "class_names": class_names,
-        "image_size": effective_size,
-        "architecture": architecture,
+        "state_dict": clean_state,
+        "class_names": list(class_names),
+        "image_size": int(effective_size),
+        "architecture": str(architecture),
         "task_type": "classification",
     }, ckpt_buf)
 
@@ -612,7 +615,7 @@ def train_vision_cnn(
         "trainingHistory": history,
         "targetClasses": class_names,
         "explainability": explainability,
-        "checkpointBytes": ckpt_buf.getvalue(),
+        "checkpointBytes": sign_artifact_bytes(ckpt_buf.getvalue()),
     }
 
 
@@ -755,12 +758,15 @@ def train_yolo_detector(
         "f1": round(det_acc, 4),
     }
 
+    from services.artifact_security import sign_artifact_bytes
+
+    clean_state = {k: v.detach().cpu() for k, v in model.cpu().state_dict().items()}
     ckpt_buf = io.BytesIO()
     torch.save({
-        "state_dict": model.cpu().state_dict(),
-        "class_names": class_names,
-        "image_size": image_size,
-        "grid_size": grid_size,
+        "state_dict": clean_state,
+        "class_names": list(class_names),
+        "image_size": int(image_size),
+        "grid_size": int(grid_size),
         "architecture": "yolo_detector",
         "task_type": "object_detection",
     }, ckpt_buf)
@@ -785,13 +791,20 @@ def train_yolo_detector(
         "trainingHistory": history,
         "targetClasses": class_names,
         "explainability": {"modelId": model_id, "featureImportance": [], "permutationImportance": [], "shapSummary": []},
-        "checkpointBytes": ckpt_buf.getvalue(),
+        "checkpointBytes": sign_artifact_bytes(ckpt_buf.getvalue()),
     }
 
 
 def load_vision_checkpoint(checkpoint_bytes: bytes) -> Dict[str, Any]:
-    ckpt = torch.load(io.BytesIO(checkpoint_bytes), map_location="cpu", weights_only=False)
-    class_names = ckpt["class_names"]
+    from services.artifact_security import verify_artifact_bytes
+
+    verified_bytes = verify_artifact_bytes(checkpoint_bytes)
+    ckpt = torch.load(io.BytesIO(verified_bytes), map_location="cpu", weights_only=True)
+    if not isinstance(ckpt, dict) or not isinstance(ckpt.get("state_dict"), dict):
+        raise ValueError("Invalid vision checkpoint structure")
+    class_names = ckpt.get("class_names")
+    if not isinstance(class_names, list) or not all(isinstance(c, str) for c in class_names):
+        raise ValueError("Invalid vision checkpoint class_names")
     architecture = ckpt.get("architecture", "compact_cnn")
     task_type = ckpt.get("task_type", "object_detection" if architecture == "yolo_detector" else "classification")
 
