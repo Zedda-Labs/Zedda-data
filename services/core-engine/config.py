@@ -55,11 +55,20 @@ class Settings(BaseSettings):
     S3_BUCKET_DATASETS: str = "autosage-datasets"
     S3_BUCKET_MODELS: str = "autosage-models"
     S3_REGION: str = "us-east-1"
+    S3_STRICT_MODE: bool | None = None
+    S3_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    S3_READ_TIMEOUT_SECONDS: float = 60.0
+    S3_MAX_ATTEMPTS: int = 3
+    S3_RETRY_BACKOFF_SECONDS: float = 0.25
     LOCAL_STORAGE_DIR: str = str(pathlib.Path(__file__).resolve().parent / "storage_data")
 
     # Redis & Compute Worker
     REDIS_URL: str = "redis://localhost:6379/0"
     WORKER_MODE: str = "inline"  # "inline" (dev ThreadPoolExecutor) or "redis" (out-of-process ml-worker)
+    WORKER_RETRY_MAX_ATTEMPTS: int = 3
+    WORKER_RETRY_BASE_DELAY_SECONDS: float = 0.5
+    WORKER_VISIBILITY_TIMEOUT_SECONDS: int = 300
+    WORKER_SHUTDOWN_GRACE_SECONDS: float = 30.0
     ENABLE_SCHEDULER: bool = True
 
     # MLflow
@@ -134,6 +143,13 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return (self.ENV or "").strip().lower() == "production"
+
+    @property
+    def is_s3_strict(self) -> bool:
+        """Strictly fail on S3 errors instead of falling back to local disk."""
+        if self.S3_STRICT_MODE is not None:
+            return bool(self.S3_STRICT_MODE)
+        return bool(self.is_production and (self.S3_ENDPOINT_URL or "").strip())
 
     def validate_production_security(self) -> None:
         """Fail fast on insecure defaults or missing secrets when running in production."""

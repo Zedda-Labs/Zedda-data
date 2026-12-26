@@ -10,13 +10,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import database
 from config import settings
 from database import create_tables
-from storage import ensure_buckets_exist
+from storage import StorageBackendError, ensure_buckets_exist
 from routers import (
     alerts,
     auth,
@@ -64,6 +64,9 @@ async def lifespan(app: FastAPI):
     try:
         await asyncio.to_thread(ensure_buckets_exist)
         logger.info("Storage buckets ready.")
+    except StorageBackendError as e:
+        logger.error(f"Strict object storage initialization failed: {e}")
+        raise
     except Exception as e:
         logger.warning(f"Storage setup warning (MinIO may not be running): {e}")
 
@@ -102,6 +105,12 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(StorageBackendError)
+async def handle_storage_backend_error(_request, exc: StorageBackendError):
+    logger.error("Controlled storage failure: %s", exc)
+    return JSONResponse(status_code=503, content={"detail": "Object storage service unavailable"})
 
 app.add_middleware(
     CORSMiddleware,
