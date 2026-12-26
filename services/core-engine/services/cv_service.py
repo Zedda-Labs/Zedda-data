@@ -191,25 +191,29 @@ def _inspect_vision_zip_single_pass(
                     try:
                         cid = int(float(toks[0]))
                         cx, cy, w, h = (float(toks[1]), float(toks[2]), float(toks[3]), float(toks[4]))
-                        boxes.append((cid, cx, cy, w, h))
-                    except ValueError:
-                        continue
+                    except ValueError as exc:
+                        raise ValueError(f"Malformed YOLO annotation line in '{fname}': {line!r}") from exc
+                    if cid < 0:
+                        raise ValueError(f"Invalid negative YOLO class ID {cid} in '{fname}'")
+                    boxes.append((cid, cx, cy, w, h))
             if boxes:
                 labels[stem] = boxes
 
     yolo_items: List[Dict[str, Any]] = []
     max_cid = -1
+    has_explicit_classes = bool(class_names)
     for stem, (fname, raw, size) in images.items():
         if stem in labels:
             for cid, *_ in labels[stem]:
                 max_cid = max(max_cid, cid)
+                if has_explicit_classes and cid >= len(class_names):
+                    raise ValueError(
+                        f"YOLO class ID {cid} in label '{stem}' exceeds classes.txt length ({len(class_names)})"
+                    )
             yolo_items.append({"stem": stem, "filename": fname, "bytes": raw, "size": size, "boxes": labels[stem]})
 
-    if not class_names and max_cid >= 0:
+    if not has_explicit_classes and max_cid >= 0:
         class_names = [f"object_{i}" for i in range(max_cid + 1)]
-    elif max_cid >= len(class_names):
-        for i in range(len(class_names), max_cid + 1):
-            class_names.append(f"object_{i}")
 
     return yolo_items, class_names, cls_entries
 
@@ -615,6 +619,125 @@ def train_vision_cnn(
     }
 
 
+def _compute_detection_map50(
+    pred_tensor: torch.Tensor,
+    gt_boxes_batch: List[List[Tuple[int, float, float, float, float]]],
+    num_classes: int,
+    grid_size: int,
+    iou_threshold: float = 0.50,
+    conf_threshold: float = 0.05,
+) -> Dict[str, float]:
+    """Compute genuine IoU>=0.50 Average Precision (mAP@0.50), Precision, Recall, F1, and Mean IoU."""
+    preds_by_cls: Dict[int, List[Tuple[float, int, List[float]]]] = {c: [] for c in range(num_classes)}
+    gts_by_cls_img: Dict[int, Dict[int, List[List[float]]]] = {c: {} for c in range(num_classes)}
+    total_gt_by_cls: Dict[int, int] = {c: 0 for c in range(num_classes)}
+
+    for img_i, boxes in enumerate(gt_boxes_batch):
+        for cid, cx, cy, w, h in boxes:
+            if not (0 <= cid < num_classes):
+                continue
+            gt_xyxy = [
+                max(0.0, cx - w / 2.0),
+                max(0.0, cy - h / 2.0),
+                min(1.0, cx + w / 2.0),
+                min(1.0, cy + h / 2.0),
+            ]
+            gts_by_cls_img[cid].setdefault(img_i, []).append(gt_xyxy)
+            total_gt_by_cls[cid] += 1
+
+        out = pred_tensor[img_i]
+        for gy in range(grid_size):
+            for gx in range(grid_size):
+                cell = out[gy, gx]
+                obj_conf = float(torch.sigmoid(cell[0]).item())
+                cls_probs = torch.softmax(cell[5:], dim=-1)
+                cls_idx = int(cls_probs.argmax().item())
+                score = obj_conf * float(cls_probs[cls_idx].item())
+                if score < conf_threshold or cls_idx >= num_classes:
+                    continue
+                cx = (gx + float(torch.sigmoid(cell[1]).item())) / grid_size
+                cy = (gy + float(torch.sigmoid(cell[2]).item())) / grid_size
+                bw = max(0.02, min(1.0, float(torch.sigmoid(cell[3]).item())))
+                bh = max(0.02, min(1.0, float(torch.sigmoid(cell[4]).item())))
+                pred_xyxy = [
+                    max(0.0, cx - bw / 2.0),
+                    max(0.0, cy - bh / 2.0),
+                    min(1.0, cx + bw / 2.0),
+                    min(1.0, cy + bh / 2.0),
+                ]
+                preds_by_cls[cls_idx].append((score, img_i, pred_xyxy))
+
+    class_aps: List[float] = []
+    tp_total = 0
+    fp_total = 0
+    gt_total = sum(total_gt_by_cls.values())
+    matched_ious: List[float] = []
+
+    for cid in range(num_classes):
+        n_gt = total_gt_by_cls[cid]
+        if n_gt == 0:
+            continue
+        cls_preds = sorted(preds_by_cls[cid], key=lambda item: item[0], reverse=True)
+        matched_flags: Dict[int, List[bool]] = {
+            img_i: [False] * len(box_list)
+            for img_i, box_list in gts_by_cls_img[cid].items()
+        }
+        tps = np.zeros(len(cls_preds), dtype=np.float64)
+        fps = np.zeros(len(cls_preds), dtype=np.float64)
+
+        for idx, (_, img_i, p_box) in enumerate(cls_preds):
+            gt_list = gts_by_cls_img[cid].get(img_i, [])
+            best_iou = 0.0
+            best_gt_j = -1
+            for gt_j, g_box in enumerate(gt_list):
+                if matched_flags[img_i][gt_j]:
+                    continue
+                iou = _compute_iou(p_box, g_box)
+                if iou > best_iou:
+                    best_iou = iou
+                    best_gt_j = gt_j
+            if best_gt_j >= 0 and best_iou >= iou_threshold:
+                matched_flags[img_i][best_gt_j] = True
+                tps[idx] = 1.0
+                matched_ious.append(best_iou)
+            else:
+                fps[idx] = 1.0
+
+        tp_total += int(tps.sum())
+        fp_total += int(fps.sum())
+
+        if len(cls_preds) == 0:
+            class_aps.append(0.0)
+            continue
+
+        cum_tp = np.cumsum(tps)
+        cum_fp = np.cumsum(fps)
+        recalls = cum_tp / float(n_gt)
+        precisions = cum_tp / np.maximum(cum_tp + cum_fp, 1e-9)
+
+        # Continuous VOC/COCO-style precision envelope integration
+        mrec = np.concatenate(([0.0], recalls, [1.0]))
+        mpre = np.concatenate(([0.0], precisions, [0.0]))
+        for k in range(len(mpre) - 2, -1, -1):
+            mpre[k] = max(mpre[k], mpre[k + 1])
+        ap = float(np.sum((mrec[1:] - mrec[:-1]) * mpre[1:]))
+        class_aps.append(ap)
+
+    map_50 = float(np.mean(class_aps)) if class_aps else 0.0
+    precision = float(tp_total / (tp_total + fp_total)) if (tp_total + fp_total) > 0 else 0.0
+    recall = float(tp_total / gt_total) if gt_total > 0 else 0.0
+    f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    mean_iou = float(np.mean(matched_ious)) if matched_ious else 0.0
+
+    return {
+        "mAP_50": round(map_50, 4),
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1": round(f1, 4),
+        "meanIoU": round(mean_iou, 4),
+    }
+
+
 def _compute_iou(box_a: List[float], box_b: List[float]) -> float:
     ax1, ay1, ax2, ay2 = box_a
     bx1, by1, bx2, by2 = box_b
@@ -656,6 +779,8 @@ def train_yolo_detector(
 
         t = torch.zeros((grid_size, grid_size, 5 + num_classes), dtype=torch.float32)
         for cid, cx, cy, w, h in item["boxes"]:
+            if not (0 <= cid < num_classes):
+                raise ValueError(f"YOLO box class_id {cid} out of valid range [0, {num_classes - 1}]")
             gx = min(grid_size - 1, max(0, int(cx * grid_size)))
             gy = min(grid_size - 1, max(0, int(cy * grid_size)))
             t[gy, gx, 0] = 1.0
@@ -663,8 +788,7 @@ def train_yolo_detector(
             t[gy, gx, 2] = cy * grid_size - gy
             t[gy, gx, 3] = min(1.0, max(0.02, w))
             t[gy, gx, 4] = min(1.0, max(0.02, h))
-            if 0 <= cid < num_classes:
-                t[gy, gx, 5 + cid] = 1.0
+            t[gy, gx, 5 + cid] = 1.0
         targets.append(t)
         gt_boxes_list.append(item["boxes"])
 
@@ -739,19 +863,30 @@ def train_yolo_detector(
         pos_mask = Y_te[..., 0] > 0.5
         det_acc = (
             float((val_out[..., 5:][pos_mask].argmax(dim=-1) == Y_te[..., 5:][pos_mask].argmax(dim=-1)).float().mean().item())
-            if pos_mask.any() else 0.5
+            if pos_mask.any() else 0.0
         )
         tr_out = model(X_tr)
         tr_pos = Y_tr[..., 0] > 0.5
         tr_acc = (
             float((tr_out[..., 5:][tr_pos].argmax(dim=-1) == Y_tr[..., 5:][tr_pos].argmax(dim=-1)).float().mean().item())
-            if tr_pos.any() else 0.5
+            if tr_pos.any() else 0.0
         )
 
+    val_gt_boxes = [gt_boxes_list[int(i)] for i in test_idx]
+    det_eval = _compute_detection_map50(
+        val_out,
+        val_gt_boxes,
+        num_classes=num_classes,
+        grid_size=grid_size,
+        iou_threshold=0.50,
+    )
     metrics = {
+        "mAP_50": det_eval["mAP_50"],
+        "precision": det_eval["precision"],
+        "recall": det_eval["recall"],
+        "f1": det_eval["f1"],
+        "meanIoU": det_eval["meanIoU"],
         "accuracy": round(det_acc, 4),
-        "mAP_50": round(max(0.1, min(0.99, det_acc * 0.92)), 4),
-        "f1": round(det_acc, 4),
     }
 
     from services.artifact_security import sign_artifact_bytes

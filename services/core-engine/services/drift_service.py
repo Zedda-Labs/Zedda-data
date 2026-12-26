@@ -185,9 +185,22 @@ def compute_full_drift_report(
         if not base_entry:
             continue
 
-        # Backward compatibility: base_entry can be List[float] or {"kind": ..., "values": ...}
-        if isinstance(base_entry, dict) and base_entry.get("kind") == "categorical":
-            base_vals = [str(v) for v in base_entry.get("values", [])]
+        # Backward compatibility: base_entry can be List[float/str] or {"kind": ..., "values": ...}
+        is_cat_entry = isinstance(base_entry, dict) and base_entry.get("kind") == "categorical"
+        raw_base_list = base_entry if isinstance(base_entry, list) else (base_entry.get("values", []) if isinstance(base_entry, dict) else [])
+        base_vals_num: Optional[List[float]] = None
+        if not is_cat_entry:
+            try:
+                parsed = [float(v) for v in raw_base_list]
+                if all(math.isfinite(x) for x in parsed):
+                    base_vals_num = parsed
+                else:
+                    is_cat_entry = True
+            except (TypeError, ValueError):
+                is_cat_entry = True
+
+        if is_cat_entry:
+            base_vals = [str(v) for v in raw_base_list]
             baseline_counts.append(len(base_vals))
             curr_vals = []
             for entry in inference_logs:
@@ -204,7 +217,7 @@ def compute_full_drift_report(
                 "driftLevel": classify_psi(psi),
             })
         else:
-            base_vals = [float(v) for v in (base_entry if isinstance(base_entry, list) else base_entry.get("values", []))]
+            base_vals = base_vals_num or []
             baseline_counts.append(len(base_vals))
             curr_vals: List[float] = []
             for entry in inference_logs:
@@ -261,12 +274,21 @@ def compute_full_drift_report(
                     "distributionShift": p_psi,
                 }
 
-    overall_psi = float(np.mean(list(feature_psi.values()))) if feature_psi else 0.0
+    psi_values = list(feature_psi.values())
+    mean_psi = float(np.mean(psi_values)) if psi_values else 0.0
+    max_psi = float(np.max(psi_values)) if psi_values else 0.0
+    overall_psi = max_psi
     overall_level = classify_psi(overall_psi)
+    drifted_features = [col for col, psi in feature_psi.items() if psi >= PSI_THRESHOLD_MEDIUM]
+    drifted_feature_count = len(drifted_features)
     baseline_rows = max(baseline_counts) if baseline_counts else 0
 
     return {
         "overallDriftScore": round(overall_psi, 4),
+        "maxFeaturePsi": round(max_psi, 4),
+        "meanFeaturePsi": round(mean_psi, 4),
+        "driftedFeatureCount": drifted_feature_count,
+        "driftedFeatures": drifted_features,
         "driftLevel": overall_level,
         "featurePsi": feature_psi,
         "featureDetails": feature_details,
@@ -302,6 +324,10 @@ def _generate_recommendation(drift_level: str, feature_psi: Dict[str, float], n_
 def _empty_drift_report() -> Dict[str, Any]:
     return {
         "overallDriftScore": 0.0,
+        "maxFeaturePsi": 0.0,
+        "meanFeaturePsi": 0.0,
+        "driftedFeatureCount": 0,
+        "driftedFeatures": [],
         "driftLevel": "none",
         "featurePsi": {},
         "featureDetails": [],
