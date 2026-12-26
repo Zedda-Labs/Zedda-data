@@ -388,7 +388,7 @@ function CategoricalTab({ project, computeChart }: any) {
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Bar Chart — {selectedCol}</h3>
+            <h3 className="text-xs font-medium mb-3">Bar Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <BarChart data={pieData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -401,7 +401,7 @@ function CategoricalTab({ project, computeChart }: any) {
           </div>
 
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Pie Chart — {selectedCol}</h3>
+            <h3 className="text-xs font-medium mb-3">Pie Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <RPieChart>
                 <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}>

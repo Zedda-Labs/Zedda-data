@@ -249,8 +249,17 @@ function ManualStepBuilder({
   const [column, setColumn] = useState<string>("");
   const [strategy, setStrategy] = useState("median");
   const [method, setMethod] = useState("label");
+  const [dropCondition, setDropCondition] = useState<"isnull" | "eq" | "neq" | "gt" | "lt">("isnull");
+  const [dropValue, setDropValue] = useState("");
   const [newType, setNewType] = useState("float");
   const [reason, setReason] = useState("");
+
+  const handleTypeChange = (nextType: CleaningStepType) => {
+    setType(nextType);
+    if (nextType === "scale_numeric") setMethod("standard");
+    else if (nextType === "clip_outliers") setMethod("iqr");
+    else if (nextType === "encode_categorical") setMethod("label");
+  };
 
   const columns = useMemo(
     () => project.profile?.columns || [],
@@ -260,20 +269,35 @@ function ManualStepBuilder({
     ? column
     : (columns[0]?.name || "");
 
+  const needsColumn = [
+    "drop_column", "drop_row", "fill_missing", "drop_missing", "convert_type",
+    "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers",
+    "normalize_text", "fix_invalid",
+  ].includes(type);
+
   const buildStep = (): CleaningStep => {
     const params: any = {};
     if (type === "fill_missing") params.strategy = strategy;
     if (type === "encode_categorical") params.method = method;
     if (type === "convert_type") params.new_type = newType;
-    if (type === "scale_numeric") params.method = method;
-    if (type === "clip_outliers") params.method = method;
+    if (type === "scale_numeric") params.method = method === "minmax" ? "minmax" : "standard";
+    if (type === "clip_outliers") params.method = method === "zscore" ? "zscore" : "iqr";
+    if (type === "drop_row") {
+      params.condition = dropCondition;
+      if (dropCondition !== "isnull") {
+        const numVal = Number(dropValue);
+        params.value = dropValue !== "" && !Number.isNaN(numVal) && (dropCondition === "gt" || dropCondition === "lt")
+          ? numVal
+          : dropValue;
+      }
+    }
     if (type === "fix_invalid") params.invalid_values = ["", "NA", "N/A", "null", "NULL", "None", "?"];
 
-    const description = `${STEP_LABELS[type]}${activeColumn ? ` on "${activeColumn}"` : ""}`;
+    const description = `${STEP_LABELS[type]}${needsColumn && activeColumn ? ` on "${activeColumn}"` : ""}`;
     return {
       id: `manual_${Date.now()}`,
       type,
-      column: ["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) ? activeColumn : undefined,
+      column: needsColumn ? activeColumn : undefined,
       params,
       description,
       reason: reason || "Manual step",
@@ -294,7 +318,7 @@ function ManualStepBuilder({
           <label className="text-[10px] text-stone-500 uppercase tracking-wider">Step type</label>
           <select
             value={type}
-            onChange={e => setType(e.target.value as CleaningStepType)}
+            onChange={e => handleTypeChange(e.target.value as CleaningStepType)}
             className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
           >
             {Object.entries(STEP_LABELS).map(([k, v]) => (
@@ -303,7 +327,7 @@ function ManualStepBuilder({
           </select>
         </div>
 
-        {["drop_column", "fill_missing", "drop_missing", "convert_type", "parse_datetime", "encode_categorical", "scale_numeric", "clip_outliers", "normalize_text", "fix_invalid"].includes(type) && (
+        {needsColumn && (
           <div>
             <label className="text-[10px] text-stone-500 uppercase tracking-wider">Column</label>
             <select
@@ -316,6 +340,37 @@ function ManualStepBuilder({
               ))}
             </select>
           </div>
+        )}
+
+        {type === "drop_row" && (
+          <>
+            <div>
+              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Condition</label>
+              <select
+                value={dropCondition}
+                onChange={e => setDropCondition(e.target.value as any)}
+                className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+              >
+                <option value="isnull">Is Null / Empty</option>
+                <option value="eq">Equals (==)</option>
+                <option value="neq">Not Equals (!=)</option>
+                <option value="gt">Greater Than (&gt;)</option>
+                <option value="lt">Less Than (&lt;)</option>
+              </select>
+            </div>
+            {dropCondition !== "isnull" && (
+              <div>
+                <label className="text-[10px] text-stone-500 uppercase tracking-wider">Comparison Value</label>
+                <input
+                  type="text"
+                  value={dropValue}
+                  onChange={e => setDropValue(e.target.value)}
+                  placeholder="Value to match..."
+                  className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+                />
+              </div>
+            )}
+          </>
         )}
 
         {type === "fill_missing" && (

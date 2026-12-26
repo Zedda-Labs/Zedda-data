@@ -236,14 +236,6 @@ export function ProfileStage() {
   );
 }
 
-function AutoRunProfile({ onMount }: { onMount: () => void }) {
-  useEffect(() => {
-    const t = setTimeout(() => onMount(), 100);
-    return () => clearTimeout(t);
-  }, [onMount]);
-  return null;
-}
-
 function QualityBanner({ profile }: { profile: any }) {
   const score = profile.qualityScore;
   const color = score >= 75 ? "bg-emerald-50 text-emerald-700 border-emerald-200" :

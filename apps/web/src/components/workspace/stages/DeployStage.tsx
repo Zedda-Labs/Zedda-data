@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { BatchShadowWorkbench } from "@/components/workspace/BatchShadowWorkbench";
@@ -28,6 +28,17 @@ export function DeployStage() {
   const [thresholdDraft, setThresholdDraft] = useState<number>(0.5);
   const [labelMapJson, setLabelMapJson] = useState<string>('{\n  "0": "0",\n  "1": "1"\n}');
   const [savingPostProc, setSavingPostProc] = useState(false);
+
+  const activeDeployment = project?.deployments.find(d => d.status === "active");
+  useEffect(() => {
+    if (!activeDeployment) return;
+    if (typeof activeDeployment.decisionThreshold === "number") {
+      setThresholdDraft(activeDeployment.decisionThreshold);
+    }
+    if (activeDeployment.labelMap && Object.keys(activeDeployment.labelMap).length > 0) {
+      setLabelMapJson(JSON.stringify(activeDeployment.labelMap, null, 2));
+    }
+  }, [activeDeployment?.id, activeDeployment?.decisionThreshold, activeDeployment?.labelMap]);
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -218,7 +229,13 @@ export function DeployStage() {
             <button
               onClick={async () => {
                 setExporting(true);
-                try { await exportModelOnnx(defaultModelId); } finally { setExporting(false); }
+                try {
+                  await exportModelOnnx(defaultModelId);
+                } catch (err: any) {
+                  toast.error(`ONNX export failed: ${err?.message || err}`);
+                } finally {
+                  setExporting(false);
+                }
               }}
               disabled={exporting}
               className="flex items-center gap-1.5 px-3 py-2 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
@@ -230,7 +247,13 @@ export function DeployStage() {
           <button
             onClick={async () => {
               setExporting(true);
-              try { await exportPythonScript(); } finally { setExporting(false); }
+              try {
+                await exportPythonScript();
+              } catch (err: any) {
+                toast.error(`Python export failed: ${err?.message || err}`);
+              } finally {
+                setExporting(false);
+              }
             }}
             disabled={exporting}
             className="flex items-center gap-1.5 px-3 py-2 text-xs text-stone-500 hover:text-stone-700 disabled:opacity-50"
