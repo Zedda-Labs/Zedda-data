@@ -96,12 +96,21 @@ def _build_attach_dsn(connector_type: str, cfg: Dict[str, Any]) -> str:
     if uri:
         return _encode_uri_credentials(uri)
     if connector_type == "postgres":
-        host = cfg.get("host", "localhost")
+        raw_host = str(cfg.get("host", "localhost")).strip()
         port = int(cfg.get("port", 5432))
-        db = quote(str(cfg.get("database", "postgres")), safe="")
-        user = quote(str(cfg.get("username", cfg.get("user", "postgres"))), safe="")
-        pwd = quote(str(cfg.get("password", "")), safe="")
-        return f"postgresql://{user}:{pwd}@{host}:{port}/{db}"
+        if any(c in raw_host for c in ("@", "?", "#", "/", "\\", " ", "\t", "\n", "\r", "\x00")):
+            raise ValueError(f"Unsafe characters in PostgreSQL host: {raw_host!r}")
+        network_security.validate_outbound_host(
+            raw_host,
+            port=port,
+            allow_private=True,
+            resolve_dns=False,
+        )
+        host_fmt = f"[{raw_host.strip('[]')}]" if ":" in raw_host else raw_host
+        db_name = quote(unquote(str(cfg.get("database", "postgres"))), safe="")
+        user = quote(unquote(str(cfg.get("username", cfg.get("user", "postgres")))), safe="")
+        pwd = quote(unquote(str(cfg.get("password", ""))), safe="")
+        return f"postgresql://{user}:{pwd}@{host_fmt}:{port}/{db_name}"
     if connector_type == "mysql":
         host = _format_mysql_kv(cfg.get("host", "localhost"))
         port = int(cfg.get("port", 3306))
@@ -284,10 +293,7 @@ def execute_federated_join(
     execution_modes: Dict[str, str] = {}
 
     with duckdb.connect() as con:
-        try:
-            con.execute("SET allow_community_extensions = false")
-        except Exception:
-            pass
+        visual_sql_service._apply_duckdb_sandbox(con)
 
         for idx, spec in enumerate(node_specs):
             alias = spec["alias"]
