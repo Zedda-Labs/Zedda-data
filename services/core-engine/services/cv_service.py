@@ -7,6 +7,7 @@ Supports:
 
 import base64
 import io
+import logging
 import random
 import time
 import uuid
@@ -16,6 +17,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
+
+logger = logging.getLogger(__name__)
+Image.MAX_IMAGE_PIXELS = 25_000_000  # Guard against image decompression bombs (SEC-16)
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix
 from sklearn.model_selection import train_test_split
 
