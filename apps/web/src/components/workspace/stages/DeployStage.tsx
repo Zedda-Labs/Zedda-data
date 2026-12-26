@@ -8,6 +8,7 @@ import { FeatureStoreCard } from "@/components/workspace/FeatureStoreCard";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
 import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split, Sliders, DatabaseZap } from "lucide-react";
 import { toast } from "sonner";
+import { copyToClipboard } from "@/lib/utils";
 
 export function DeployStage() {
   const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, refreshProjectDetail, exportPythonScript, exportModelOnnx } = useAutoSage();
@@ -28,6 +29,20 @@ export function DeployStage() {
   const [thresholdDraft, setThresholdDraft] = useState<number>(0.5);
   const [labelMapJson, setLabelMapJson] = useState<string>('{\n  "0": "0",\n  "1": "1"\n}');
   const [savingPostProc, setSavingPostProc] = useState(false);
+
+  const handleTestImageChange = (file: File | null) => {
+    setTestImageFile(file);
+    setTestImageUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return file ? URL.createObjectURL(file) : null;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (testImageUrl) URL.revokeObjectURL(testImageUrl);
+    };
+  }, [testImageUrl]);
 
   const activeDeployment = project?.deployments.find(d => d.status === "active");
   useEffect(() => {
@@ -314,8 +329,7 @@ export function DeployStage() {
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(d.endpoint);
-                      toast.success("Endpoint copied");
+                      void copyToClipboard(d.endpoint, "Endpoint copied");
                     }}
                     className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
                   >
@@ -384,7 +398,7 @@ export function DeployStage() {
                         {dep.apiKey}
                       </code>
                       <button
-                        onClick={() => { navigator.clipboard.writeText(dep.apiKey); toast.success("API key copied"); }}
+                        onClick={() => { void copyToClipboard(dep.apiKey, "API key copied"); }}
                         className="text-[10px] px-2 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 shrink-0"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
@@ -399,7 +413,7 @@ export function DeployStage() {
                         {dep.curlExample}
                       </pre>
                       <button
-                        onClick={() => { navigator.clipboard.writeText(dep.curlExample); toast.success("cURL command copied!"); }}
+                        onClick={() => { void copyToClipboard(dep.curlExample, "cURL command copied!"); }}
                         className="absolute top-2 right-2 text-[10px] px-2 py-1 bg-stone-700 text-stone-200 rounded hover:bg-stone-600 flex items-center gap-1"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
@@ -498,8 +512,7 @@ client.log_feedback(
                 </pre>
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(sdkSnippet);
-                    toast.success("Python SDK snippet copied!");
+                    void copyToClipboard(sdkSnippet, "Python SDK snippet copied!");
                   }}
                   className="absolute top-2.5 right-2.5 text-[10px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
                 >
@@ -584,11 +597,7 @@ client.log_feedback(
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={e => {
-                      const f = e.target.files?.[0] || null;
-                      setTestImageFile(f);
-                      setTestImageUrl(f ? URL.createObjectURL(f) : null);
-                    }}
+                    onChange={e => handleTestImageChange(e.target.files?.[0] || null)}
                     className="block text-xs"
                   />
                   {testImageFile && (

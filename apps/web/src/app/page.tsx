@@ -101,13 +101,22 @@ export default function Home() {
   // Retry backend connection every 3s until connected
   useEffect(() => {
     if (backendReady) return;
+    let cancelled = false;
     let attempts = 0;
     const timer = setInterval(async () => {
+      if (cancelled) return;
       attempts++;
-      await checkBackend();
-      if (attempts >= 20) clearInterval(timer);
+      try {
+        await checkBackend();
+      } catch {
+        // handled inside checkBackend
+      }
+      if (!cancelled && attempts >= 20) clearInterval(timer);
     }, 3000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [backendReady, checkBackend]);
 
   const currentProject = projects.find(p => p.id === currentProjectId) || projects[0];

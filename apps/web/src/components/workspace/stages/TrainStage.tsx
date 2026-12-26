@@ -4,7 +4,7 @@ import { useState, Fragment } from "react";
 import { useAutoSage } from "@/lib/store";
 import { Brain, Loader2, Play, Trophy, TrendingUp, TrendingDown, ChevronDown, ChevronUp, Cpu, Image as ImageIcon, Zap, GitCompareArrows, Clock, Terminal, Code2, Copy } from "lucide-react";
 import type { CustomTrainingConfig, ProblemType } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 import { toast } from "sonner";
 import { RunComparisonDrawer } from "@/components/workspace/RunComparisonDrawer";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
@@ -384,8 +384,7 @@ export function TrainStage() {
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard.writeText(generatePipelineSdkCode(project));
-                        toast.success("Copied IDE Python harness!");
+                        void copyToClipboard(generatePipelineSdkCode(project), "Copied IDE Python harness!");
                       }}
                       className="text-[11px] px-2 py-0.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
                     >

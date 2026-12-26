@@ -103,6 +103,7 @@ function SummaryTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
@@ -110,14 +111,17 @@ function SummaryTab({ project, computeChart }: any) {
           computeChart("summary_stats", {}),
           computeChart("categorical_summary", {}),
         ]);
-        setStats(s);
-        setCatStats(c);
+        if (!cancelled) {
+          setStats(s);
+          setCatStats(c);
+        }
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -237,17 +241,19 @@ function NumericTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const data = await computeChart("histogram", { column: activeCol });
-        setChartData(data);
+        if (!cancelled) setChartData(data);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeCol, computeChart]);
 
   // build histogram - either from pre-binned data (large datasets) or raw values (small)
@@ -356,17 +362,19 @@ function CategoricalTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const data = await computeChart("bar", { column: activeCol });
-        setChartData(data);
+        if (!cancelled) setChartData(data);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeCol, computeChart]);
 
   const pieData = (chartData?.labels || []).map((label: string, i: number) => ({
@@ -428,17 +436,19 @@ function CorrelationsTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("correlation", {});
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -543,17 +553,19 @@ function MissingTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("missing", {});
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -636,17 +648,19 @@ function TimeSeriesTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeDateCol || !activeValueCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("time_series", { dateColumn: activeDateCol, valueColumn: activeValueCol });
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeDateCol, activeValueCol, computeChart]);
 
   if (dateCols.length === 0) {

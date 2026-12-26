@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
+import { copyToClipboard } from "@/lib/utils";
 import {
   X, ShieldCheck, Key, Building2, CreditCard, LogOut, Copy, RefreshCw, UserPlus, CheckCircle2, Sparkles,
 } from "lucide-react";
@@ -282,7 +283,7 @@ export function AuthBillingModal({
                       {user.apiKey || "Hashed at rest (click Rotate Key to reveal a new secret once)"}
                     </code>
                     <button
-                      onClick={() => { if (user.apiKey) { navigator.clipboard.writeText(user.apiKey); toast.success("API key copied"); } }}
+                      onClick={() => { if (user.apiKey) void copyToClipboard(user.apiKey, "API key copied"); }}
                       className="text-[11px] px-2.5 py-1.5 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
                     >
                       <Copy className="w-3 h-3" /> Copy
@@ -360,7 +361,7 @@ export function AuthBillingModal({
                         </code>
                         <button
                           type="button"
-                          onClick={() => { navigator.clipboard.writeText(generatedInviteToken); toast.success("Invite token copied"); }}
+                          onClick={() => { void copyToClipboard(generatedInviteToken, "Invite token copied"); }}
                           className="text-[11px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-50"
                         >
                           Copy Token

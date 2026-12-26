@@ -2639,37 +2639,47 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   exportPythonScript: async () => {
     const pid = get().currentProjectId;
     if (!pid) { toast.error("No active project"); return; }
+    let url: string | null = null;
     try {
       const blob = await api.exportPythonScript(pid);
       const project = get().projects.find(p => p.id === pid);
       const filename = `autosage_pipeline_${(project?.name || "project").toLowerCase().replace(/\s+/g, "_")}.py`;
-      const url = URL.createObjectURL(blob);
+      url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
       a.click();
-      URL.revokeObjectURL(url);
       toast.success(`Exported ${filename}`);
       await get().log("audit", "export", `Exported Python pipeline script: ${filename}`);
     } catch (e: any) {
       toast.error(`Export failed: ${e?.message || e}`);
+    } finally {
+      if (url) {
+        const toRevoke = url;
+        setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
+      }
     }
   },
 
   exportModelOnnx: async (artifactId) => {
+    let url: string | null = null;
     try {
       const blob = await api.exportModelOnnx(artifactId, false);
       const filename = `autosage_model_${artifactId.slice(0, 8)}.onnx`;
-      const url = URL.createObjectURL(blob);
+      url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
       a.click();
-      URL.revokeObjectURL(url);
       toast.success(`Exported ${filename}`);
       await get().log("audit", "export", `Exported ONNX runtime model: ${filename}`);
     } catch (e: any) {
       toast.error(`ONNX export failed: ${e?.message || e}`);
+    } finally {
+      if (url) {
+        const toRevoke = url;
+        setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
+      }
     }
   },
 }));

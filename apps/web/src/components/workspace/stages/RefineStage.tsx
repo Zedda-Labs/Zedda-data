@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Wand2, Loader2, Plus, Trash2, Play, History, FileText, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
@@ -31,6 +31,20 @@ export function RefineStage() {
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [showAddStep, setShowAddStep] = useState(false);
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
+
+  const schedulePreviewRefresh = () => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      setRefreshSeq(s => s + 1);
+    }, 200);
+  };
 
   const datasetId = currentProjectId
     ? (project?.activeDatasetId || backendDatasetIds[currentProjectId] || project?.source?.id)
@@ -66,7 +80,7 @@ export function RefineStage() {
     try {
       await autoClean();
       toast.success("Auto-cleaning applied");
-      setTimeout(() => setRefreshSeq(s => s + 1), 200);
+      schedulePreviewRefresh();
     } catch (e: any) {
       toast.error(`Auto-clean failed: ${e?.message || e}`);
     } finally {
@@ -109,7 +123,7 @@ export function RefineStage() {
               await applyCleaning([step]);
               toast.success("Cleaning step applied");
               setShowAddStep(false);
-              setTimeout(() => setRefreshSeq(s => s + 1), 200);
+              schedulePreviewRefresh();
             } catch (e: any) {
               toast.error(`Step failed: ${e?.message || e}`);
             } finally {
