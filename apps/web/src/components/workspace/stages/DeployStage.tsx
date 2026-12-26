@@ -300,7 +300,14 @@ export function DeployStage() {
                   </button>
                   {d.status === "active" && (
                     <button
-                      onClick={() => rollbackDeployment(d.id)}
+                      onClick={async () => {
+                        try {
+                          await rollbackDeployment(d.id);
+                          toast.success("Deployment rolled back");
+                        } catch {
+                          // error toast emitted by store.rollbackDeployment
+                        }
+                      }}
                       className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 text-amber-600"
                     >
                       <ArrowLeft className="w-2.5 h-2.5" /> Rollback

@@ -443,25 +443,25 @@ function ProjectSwitcher({
 function StageContent({ project }: { project: Project }) {
   switch (project.currentStage) {
     case "source":
-      return <SourceStage />;
+      return <SourceStage key={project.id} />;
     case "profile":
-      return <ProfileStage />;
+      return <ProfileStage key={project.id} />;
     case "refine":
-      return <RefineStage />;
+      return <RefineStage key={project.id} />;
     case "compose":
-      return <ComposeStage />;
+      return <ComposeStage key={project.id} />;
     case "discover":
-      return <DiscoverStage />;
+      return <DiscoverStage key={project.id} />;
     case "train":
-      return <TrainStage />;
+      return <TrainStage key={project.id} />;
     case "interpret":
-      return <InterpretStage />;
+      return <InterpretStage key={project.id} />;
     case "deploy":
-      return <DeployStage />;
+      return <DeployStage key={project.id} />;
     case "monitor":
-      return <MonitorStage />;
+      return <MonitorStage key={project.id} />;
     case "evolve":
-      return <EvolveStage />;
+      return <EvolveStage key={project.id} />;
     default:
       return null;
   }

@@ -107,6 +107,7 @@ export function RefineStage() {
             setRunning(true);
             try {
               await applyCleaning([step]);
+              toast.success("Cleaning step applied");
               setShowAddStep(false);
               setTimeout(() => setRefreshSeq(s => s + 1), 200);
             } catch (e: any) {

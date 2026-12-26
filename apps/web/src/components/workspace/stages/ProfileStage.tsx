@@ -11,13 +11,32 @@ export function ProfileStage() {
   const project = projects.find(p => p.id === currentProjectId);
   const [previewState, setPreviewState] = useState<{ datasetId: string; rows: any[]; columns: string[] } | null>(null);
   const [failedDatasetId, setFailedDatasetId] = useState<string | null>(null);
-  const profilingStartedRef = useRef(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [isProfiling, setIsProfiling] = useState(false);
+  const profilingKeyRef = useRef<string | null>(null);
 
   const datasetId = currentProjectId
     ? (project?.activeDatasetId || backendDatasetIds[currentProjectId] || project?.source?.id)
     : undefined;
   const preview = previewState && previewState.datasetId === datasetId ? previewState : null;
   const loadingPreview = Boolean(datasetId) && previewState?.datasetId !== datasetId && failedDatasetId !== datasetId;
+
+  const projectId = project?.id;
+  const projectSource = project?.source;
+  const projectProfile = project?.profile;
+
+  const triggerProfile = useCallback(async (force = false) => {
+    if (!projectId) return;
+    setProfileError(null);
+    setIsProfiling(true);
+    try {
+      await runProfile(force ? { force: true } : undefined);
+    } catch (e: any) {
+      setProfileError(e?.message || "Failed to profile dataset.");
+    } finally {
+      setIsProfiling(false);
+    }
+  }, [projectId, runProfile]);
 
   useEffect(() => {
     if (!datasetId) return;
@@ -34,25 +53,42 @@ export function ProfileStage() {
   }, [datasetId]);
 
   useEffect(() => {
-    if (project && !project.profile && !profilingStartedRef.current) {
-      profilingStartedRef.current = true;
-      runProfile();
-    }
-  }, [project?.id, project?.profile, runProfile]);
+    if (!projectId || !projectSource || projectProfile) return;
+    const profileKey = `${projectId}:${datasetId || projectSource.id}`;
+    if (profilingKeyRef.current === profileKey) return;
+    profilingKeyRef.current = profileKey;
+    void triggerProfile(false);
+  }, [projectId, projectSource, projectProfile, datasetId, triggerProfile]);
 
   if (!project || !project.source) {
     return <div className="text-sm text-stone-500">No dataset uploaded.</div>;
   }
 
-  // if profile doesn't exist yet, run it automatically
+  // Show error + retry if profiling failed; otherwise spinner while running
   if (!project.profile) {
     return (
       <div className="max-w-3xl mx-auto py-8 space-y-6">
-        <div className="text-center space-y-3">
-          <Loader2 className="w-8 h-8 mx-auto text-stone-400 animate-spin" />
-          <h2 className="text-lg font-semibold">Profiling your dataset…</h2>
-          <p className="text-sm text-stone-500">AutoSage is analyzing schema, types, quality, and detecting target candidates.</p>
-        </div>
+        {profileError ? (
+          <div className="border border-red-200 bg-red-50 rounded-md p-6 text-center space-y-3">
+            <AlertTriangle className="w-8 h-8 mx-auto text-red-500" />
+            <h2 className="text-base font-semibold text-red-900">Dataset profiling failed</h2>
+            <p className="text-xs text-red-700">{profileError}</p>
+            <button
+              type="button"
+              onClick={() => void triggerProfile(true)}
+              disabled={isProfiling}
+              className="text-xs px-3.5 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
+            >
+              Retry Profiling
+            </button>
+          </div>
+        ) : (
+          <div className="text-center space-y-3">
+            <Loader2 className="w-8 h-8 mx-auto text-stone-400 animate-spin" />
+            <h2 className="text-lg font-semibold">Profiling your dataset…</h2>
+            <p className="text-sm text-stone-500">AutoSage is analyzing schema, types, quality, and detecting target candidates.</p>
+          </div>
+        )}
       </div>
     );
   }

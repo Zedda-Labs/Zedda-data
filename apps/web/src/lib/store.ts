@@ -1163,34 +1163,44 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         uploadedAt: now(),
       };
 
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: result.id,
-                profile: undefined,
-                cleaning: undefined,
-                featureSteps: [],
-                trainingRun: undefined,
-                explainability: {},
-                deployments: [],
-                driftReports: [],
-                predictionLogs: [],
-                insights: [],
-                stages: createInitialStages().map(s => ({
-                  ...s,
-                  status: s.id === "source" ? "completed" : s.id === "profile" ? "active" : "pending",
-                })),
-                currentStage: "profile",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: result.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s => ({
+                    ...s,
+                    status: s.id === "source" ? "completed" : s.id === "profile" ? "active" : "pending",
+                  })),
+                  currentStage: "profile",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
 
       const project = get().projects.find(p => p.id === pid);
       if (project) await db.saveProject(project);
@@ -1330,6 +1340,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "profile", `Profiling failed: ${e?.message || e}`);
+      throw e;
     }
   },
 
@@ -1407,7 +1418,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return cleaning;
     } catch (e: any) {
       await get().log("error", "refine", `Cleaning failed: ${e?.message || e}`);
-      return null;
+      throw e;
     }
   },
 
@@ -1436,8 +1447,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           await get().applyCleaning(cleaningSteps);
           return;
         }
-      } catch {
-        // Fallback to local profile-based auto-clean if backend fails
+      } catch (e: any) {
+        if (get().backendReady) {
+          throw e;
+        }
       }
     }
 
@@ -1718,26 +1731,45 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         colCount: ds.col_count,
         uploadedAt: now(),
       };
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: ds.id,
-                trainingRun: undefined,
-                deployments: [],
-                stages: createInitialStages().map(s =>
-                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
-                ),
-                currentStage: "source",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: ds.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s =>
+                    s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                  ),
+                  currentStage: "source",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
+      const updated = get().projects.find(p => p.id === pid);
+      if (updated) await db.saveProject(updated);
       await get().log("audit", "source", `Uploaded Vision image archive: ${prof.totalImages} images across ${prof.numClasses} classes`);
       return { success: true, profile: prof };
     } catch (e: any) {
@@ -1767,26 +1799,45 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         colCount: ds.col_count,
         uploadedAt: now(),
       };
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: ds.id,
-                trainingRun: undefined,
-                deployments: [],
-                stages: createInitialStages().map(s =>
-                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
-                ),
-                currentStage: "source",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: ds.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s =>
+                    s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                  ),
+                  currentStage: "source",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
+      const updated = get().projects.find(p => p.id === pid);
+      if (updated) await db.saveProject(updated);
       await get().log("audit", "source", `Loaded Vision Defect Inspection sample (${prof.totalImages} images across ${prof.numClasses} classes)`);
       return { success: true, profile: prof };
     } catch (e: any) {
@@ -1974,8 +2025,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     try {
       await api.rollbackDeployment(pid, deploymentId);
     } catch (e: any) {
-      // Log but continue — update UI state regardless
-      await get().log("warn", "deploy", `Backend rollback notice: ${e?.message || e}`);
+      await get().log("error", "deploy", `Backend rollback failed: ${e?.message || e}`);
+      toast.error(`Rollback failed: ${e?.message || e}`);
+      throw e;
     }
     set(state => ({
       projects: state.projects.map(p =>
