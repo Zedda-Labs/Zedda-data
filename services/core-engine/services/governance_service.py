@@ -163,6 +163,7 @@ def serialize_version(v: ModelVersion) -> Dict[str, Any]:
         "modelCard": v.model_card_json or {},
         "isApproved": bool(v.is_approved),
         "approvedBy": v.approved_by,
+        "registeredBy": getattr(v, "registered_by", None),
         "approvedAt": v.approved_at.isoformat() if v.approved_at else None,
         "promotedBy": v.promoted_by,
         "promotedAt": v.promoted_at.isoformat() if v.promoted_at else None,

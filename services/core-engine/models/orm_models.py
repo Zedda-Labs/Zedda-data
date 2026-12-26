@@ -436,6 +436,7 @@ class ModelVersion(Base):
     params_json = Column(JSON, nullable=True)
     model_card_json = Column(JSON, nullable=True)
     is_approved = Column(Boolean, default=False)
+    registered_by = Column(String, nullable=True)
     approved_by = Column(String, nullable=True)
     approved_at = Column(DateTime, nullable=True)
     promoted_by = Column(String, nullable=True)

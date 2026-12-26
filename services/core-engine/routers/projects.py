@@ -57,14 +57,19 @@ def build_curl_example(
 
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """List all projects ordered by most recently updated, isolated by organization."""
     stmt = select(Project)
     if user is not None:
-        stmt = stmt.where(Project.org_id == user.org_id)
+        if user.org_id is not None:
+            stmt = stmt.where(Project.org_id == user.org_id)
+        else:
+            stmt = stmt.where(Project.org_id.is_(None)).where(Project.owner_id == user.id)
     else:
+        if settings.is_production or settings.REQUIRE_AUTH:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
         stmt = stmt.where(Project.org_id.is_(None))
     result = await db.execute(stmt.order_by(Project.updated_at.desc()))
     return result.scalars().all()

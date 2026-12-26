@@ -357,8 +357,8 @@ def enforce_project_access(
 ) -> None:
     """
     Enforce multi-tenant organization isolation and optional RBAC role checks on a Project.
-    Preserves backward compatibility for unowned local workbench projects (project.org_id is None)
-    when REQUIRE_AUTH is False and no user token is presented.
+    - Organization projects (project.org_id is not None) strictly require an authenticated user in the same org.
+    - Unowned projects (project.org_id is None) are isolated from organization users and disallowed for anonymous callers in production.
     """
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -374,6 +374,24 @@ def enforce_project_access(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Access denied: project belongs to another organization",
             )
+    else:
+        if user is None:
+            if settings.is_production or settings.REQUIRE_AUTH:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Authentication required to access project",
+                )
+        else:
+            if user.org_id is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: organization accounts cannot access unowned projects",
+                )
+            if settings.is_production and project.owner_id and project.owner_id != user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied: project belongs to another owner",
+                )
 
     if user is not None:
         role = user.role or "viewer"

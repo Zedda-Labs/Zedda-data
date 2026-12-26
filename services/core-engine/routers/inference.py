@@ -1032,7 +1032,7 @@ async def ingest_telemetry_batch(
 
     project = await db.get(Project, target_dep.project_id)
     if token_dep is None:
-        auth_service.enforce_project_access(project, user, require_write=False)
+        auth_service.enforce_project_access(project, user, require_write=True)
 
     if target_dep.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {target_dep.status}")

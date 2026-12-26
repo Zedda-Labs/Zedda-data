@@ -527,6 +527,8 @@ class ApproveModelRequest(BaseModel):
     approved: bool = True
     actor: str = Field(default="workspace-reviewer", max_length=120)
     notes: Optional[str] = None
+    override: bool = False
+    reason: Optional[str] = None
 
 
 class PromoteModelRequest(BaseModel):
