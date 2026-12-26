@@ -20,6 +20,7 @@ logger = logging.getLogger("autosage.rate_limit")
 _MAX_MEMORY_BUCKETS = 10000
 _INMEM_LOCK = threading.Lock()
 _INMEM_WINDOWS: "OrderedDict[str, deque[float]]" = OrderedDict()
+_LOGIN_FAILURE_WINDOWS: "OrderedDict[str, deque[float]]" = OrderedDict()
 
 _REDIS_LOCK = threading.Lock()
 _REDIS_POOL = None
@@ -45,6 +46,7 @@ def reset_rate_limit_state() -> None:
     global _REDIS_POOL, _REDIS_CLIENT, _REDIS_URL_CACHED
     with _INMEM_LOCK:
         _INMEM_WINDOWS.clear()
+        _LOGIN_FAILURE_WINDOWS.clear()
     with _REDIS_LOCK:
         _REDIS_CLIENT = None
         _REDIS_POOL = None
@@ -241,3 +243,50 @@ async def check_rate_limit(request: Request) -> Optional[dict[str, int]]:
         "remaining": remaining,
         "reset": reset_s,
     }
+
+
+def _login_failure_key(request: Request, email: str) -> str:
+    ip = extract_client_ip(request)
+    email_digest = hashlib.sha256((email or "").strip().lower().encode("utf-8")).hexdigest()[:16]
+    return f"login_fail:{ip}:{email_digest}"
+
+
+def check_login_failure_throttle(request: Request, email: str, window_seconds: int = 300) -> Optional[int]:
+    """Return retry-after seconds if (client_ip, email) exceeded failed login allowance."""
+    limit = max(1, int(getattr(settings, "RATE_LIMIT_LOGIN_FAILURES_PER_IP_EMAIL", 5)))
+    key = _login_failure_key(request, email)
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _INMEM_LOCK:
+        dq = _LOGIN_FAILURE_WINDOWS.get(key)
+        if not dq:
+            return None
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= limit:
+            return max(1, int(math.ceil(dq[0] + window_seconds - now)))
+        return None
+
+
+def record_login_failure(request: Request, email: str, window_seconds: int = 300) -> None:
+    key = _login_failure_key(request, email)
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    with _INMEM_LOCK:
+        dq = _LOGIN_FAILURE_WINDOWS.get(key)
+        if dq is None:
+            if len(_LOGIN_FAILURE_WINDOWS) >= _MAX_MEMORY_BUCKETS:
+                _LOGIN_FAILURE_WINDOWS.popitem(last=False)
+            dq = deque()
+            _LOGIN_FAILURE_WINDOWS[key] = dq
+        else:
+            _LOGIN_FAILURE_WINDOWS.move_to_end(key)
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        dq.append(now)
+
+
+def clear_login_failures(request: Request, email: str) -> None:
+    key = _login_failure_key(request, email)
+    with _INMEM_LOCK:
+        _LOGIN_FAILURE_WINDOWS.pop(key, None)

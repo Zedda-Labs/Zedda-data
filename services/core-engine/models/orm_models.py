@@ -92,6 +92,31 @@ class OrgInvitation(Base):
     org = relationship("Organization")
 
 
+class AuthSession(Base):
+    __tablename__ = "auth_sessions"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    family_id = Column(String, nullable=False, index=True)
+    refresh_token_hash = Column(String, unique=True, nullable=False, index=True)
+    access_jti = Column(String, nullable=False, index=True)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True)
+    role = Column(String, nullable=False, default="admin")
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime, nullable=True)
+    replaced_by_session_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    jti = Column(String, primary_key=True)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    expires_at = Column(DateTime, nullable=True)
+    revoked_at = Column(DateTime, default=utc_now)
+
+
 # ============================================================
 # SAAS PLANS, SUBSCRIPTIONS & USAGE METERING (Task 3.2)
 # ============================================================

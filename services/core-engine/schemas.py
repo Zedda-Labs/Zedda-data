@@ -15,6 +15,12 @@ from datetime import datetime
 VALID_ROLES = ("admin", "data_scientist", "analyst", "viewer")
 
 
+def _validate_bcrypt_utf8_limit(v: Optional[str]) -> Optional[str]:
+    if v is not None and len(v.encode("utf-8")) > 72:
+        raise ValueError("Password must not exceed 72 UTF-8 bytes")
+    return v
+
+
 class UserRegisterRequest(BaseModel):
     email: EmailStr
     name: Optional[str] = None
@@ -22,15 +28,30 @@ class UserRegisterRequest(BaseModel):
     org_name: Optional[str] = Field(default=None, max_length=200)
     role: str = Field(default="admin", pattern="^(admin|data_scientist|analyst|viewer)$")
 
+    @field_validator("password")
+    @classmethod
+    def check_password_utf8_bytes(cls, v: str) -> str:
+        return _validate_bcrypt_utf8_limit(v)  # type: ignore[return-value]
+
 
 class UserLoginRequest(BaseModel):
     email: EmailStr
     password: str
 
 
+class RefreshTokenRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
 class TokenResponse(BaseModel):
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"
+    expires_in: Optional[int] = None
     user_id: str
     email: str
     name: Optional[str] = None
@@ -54,6 +75,11 @@ class OrgInviteAcceptRequest(BaseModel):
     token: str = Field(..., min_length=10, max_length=512)
     name: Optional[str] = Field(default=None, max_length=200)
     password: Optional[str] = Field(default=None, min_length=8)
+
+    @field_validator("password")
+    @classmethod
+    def check_password_utf8_bytes(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_bcrypt_utf8_limit(v)
 
 
 class OrgSwitchRequest(BaseModel):

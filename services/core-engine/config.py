@@ -93,13 +93,17 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_FAIL_CLOSED_IN_PROD: bool = True
     RATE_LIMIT_AUTH_PER_MINUTE: int = 30
+    RATE_LIMIT_LOGIN_FAILURES_PER_IP_EMAIL: int = 5
     RATE_LIMIT_PREDICT_PER_MINUTE: int = 300
     RATE_LIMIT_LLM_PER_MINUTE: int = 60
     RATE_LIMIT_GENERAL_PER_MINUTE: int = 600
 
     # Auth / JWT / Multi-Tenant
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 10080  # 7 days
+    JWT_EXPIRE_MINUTES: int = 30
+    JWT_REFRESH_EXPIRE_DAYS: int = 14
+    JWT_ISSUER: str = "autosage-core"
+    JWT_AUDIENCE: str = "autosage-api"
     REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
 
     # Dedicated Data Encryption & Key Rotation (AUTH-01)
