@@ -60,8 +60,27 @@ async def upload_dataset(
             detail=f"Unsupported file format: '{ext}'. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
         )
 
-    # Read file bytes
-    file_bytes = await file.read()
+    # Stream uploaded bytes up to effective limit (plan quota or platform 500MB cap)
+    from services import upload_security
+
+    max_read_bytes = MAX_FILE_SIZE_BYTES
+    if project.org_id:
+        plan = await quota_service.get_org_plan(db, project.org_id)
+        max_read_bytes = min(MAX_FILE_SIZE_BYTES, max(1, int(plan.max_csv_size_mb)) * 1024 * 1024)
+
+    try:
+        file_bytes = await upload_security.read_upload_bounded(
+            file,
+            max_bytes=max_read_bytes,
+            label=f"Dataset '{filename}'",
+        )
+    except HTTPException as exc:
+        if exc.status_code == 413 and project.org_id and max_read_bytes < MAX_FILE_SIZE_BYTES:
+            await quota_service.enforce_quota(
+                db, project.org_id, "csv_size", file_size_bytes=max_read_bytes + 1
+            )
+        raise
+
     file_size = len(file_bytes)
     await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
     if file_size > MAX_FILE_SIZE_BYTES:

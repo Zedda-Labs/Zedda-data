@@ -713,6 +713,14 @@ export async function inviteOrgMember(payload: { email: string; role: string; na
   });
 }
 
+export async function acceptOrgInvite(payload: { token: string; password?: string; name?: string }): Promise<any> {
+  return requestJson("/api/v1/auth/orgs/invitations/accept", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function switchOrg(orgId: string): Promise<any> {
   return requestJson("/api/v1/auth/orgs/switch", {
     method: "POST",

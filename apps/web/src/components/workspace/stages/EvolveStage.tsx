@@ -103,7 +103,7 @@ export function EvolveStage() {
     ? (evaluatedFeedback.filter(f => f.isCorrect).length / evaluatedFeedback.length)
     : null;
 
-  const latestDrift = project.driftReports[project.driftReports.length - 1];
+  const latestDrift = project.driftReports[0];
   const needsRetrain = latestDrift?.retrainingRecommended;
 
   const handleRegister = async () => {

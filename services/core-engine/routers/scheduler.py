@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_db
-from models.orm_models import Project, ScheduledJob, User, utc_now
+from models.orm_models import Dataset, Deployment, Project, ScheduledJob, User, utc_now
 from schemas import ScheduledJobCreateRequest, ScheduledJobUpdateRequest
 from services import auth_service, scheduler_service
 
@@ -52,15 +52,42 @@ async def list_schedules(
     return [_serialize_job(j) for j in res.scalars().all()]
 
 
+async def _validate_schedule_resources(
+    db: AsyncSession,
+    project_id: str,
+    deployment_id: Optional[str],
+    dataset_id: Optional[str],
+) -> None:
+    if deployment_id:
+        dep = await db.get(Deployment, deployment_id)
+        if not dep:
+            raise HTTPException(status_code=404, detail="Scheduled deployment not found")
+        if dep.project_id != project_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: deployment does not belong to the target project",
+            )
+    if dataset_id:
+        ds = await db.get(Dataset, dataset_id)
+        if not ds:
+            raise HTTPException(status_code=404, detail="Scheduled dataset not found")
+        if ds.project_id != project_id:
+            raise HTTPException(
+                status_code=403,
+                detail="Access denied: dataset does not belong to the target project",
+            )
+
+
 @router.post("/projects/{project_id}/schedules", response_model=dict, status_code=status.HTTP_201_CREATED)
 async def create_schedule(
     project_id: str,
     request: ScheduledJobCreateRequest,
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     project = await db.get(Project, project_id)
     auth_service.enforce_project_access(project, user, require_write=True)
+    await _validate_schedule_resources(db, project_id, request.deployment_id, request.dataset_id)
 
     now_ts = utc_now()
     job = ScheduledJob(

@@ -463,3 +463,40 @@ def test_postgres_uri_mongodb_s3_and_duckdb_native_drivers_enforced(monkeypatch)
         )
         assert res["sent"] is False
         assert "redirect" in (res["error"] or "").lower()
+
+    # 7. SEC-12 edge cases: octal/hex/integer/v4-mapped IPv4 forms, unresolvable in prod, caller-injected unsafe client, complete token redaction
+    for bad_ip_url in (
+        "http://0177.0.0.1/hook",
+        "http://0177.0000.0000.0001/hook",
+        "http://0x7f.0.0.1/hook",
+        "http://[::ffff:0x7f000001]/hook",
+    ):
+        with pytest.raises(ValueError):
+            alert_service.validate_webhook_url(bad_ip_url)
+
+    redacted = alert_service.redact_webhook_url("https://hooks.slack.com/services/T111/B222/SUPERSECRETTOKEN9999?foo=bar")
+    assert redacted == "https://hooks.slack.com/***"
+    assert "9999" not in redacted and "SECRET" not in redacted and "bar" not in redacted
+
+    # Caller-injected insecure AsyncClient with follow_redirects=True or unpinned transport MUST be blocked
+    with monkeypatch.context() as mp:
+        mp.setattr(settings, "ENV", "production")
+        mp.setattr(
+            socket,
+            "getaddrinfo",
+            lambda host, port, *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port or 443))],
+        )
+        ch = AlertChannel(id="ch-unsafe", channel_type="webhook", encrypted_url="", name="u", enabled=True)
+        mp.setattr(alert_service.auth_service, "decrypt_secret", lambda _: "https://hooks.example.com/services/T/B/TOK")
+
+        async def _check_unsafe_clients():
+            async with httpx.AsyncClient(follow_redirects=True) as redir_client:
+                r1 = await alert_service.send_channel_webhook(ch, event="test", title="t", message="m", http_client=redir_client)
+                assert r1["sent"] is False
+                assert "redirect" in (r1["error"] or "").lower()
+            async with httpx.AsyncClient(follow_redirects=False) as unpinned_client:
+                r2 = await alert_service.send_channel_webhook(ch, event="test", title="t", message="m", http_client=unpinned_client)
+                assert r2["sent"] is False
+                assert "SafeAsyncBackend" in (r2["error"] or "")
+
+        asyncio.run(_check_unsafe_clients())

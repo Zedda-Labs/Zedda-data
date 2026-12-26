@@ -186,7 +186,7 @@ export function HomeDashboard({
               const latestRun = runs[0];
               const bestModel = latestRun?.models.find(m => m.isBest) || latestRun?.models[0];
               const activeDeps = p.deployments.filter(d => d.status === "active");
-              const latestDrift = p.driftReports[p.driftReports.length - 1];
+              const latestDrift = p.driftReports[0];
               const completedCount = p.stages.filter(s => s.status === "completed").length;
 
               return (

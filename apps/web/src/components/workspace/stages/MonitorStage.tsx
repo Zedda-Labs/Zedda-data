@@ -103,7 +103,7 @@ export function MonitorStage() {
   }
 
   const activeDep = activeDeployments.find(d => d.id === selectedDepId) || activeDeployments[0];
-  const latestReport = project.driftReports[project.driftReports.length - 1];
+  const latestReport = project.driftReports[0];
   const depFeedbacks = (project.feedbacks || []).filter(f => f.deploymentId === activeDep.id);
   const evalFb = depFeedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
   const fbCorrect = evalFb.filter(f => f.isCorrect).length;
@@ -308,7 +308,7 @@ export function MonitorStage() {
             <span className="text-xs font-medium">Drift Check History ({project.driftReports.length})</span>
           </div>
           <div className="divide-y divide-stone-100">
-            {project.driftReports.slice().reverse().map((r, i) => (
+            {project.driftReports.map((r, i) => (
               <div key={r.id} className="px-4 py-2 flex items-center gap-3 text-xs">
                 <span className="font-mono text-stone-400">#{project.driftReports.length - i}</span>
                 <span className="text-stone-500">{new Date(r.generatedAt).toLocaleString()}</span>

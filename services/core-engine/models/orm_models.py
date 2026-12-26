@@ -74,6 +74,24 @@ class OrgMembership(Base):
     org = relationship("Organization", back_populates="memberships")
 
 
+class OrgInvitation(Base):
+    __tablename__ = "org_invitations"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String, nullable=False, index=True)
+    invited_name = Column(String, nullable=True)
+    role = Column(String, nullable=False, default="data_scientist")
+    invited_by_user_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    token_hash = Column(String, unique=True, nullable=False, index=True)
+    status = Column(String, nullable=False, default="pending")  # pending, accepted, revoked, expired
+    expires_at = Column(DateTime, nullable=False)
+    accepted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    org = relationship("Organization")
+
+
 # ============================================================
 # SAAS PLANS, SUBSCRIPTIONS & USAGE METERING (Task 3.2)
 # ============================================================
@@ -109,6 +127,19 @@ class OrgSubscription(Base):
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
     org = relationship("Organization", back_populates="subscriptions")
+
+
+class BillingWebhookEvent(Base):
+    __tablename__ = "billing_webhook_events"
+    __table_args__ = (UniqueConstraint("provider", "event_id", name="uq_billing_webhook_provider_event"),)
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    provider = Column(String, nullable=False, index=True)
+    event_id = Column(String, nullable=False, index=True)
+    event_type = Column(String, nullable=False)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
+    outcome = Column(String, nullable=False, default="processed")
+    processed_at = Column(DateTime, default=utc_now)
 
 
 class UsageLedger(Base):
@@ -208,8 +239,8 @@ class TrainingRun(Base):
     __tablename__ = "training_runs"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
-    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=True)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    dataset_id = Column(String, ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True)
     mlflow_run_id = Column(String, nullable=True)
     problem_type = Column(String, nullable=False)    # classification, regression, clustering, vision
     target_column = Column(String, nullable=True)
@@ -237,7 +268,7 @@ class ModelArtifact(Base):
     __tablename__ = "model_artifacts"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    training_run_id = Column(String, ForeignKey("training_runs.id"), nullable=False)
+    training_run_id = Column(String, ForeignKey("training_runs.id", ondelete="CASCADE"), nullable=False)
     name = Column(String, nullable=False)
     algorithm = Column(String, nullable=False)
     problem_type = Column(String, nullable=False)
@@ -275,8 +306,8 @@ class Deployment(Base):
     __tablename__ = "deployments"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
-    model_artifact_id = Column(String, ForeignKey("model_artifacts.id"), nullable=False)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    model_artifact_id = Column(String, ForeignKey("model_artifacts.id", ondelete="CASCADE"), nullable=False)
     version = Column(String, nullable=False)         # e.g. "v1", "v2"
     stage = Column(String, default="production")     # staging, production, archived
     model_version_id = Column(String, nullable=True) # Optional link to ModelVersion in Registry
@@ -306,7 +337,7 @@ class PredictionLog(Base):
     __tablename__ = "prediction_logs"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=False)
+    deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
     input_json = Column(JSON, nullable=False)
     output_json = Column(JSON, nullable=False)
     latency_ms = Column(Float, default=0.0)
@@ -319,8 +350,8 @@ class PredictionFeedback(Base):
     __tablename__ = "prediction_feedback"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=False)
-    prediction_log_id = Column(String, ForeignKey("prediction_logs.id"), nullable=True)
+    deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
+    prediction_log_id = Column(String, ForeignKey("prediction_logs.id", ondelete="SET NULL"), nullable=True)
     actual_json = Column(JSON, nullable=False)
     is_correct = Column(Boolean, nullable=True)
     source = Column(String, default="ui")            # ui, sdk, api
@@ -334,7 +365,7 @@ class DriftReport(Base):
     __tablename__ = "drift_reports"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=False)
+    deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
     overall_drift_score = Column(Float, default=0.0)
     drift_level = Column(String, default="none")     # none, low, medium, high
     feature_psi_json = Column(JSON, nullable=True)   # Per-feature PSI values
@@ -350,15 +381,17 @@ class ScheduledJob(Base):
     __tablename__ = "scheduled_jobs"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    project_id = Column(String, ForeignKey("projects.id"), nullable=False, index=True)
-    deployment_id = Column(String, ForeignKey("deployments.id"), nullable=True)
-    dataset_id = Column(String, ForeignKey("datasets.id"), nullable=True)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    deployment_id = Column(String, ForeignKey("deployments.id", ondelete="SET NULL"), nullable=True)
+    dataset_id = Column(String, ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True)
     name = Column(String, nullable=False)
     job_type = Column(String, default="drift_retrain")  # drift_retrain, connector_sync
     interval_minutes = Column(Integer, default=60)
     psi_threshold = Column(Float, default=0.2)
     auto_register_staging = Column(Boolean, default=True)
     enabled = Column(Boolean, default=True)
+    locked_by = Column(String, nullable=True)
+    locked_until = Column(DateTime, nullable=True)
     last_run_at = Column(DateTime, nullable=True)
     next_run_at = Column(DateTime, nullable=True)
     last_status = Column(String, nullable=True)
@@ -393,10 +426,10 @@ class ModelVersion(Base):
     __tablename__ = "model_versions"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    registered_model_id = Column(String, ForeignKey("registered_models.id"), nullable=False)
-    project_id = Column(String, ForeignKey("projects.id"), nullable=False)
-    training_run_id = Column(String, ForeignKey("training_runs.id"), nullable=True)
-    model_artifact_id = Column(String, ForeignKey("model_artifacts.id"), nullable=True)
+    registered_model_id = Column(String, ForeignKey("registered_models.id", ondelete="CASCADE"), nullable=False)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    training_run_id = Column(String, ForeignKey("training_runs.id", ondelete="SET NULL"), nullable=True)
+    model_artifact_id = Column(String, ForeignKey("model_artifacts.id", ondelete="SET NULL"), nullable=True)
     version = Column(Integer, nullable=False)
     stage = Column(String, default="draft")          # draft, staging, production, archived
     algorithm = Column(String, nullable=False)
@@ -405,6 +438,7 @@ class ModelVersion(Base):
     params_json = Column(JSON, nullable=True)
     model_card_json = Column(JSON, nullable=True)
     is_approved = Column(Boolean, default=False)
+    registered_by = Column(String, nullable=True)
     approved_by = Column(String, nullable=True)
     approved_at = Column(DateTime, nullable=True)
     promoted_by = Column(String, nullable=True)
@@ -598,8 +632,8 @@ class AlertChannel(Base):
     __tablename__ = "alert_channels"
 
     id = Column(String, primary_key=True, default=generate_uuid)
-    org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)
-    project_id = Column(String, ForeignKey("projects.id"), nullable=True, index=True)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
     name = Column(String, nullable=False)
     channel_type = Column(String, default="slack")  # slack, discord, webhook
     encrypted_url = Column(Text, nullable=False)

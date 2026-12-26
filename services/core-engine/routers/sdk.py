@@ -240,6 +240,7 @@ async def update_sdk_run(
             params_json=request.params or {},
             model_card_json=governance_service.build_model_card(artifact, run, reg_name),
             is_approved=False,
+            registered_by=actor,
             created_at=utc_now(),
         )
         db.add(mv)

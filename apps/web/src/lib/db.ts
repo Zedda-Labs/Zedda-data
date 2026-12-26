@@ -14,6 +14,27 @@ const DB_VERSION = 1;
 const STORE_NAMES = ["projects", "blobs", "models", "logs"] as const;
 type StoreName = typeof STORE_NAMES[number];
 
+let cacheNamespace = "anon";
+
+export function normalizeCacheNamespace(userId?: string | null, orgId?: string | null): string {
+  const uid = (userId || "").trim();
+  if (!uid) return "anon";
+  const oid = (orgId || "").trim() || "personal";
+  return `user:${uid}:org:${oid}`;
+}
+
+export function setCacheNamespace(ns: string): void {
+  cacheNamespace = (ns || "").trim() || "anon";
+}
+
+export function getCacheNamespace(): string {
+  return cacheNamespace;
+}
+
+function scopedKey(key: string, ns: string = cacheNamespace): string {
+  return `${ns}::${key}`;
+}
+
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function openDB(): Promise<IDBDatabase> {
@@ -99,12 +120,14 @@ async function idbKeys(store: StoreName): Promise<IDBValidKey[]> {
 }
 
 // ============================================================
-// PROJECT PERSISTENCE
+// PROJECT PERSISTENCE (NAMESPACE-ISOLATED PER USER/ORG)
 // ============================================================
 
-export async function saveProject(project: Project): Promise<void> {
+export async function saveProject(project: Project, targetNamespace?: string): Promise<void> {
+  const ns = targetNamespace || cacheNamespace;
+  const key = scopedKey(project.id, ns);
   try {
-    await idbSet("projects", project.id, project);
+    await idbSet("projects", key, project);
   } catch (e: any) {
     // IndexedDB might fail if the project is too large (e.g., large training results)
     // Try saving a slimmed-down version without heavy data
@@ -121,7 +144,7 @@ export async function saveProject(project: Project): Promise<void> {
           })),
         } : undefined,
       };
-      await idbSet("projects", project.id, slim);
+      await idbSet("projects", key, slim);
       console.log("Saved slim project (without explainability/params)");
     } catch (e2: any) {
       console.error("Even slim save failed:", e2?.message || e2);
@@ -129,22 +152,49 @@ export async function saveProject(project: Project): Promise<void> {
   }
 }
 
-export async function loadProject(id: string): Promise<Project | undefined> {
-  return await idbGet<Project>("projects", id);
+export async function loadProject(id: string, targetNamespace?: string): Promise<Project | undefined> {
+  return await idbGet<Project>("projects", scopedKey(id, targetNamespace || cacheNamespace));
 }
 
-export async function deleteProject(id: string): Promise<void> {
-  await idbDelete("projects", id);
+export async function deleteProject(id: string, targetNamespace?: string): Promise<void> {
+  await idbDelete("projects", scopedKey(id, targetNamespace || cacheNamespace));
 }
 
-export async function listProjects(): Promise<Project[]> {
+export async function listProjects(targetNamespace?: string): Promise<Project[]> {
+  const prefix = `${targetNamespace || cacheNamespace}::`;
   const allKeys = await idbKeys("projects");
   const projects: Project[] = [];
   for (const k of allKeys) {
-    const p = await idbGet<Project>("projects", k.toString());
+    const keyStr = k.toString();
+    if (!keyStr.startsWith(prefix)) continue;
+    const p = await idbGet<Project>("projects", keyStr);
     if (p) projects.push(p);
   }
   return projects.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function clearNamespaceCache(targetNamespace: string): Promise<void> {
+  const prefix = `${targetNamespace}::`;
+  for (const store of STORE_NAMES) {
+    const keys = await idbKeys(store);
+    for (const k of keys) {
+      if (k.toString().startsWith(prefix)) {
+        await idbDelete(store, k.toString());
+      }
+    }
+  }
+}
+
+export async function clearUnscopedLegacyProjects(): Promise<void> {
+  for (const store of STORE_NAMES) {
+    const keys = await idbKeys(store);
+    for (const k of keys) {
+      const ks = k.toString();
+      if (!ks.includes("::")) {
+        await idbDelete(store, ks);
+      }
+    }
+  }
 }
 
 // ============================================================
@@ -152,15 +202,15 @@ export async function listProjects(): Promise<Project[]> {
 // ============================================================
 
 export async function saveDatasetBlob(key: string, data: Uint8Array | string): Promise<void> {
-  await idbSet("blobs", key, data);
+  await idbSet("blobs", scopedKey(key), data);
 }
 
 export async function loadDatasetBlob(key: string): Promise<Uint8Array | string | undefined> {
-  return await idbGet<Uint8Array | string>("blobs", key);
+  return await idbGet<Uint8Array | string>("blobs", scopedKey(key));
 }
 
 export async function deleteDatasetBlob(key: string): Promise<void> {
-  await idbDelete("blobs", key);
+  await idbDelete("blobs", scopedKey(key));
 }
 
 // ============================================================
@@ -168,15 +218,15 @@ export async function deleteDatasetBlob(key: string): Promise<void> {
 // ============================================================
 
 export async function saveModelArtifact(key: string, artifact: Uint8Array): Promise<void> {
-  await idbSet("models", key, artifact);
+  await idbSet("models", scopedKey(key), artifact);
 }
 
 export async function loadModelArtifact(key: string): Promise<Uint8Array | undefined> {
-  return await idbGet<Uint8Array>("models", key);
+  return await idbGet<Uint8Array>("models", scopedKey(key));
 }
 
 export async function deleteModelArtifact(key: string): Promise<void> {
-  await idbDelete("models", key);
+  await idbDelete("models", scopedKey(key));
 }
 
 // ============================================================
@@ -185,20 +235,21 @@ export async function deleteModelArtifact(key: string): Promise<void> {
 
 export async function appendLog(log: SystemLog): Promise<void> {
   try {
-    const all = (await idbGet<SystemLog[]>("logs", "system_logs")) || [];
+    const key = scopedKey("system_logs");
+    const all = (await idbGet<SystemLog[]>("logs", key)) || [];
     all.push(log);
     // cap at last 5000 logs
     const trimmed = all.length > 5000 ? all.slice(all.length - 5000) : all;
-    await idbSet("logs", "system_logs", trimmed);
+    await idbSet("logs", key, trimmed);
   } catch (e) {
     console.warn("Failed to persist log:", e);
   }
 }
 
 export async function readLogs(): Promise<SystemLog[]> {
-  return (await idbGet<SystemLog[]>("logs", "system_logs")) || [];
+  return (await idbGet<SystemLog[]>("logs", scopedKey("system_logs"))) || [];
 }
 
 export async function clearLogs(): Promise<void> {
-  await idbDelete("logs", "system_logs");
+  await idbDelete("logs", scopedKey("system_logs"));
 }

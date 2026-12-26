@@ -71,8 +71,12 @@ export function ModelVersionTraceDrawer({
   const evaluatedFb = depFeedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
   const fbCorrect = evaluatedFb.filter(f => f.isCorrect).length;
 
-  const overfitFlag = version.modelCard?.overfitFlag;
-  const overfitDelta = version.modelCard?.overfitDelta;
+  const overfitFlag = version.modelCard?.isOverfit ?? version.modelCard?.overfitFlag;
+  const computedDelta =
+    typeof version.modelCard?.trainScore === "number" && typeof version.modelCard?.testScore === "number"
+      ? version.modelCard.trainScore - version.modelCard.testScore
+      : undefined;
+  const overfitDelta = version.modelCard?.overfitDelta ?? computedDelta;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-[1px]">

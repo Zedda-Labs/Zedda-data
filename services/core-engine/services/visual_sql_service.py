@@ -71,6 +71,47 @@ def _coerce_value(v: Any) -> Any:
     return v
 
 
+_ALLOWED_SCALAR_FUNC_AST_TYPES = tuple(
+    t
+    for t in (
+        getattr(exp, "Abs", None),
+        getattr(exp, "Round", None),
+        getattr(exp, "Floor", None),
+        getattr(exp, "Ceil", None),
+        getattr(exp, "Sqrt", None),
+        getattr(exp, "Ln", None),
+        getattr(exp, "Log", None),
+        getattr(exp, "Exp", None),
+        getattr(exp, "Pow", None),
+        getattr(exp, "Coalesce", None),
+        getattr(exp, "Nullif", None),
+        getattr(exp, "Greatest", None),
+        getattr(exp, "Least", None),
+        getattr(exp, "Lower", None),
+        getattr(exp, "Upper", None),
+        getattr(exp, "Trim", None),
+        getattr(exp, "Length", None),
+        getattr(exp, "Substring", None),
+        getattr(exp, "Concat", None),
+        getattr(exp, "Year", None),
+        getattr(exp, "Month", None),
+        getattr(exp, "Day", None),
+        getattr(exp, "Cast", None),
+        getattr(exp, "TryCast", None),
+        getattr(exp, "Case", None),
+        getattr(exp, "If", None),
+    )
+    if t is not None
+)
+
+
+def _apply_duckdb_sandbox(con: duckdb.DuckDBPyConnection) -> None:
+    """Apply fail-closed DuckDB security lockdown (no external file/HTTP access or extension loading)."""
+    con.execute("SET allow_community_extensions = false")
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")
+
+
 def validate_safe_expression(
     expr_sql: str,
     allowed_columns: Optional[Set[str]] = None,
@@ -100,13 +141,11 @@ def validate_safe_expression(
             if fn_name not in _ALLOWED_SCALAR_FUNCS:
                 raise ValueError(f"Unsupported or disallowed SQL function: '{fn_name}'")
         elif isinstance(child, exp.Func) and not isinstance(child, exp.Anonymous):
-            fn_sql = child.sql_name().lower() if hasattr(child, "sql_name") else ""
-            if fn_sql and fn_sql not in _ALLOWED_SCALAR_FUNCS and not isinstance(
-                child, (exp.Cast, exp.TryCast, exp.Case, exp.If, exp.Coalesce, exp.Nullif)
+            fn_sql = (child.sql_name() or "").strip().lower() if hasattr(child, "sql_name") else ""
+            if fn_sql not in _ALLOWED_SCALAR_FUNCS and not (
+                _ALLOWED_SCALAR_FUNC_AST_TYPES and isinstance(child, _ALLOWED_SCALAR_FUNC_AST_TYPES)
             ):
-                # Allow typed math/string functions represented explicitly by sqlglot nodes, disallow file/network ops
-                if any(bad in fn_sql for bad in ("read_", "write_", "http", "glob", "parquet", "csv", "json", "env", "system")):
-                    raise ValueError(f"Disallowed SQL function: '{fn_sql}'")
+                raise ValueError(f"Unsupported or disallowed SQL function: '{fn_sql or type(child).__name__}'")
         elif isinstance(child, exp.Column):
             if allowed_tables is not None and child.table:
                 if child.table not in allowed_tables:
@@ -344,10 +383,7 @@ def execute_visual_join(
     exec_sql = f"{sql} LIMIT {int(preview_limit)}" if preview_limit is not None else sql
 
     with duckdb.connect() as con:
-        try:
-            con.execute("SET enable_external_access = false")
-        except Exception:
-            pass
+        _apply_duckdb_sandbox(con)
         for alias, df in dataframes_by_alias.items():
             con.register(alias, df)
         result_df = _run_duckdb_polars(con, exec_sql, params)
@@ -382,9 +418,6 @@ def evaluate_sql_expression_column(
     sql = f"SELECT {proj} FROM df_tbl"
 
     with duckdb.connect() as con:
-        try:
-            con.execute("SET enable_external_access = false")
-        except Exception:
-            pass
+        _apply_duckdb_sandbox(con)
         con.register("df_tbl", df)
         return _run_duckdb_polars(con, sql)

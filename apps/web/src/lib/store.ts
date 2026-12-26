@@ -188,12 +188,14 @@ function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId 
       trainScore: m.trainScore ?? m.train_score ?? 0,
       testScore: m.testScore ?? m.test_score ?? 0,
       fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
-      params: {},
+      params: m.params || m.params_json || {},
       isBest: Boolean(m.isBest ?? m.is_best),
       isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
       isUnderfit: false,
       trainingHistory: m.trainingHistory || m.training_history || undefined,
       optunaParams: m.optunaParams || m.optuna_params || undefined,
+      decisionThreshold: m.decisionThreshold ?? m.decision_threshold ?? null,
+      labelMap: m.labelMap || m.label_map || m.label_map_json || null,
       mlflowRunId: m.mlflowRunId || m.mlflow_run_id || undefined,
       modelKey: m.id,
     })),
@@ -635,6 +637,26 @@ export function buildSafeStudioContext(project: Project) {
   };
 }
 
+let activeAuthGeneration = 0;
+
+function readUnverifiedJwtScope(token: string | null): { userId?: string; orgId?: string } {
+  if (!token) return {};
+  try {
+    const parts = token.split(".");
+    if (parts.length < 2) return {};
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const jsonStr = typeof atob === "function" ? atob(padded) : Buffer.from(padded, "base64").toString("utf-8");
+    const payload = JSON.parse(jsonStr);
+    return {
+      userId: typeof payload?.sub === "string" ? payload.sub : undefined,
+      orgId: typeof payload?.org_id === "string" ? payload.org_id : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export const useAutoSage = create<AutoSageStore>((set, get) => ({
   bootstrapped: false,
   backendReady: false,
@@ -652,11 +674,39 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   chatMessages: {},
 
   // ----------------------------------------------------------
-  // BOOTSTRAP
+  // BOOTSTRAP (RACE-SAFE & NAMESPACE-ISOLATED)
   // ----------------------------------------------------------
   bootstrap: async () => {
     if (get().bootstrapped) return;
-    const cached = await db.listProjects();
+    const gen = activeAuthGeneration;
+    const rawToken = api.getAuthToken();
+
+    // Never expose anonymous cache before an active session token's namespace is resolved
+    if (rawToken) {
+      const claimScope = readUnverifiedJwtScope(rawToken);
+      db.setCacheNamespace(db.normalizeCacheNamespace(claimScope.userId, claimScope.orgId));
+    } else {
+      db.setCacheNamespace("anon");
+    }
+
+    await get().checkBackend();
+    if (gen !== activeAuthGeneration) return;
+
+    if (get().backendReady) {
+      await get().hydrateAuth();
+      if (gen !== activeAuthGeneration) return;
+    }
+
+    const activeUser = get().user;
+    const activeOrg = get().org;
+    const finalNs = db.normalizeCacheNamespace(activeUser?.id, activeOrg?.id || activeUser?.orgId);
+    db.setCacheNamespace(finalNs);
+    await db.clearUnscopedLegacyProjects().catch(() => {});
+    if (gen !== activeAuthGeneration) return;
+
+    const cached = await db.listProjects(finalNs);
+    if (gen !== activeAuthGeneration) return;
+
     const initialDatasetIds: Record<string, string> = {};
     const initialDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {};
     for (const p of cached) {
@@ -670,33 +720,36 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
     set({
       projects: cached,
-      currentProjectId: get().currentProjectId || cached[0]?.id || null,
+      currentProjectId: get().currentProjectId && cached.some(p => p.id === get().currentProjectId)
+        ? get().currentProjectId
+        : (cached[0]?.id || null),
       backendDatasetIds: initialDatasetIds,
       backendDeployments: initialDeployments,
       bootstrapped: true,
     });
 
-    await get().checkBackend();
     if (!get().backendReady) return;
-    await get().hydrateAuth();
 
     try {
       const backendList = await api.listProjects();
+      if (gen !== activeAuthGeneration) return;
+
       const cachedMap = new Map(cached.map(p => [p.id, p]));
       const details = await Promise.all(
         backendList.map(bp => api.getProjectDetail(bp.id).catch(() => null))
       );
+      if (gen !== activeAuthGeneration) return;
+
       const hydrated: Project[] = [];
-      const syncedDatasetIds: Record<string, string> = { ...initialDatasetIds };
-      const syncedDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {
-        ...initialDeployments,
-      };
+      const syncedDatasetIds: Record<string, string> = {};
+      const syncedDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {};
       const seenBackendIds = new Set<string>();
 
       for (const detail of details) {
         if (!detail) continue;
         seenBackendIds.add(detail.project.id);
         const merged = hydrateBackendProject(detail, cachedMap.get(detail.project.id));
+        merged.isLocalOnly = false;
         hydrated.push(merged);
         if (merged.activeDatasetId) syncedDatasetIds[merged.id] = merged.activeDatasetId;
         const deps = merged.deployments
@@ -705,10 +758,25 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         if (deps.length > 0) syncedDeployments[merged.id] = deps;
       }
 
-      // Preserve offline-created local projects that aren't on backend yet
-      const localOnly = cached.filter(p => !seenBackendIds.has(p.id));
+      // Only preserve offline localOnly drafts explicitly owned by this exact (user, org) namespace
+      const localOnly = cached.filter(
+        p => !seenBackendIds.has(p.id) && p.isLocalOnly === true && p.localOwnerNs === finalNs
+      );
+      for (const stale of cached) {
+        if (!seenBackendIds.has(stale.id) && !(stale.isLocalOnly === true && stale.localOwnerNs === finalNs)) {
+          await db.deleteProject(stale.id, finalNs);
+        }
+      }
+      if (gen !== activeAuthGeneration) return;
+
       const allProjects = [...hydrated, ...localOnly];
-      await Promise.all(hydrated.map(p => db.saveProject(p)));
+      for (const lo of localOnly) {
+        if (lo.activeDatasetId || lo.source?.id) {
+          syncedDatasetIds[lo.id] = (lo.activeDatasetId || lo.source?.id)!;
+        }
+      }
+      await Promise.all(hydrated.map(p => db.saveProject(p, finalNs)));
+      if (gen !== activeAuthGeneration) return;
 
       set(state => ({
         projects: allProjects,
@@ -719,6 +787,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         backendDeployments: syncedDeployments,
       }));
     } catch (e: any) {
+      if (gen !== activeAuthGeneration) return;
       await get().log("warn", "system", `Project sync warning: ${e?.message || e}`);
     }
   },
@@ -749,9 +818,16 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     return org;
   },
   hydrateAuth: async () => {
-    if (!api.getAuthToken()) return;
+    const gen = activeAuthGeneration;
+    if (!api.getAuthToken()) {
+      db.setCacheNamespace("anon");
+      set({ user: null, org: null, organizations: [], planTier: "free" });
+      return;
+    }
     try {
       const me = await api.authMe();
+      if (gen !== activeAuthGeneration) return;
+      db.setCacheNamespace(db.normalizeCacheNamespace(me.user_id, me.org_id));
       set({
         user: {
           id: me.user_id,
@@ -774,33 +850,99 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         planTier: me.plan_tier || "free",
       });
     } catch {
+      if (gen !== activeAuthGeneration) return;
       api.setAuthToken(null);
-      set({ user: null, org: null, organizations: [], planTier: "free" });
+      db.setCacheNamespace("anon");
+      set({
+        user: null,
+        org: null,
+        organizations: [],
+        planTier: "free",
+        projects: [],
+        currentProjectId: null,
+        chatMessages: {},
+        backendDatasetIds: {},
+        backendDeployments: {},
+      });
     }
   },
   loginUser: async (email, password) => {
+    const genBefore = activeAuthGeneration;
     const res = await api.authLogin({ email, password });
+    if (genBefore !== activeAuthGeneration) return;
+    activeAuthGeneration++;
+    const gen = activeAuthGeneration;
     api.setAuthToken(res.access_token);
-    await get().hydrateAuth();
-    set({ bootstrapped: false });
+    db.setCacheNamespace(db.normalizeCacheNamespace(res.user_id, res.org_id));
+    await db.clearUnscopedLegacyProjects().catch(() => {});
+    if (gen !== activeAuthGeneration) return;
+    set({
+      projects: [],
+      currentProjectId: null,
+      chatMessages: {},
+      backendDatasetIds: {},
+      backendDeployments: {},
+      bootstrapped: false,
+    });
     await get().bootstrap();
   },
   registerUser: async (email, password, name, orgName) => {
+    const genBefore = activeAuthGeneration;
     const res = await api.authRegister({ email, password, name, org_name: orgName });
+    if (genBefore !== activeAuthGeneration) return;
+    activeAuthGeneration++;
+    const gen = activeAuthGeneration;
     api.setAuthToken(res.access_token);
-    await get().hydrateAuth();
-    set({ bootstrapped: false });
+    db.setCacheNamespace(db.normalizeCacheNamespace(res.user_id, res.org_id));
+    await db.clearUnscopedLegacyProjects().catch(() => {});
+    if (gen !== activeAuthGeneration) return;
+    set({
+      projects: [],
+      currentProjectId: null,
+      chatMessages: {},
+      backendDatasetIds: {},
+      backendDeployments: {},
+      bootstrapped: false,
+    });
     await get().bootstrap();
   },
   logoutUser: () => {
+    activeAuthGeneration++;
+    const prevNs = db.getCacheNamespace();
     api.setAuthToken(null);
-    set({ user: null, org: null, organizations: [], planTier: "free" });
+    db.setCacheNamespace("anon");
+    void db.clearNamespaceCache(prevNs);
+    void db.clearUnscopedLegacyProjects();
+    set({
+      user: null,
+      org: null,
+      organizations: [],
+      planTier: "free",
+      projects: [],
+      currentProjectId: null,
+      chatMessages: {},
+      backendDatasetIds: {},
+      backendDeployments: {},
+      bootstrapped: false,
+    });
   },
   switchOrganization: async (orgId) => {
+    const genBefore = activeAuthGeneration;
     const res = await api.switchOrg(orgId);
+    if (genBefore !== activeAuthGeneration) return;
+    activeAuthGeneration++;
+    const gen = activeAuthGeneration;
     api.setAuthToken(res.access_token);
-    await get().hydrateAuth();
-    set({ bootstrapped: false });
+    db.setCacheNamespace(db.normalizeCacheNamespace(res.user_id, res.org_id));
+    if (gen !== activeAuthGeneration) return;
+    set({
+      projects: [],
+      currentProjectId: null,
+      chatMessages: {},
+      backendDatasetIds: {},
+      backendDeployments: {},
+      bootstrapped: false,
+    });
     await get().bootstrap();
   },
   rotatePersonalApiKey: async () => {
@@ -818,6 +960,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     let projectId = uid("proj");
     let createdAt = now();
     let updatedAt = createdAt;
+    let isLocalOnly = false;
 
     try {
       const backendProj = await api.createProject(name, description);
@@ -828,7 +971,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         set({ backendReady: true, backendError: null });
       }
     } catch (e: any) {
+      isLocalOnly = true;
       await get().log("warn", "project", `Backend createProject fallback (local ID ${projectId}): ${e?.message || e}`);
+      toast.warning(`Project "${name}" saved locally only — backend sync failed: ${e?.message || e}`);
     }
 
     const project: Project = {
@@ -852,6 +997,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       insights: [],
       logs: [],
       tags: [],
+      isLocalOnly,
+      localOwnerNs: isLocalOnly ? db.getCacheNamespace() : undefined,
     };
     await db.saveProject(project);
     set(state => ({
@@ -1016,34 +1163,44 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         uploadedAt: now(),
       };
 
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: result.id,
-                profile: undefined,
-                cleaning: undefined,
-                featureSteps: [],
-                trainingRun: undefined,
-                explainability: {},
-                deployments: [],
-                driftReports: [],
-                predictionLogs: [],
-                insights: [],
-                stages: createInitialStages().map(s => ({
-                  ...s,
-                  status: s.id === "source" ? "completed" : s.id === "profile" ? "active" : "pending",
-                })),
-                currentStage: "profile",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: result.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s => ({
+                    ...s,
+                    status: s.id === "source" ? "completed" : s.id === "profile" ? "active" : "pending",
+                  })),
+                  currentStage: "profile",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
 
       const project = get().projects.find(p => p.id === pid);
       if (project) await db.saveProject(project);
@@ -1183,6 +1340,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "profile", `Profiling failed: ${e?.message || e}`);
+      throw e;
     }
   },
 
@@ -1260,7 +1418,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       return cleaning;
     } catch (e: any) {
       await get().log("error", "refine", `Cleaning failed: ${e?.message || e}`);
-      return null;
+      throw e;
     }
   },
 
@@ -1289,8 +1447,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           await get().applyCleaning(cleaningSteps);
           return;
         }
-      } catch {
-        // Fallback to local profile-based auto-clean if backend fails
+      } catch (e: any) {
+        if (get().backendReady) {
+          throw e;
+        }
       }
     }
 
@@ -1571,26 +1731,45 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         colCount: ds.col_count,
         uploadedAt: now(),
       };
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: ds.id,
-                trainingRun: undefined,
-                deployments: [],
-                stages: createInitialStages().map(s =>
-                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
-                ),
-                currentStage: "source",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: ds.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s =>
+                    s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                  ),
+                  currentStage: "source",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
+      const updated = get().projects.find(p => p.id === pid);
+      if (updated) await db.saveProject(updated);
       await get().log("audit", "source", `Uploaded Vision image archive: ${prof.totalImages} images across ${prof.numClasses} classes`);
       return { success: true, profile: prof };
     } catch (e: any) {
@@ -1620,26 +1799,45 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         colCount: ds.col_count,
         uploadedAt: now(),
       };
-      set(state => ({
-        backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
-        projects: state.projects.map(p =>
-          p.id === pid
-            ? {
-                ...p,
-                source,
-                datasets: [...(p.datasets || []), source],
-                activeDatasetId: ds.id,
-                trainingRun: undefined,
-                deployments: [],
-                stages: createInitialStages().map(s =>
-                  s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
-                ),
-                currentStage: "source",
-                updatedAt: now(),
-              }
-            : p
-        ),
-      }));
+      set(state => {
+        const nextDeps = { ...state.backendDeployments };
+        delete nextDeps[pid];
+        return {
+          backendDatasetIds: { ...state.backendDatasetIds, [pid]: ds.id },
+          backendDeployments: nextDeps,
+          projects: state.projects.map(p =>
+            p.id === pid
+              ? {
+                  ...p,
+                  source,
+                  datasets: [...(p.datasets || []), source],
+                  activeDatasetId: ds.id,
+                  profile: undefined,
+                  cleaning: undefined,
+                  featureSteps: [],
+                  trainingRun: undefined,
+                  trainingRuns: [],
+                  explainability: {},
+                  deployments: [],
+                  driftReports: [],
+                  predictionLogs: [],
+                  registeredModels: [],
+                  auditLogs: [],
+                  feedbacks: [],
+                  biDashboards: [],
+                  insights: [],
+                  stages: createInitialStages().map(s =>
+                    s.id === "source" ? { ...s, status: "completed", completedAt: now() } : s
+                  ),
+                  currentStage: "source",
+                  updatedAt: now(),
+                }
+              : p
+          ),
+        };
+      });
+      const updated = get().projects.find(p => p.id === pid);
+      if (updated) await db.saveProject(updated);
       await get().log("audit", "source", `Loaded Vision Defect Inspection sample (${prof.totalImages} images across ${prof.numClasses} classes)`);
       return { success: true, profile: prof };
     } catch (e: any) {
@@ -1786,8 +1984,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         backendDeployments: {
           ...state.backendDeployments,
           [pid]: [
-            ...(state.backendDeployments[pid] || []),
             { id: result.id, apiKey: result.api_key, version: result.version, curlExample: result.curl_example },
+            ...(state.backendDeployments[pid] || []),
           ],
         },
         projects: state.projects.map(p =>
@@ -1795,12 +1993,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             ? {
                 ...p,
                 deployments: [
+                  deployment,
                   ...p.deployments.map(d =>
                     d.status === "active" && (d.stage || "production") === (result.stage || stage)
                       ? { ...d, status: "retired" as const }
                       : d
                   ),
-                  deployment,
                 ],
                 stages: p.stages.map(s => s.id === "deploy" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: p.currentStage === "deploy" ? "deploy" : p.currentStage,
@@ -1827,8 +2025,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     try {
       await api.rollbackDeployment(pid, deploymentId);
     } catch (e: any) {
-      // Log but continue — update UI state regardless
-      await get().log("warn", "deploy", `Backend rollback notice: ${e?.message || e}`);
+      await get().log("error", "deploy", `Backend rollback failed: ${e?.message || e}`);
+      toast.error(`Rollback failed: ${e?.message || e}`);
+      throw e;
     }
     set(state => ({
       projects: state.projects.map(p =>
@@ -1883,7 +2082,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       set(state => ({
         projects: state.projects.map(p => {
           if (p.id !== pid) return p;
-          const updatedLogs = [...p.predictionLogs, log].slice(-1000);
+          const updatedLogs = [log, ...p.predictionLogs].slice(0, 1000);
           const depLatencies = updatedLogs
             .filter(l => l.deploymentId === deploymentId)
             .map(l => l.latencyMs);
@@ -2030,7 +2229,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           p.id === pid
             ? {
                 ...p,
-                driftReports: [...p.driftReports, report],
+                driftReports: [report, ...p.driftReports],
                 stages: p.stages.map(s => s.id === "monitor" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: "evolve",
                 updatedAt: now(),

@@ -40,6 +40,8 @@ export function AuthBillingModal({
 
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"admin" | "data_scientist" | "analyst" | "viewer">("data_scientist");
+  const [generatedInviteToken, setGeneratedInviteToken] = useState<string | null>(null);
+  const [acceptToken, setAcceptToken] = useState("");
 
   const [plans, setPlans] = useState<any[]>([]);
   const [usage, setUsage] = useState<any>(null);
@@ -86,11 +88,27 @@ export function AuthBillingModal({
     if (!inviteEmail.trim()) return;
     setBusy(true);
     try {
-      await api.inviteOrgMember({ email: inviteEmail.trim(), role: inviteRole });
-      toast.success(`Invited ${inviteEmail} as ${inviteRole}`);
+      const res = await api.inviteOrgMember({ email: inviteEmail.trim(), role: inviteRole });
+      setGeneratedInviteToken(res?.invite_token || null);
+      toast.success(`Invitation created for ${inviteEmail} as ${inviteRole} (share token manually; email delivery not configured)`);
       setInviteEmail("");
     } catch (err: any) {
       toast.error(err?.message || "Invite failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptInvite = async () => {
+    if (!acceptToken.trim()) return;
+    setBusy(true);
+    try {
+      await api.acceptOrgInvite({ token: acceptToken.trim() });
+      await hydrateAuth();
+      setAcceptToken("");
+      toast.success("Organization invitation accepted");
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to accept invitation");
     } finally {
       setBusy(false);
     }
@@ -335,8 +353,43 @@ export function AuthBillingModal({
                         Invite
                       </button>
                     </div>
+                    {generatedInviteToken && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <code className="flex-1 text-[11px] font-mono bg-stone-900 text-amber-300 px-2.5 py-1 rounded truncate">
+                          {generatedInviteToken}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => { navigator.clipboard.writeText(generatedInviteToken); toast.success("Invite token copied"); }}
+                          className="text-[11px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-50"
+                        >
+                          Copy Token
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
+
+                <div className="border border-stone-200 rounded-lg p-4 space-y-2">
+                  <h4 className="text-xs font-semibold text-stone-800">Accept Organization Invitation</h4>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={acceptToken}
+                      onChange={e => setAcceptToken(e.target.value)}
+                      placeholder="inv_..."
+                      className="flex-1 text-xs px-2.5 py-1.5 border border-stone-300 rounded font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAcceptInvite}
+                      disabled={busy}
+                      className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
+                    >
+                      Accept
+                    </button>
+                  </div>
+                </div>
               </div>
             )
           )}

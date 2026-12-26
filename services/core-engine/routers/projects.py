@@ -57,14 +57,19 @@ def build_curl_example(
 
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """List all projects ordered by most recently updated, isolated by organization."""
     stmt = select(Project)
     if user is not None:
-        stmt = stmt.where(Project.org_id == user.org_id)
+        if user.org_id is not None:
+            stmt = stmt.where(Project.org_id == user.org_id)
+        else:
+            stmt = stmt.where(Project.org_id.is_(None)).where(Project.owner_id == user.id)
     else:
+        if settings.is_production or settings.REQUIRE_AUTH:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
         stmt = stmt.where(Project.org_id.is_(None))
     result = await db.execute(stmt.order_by(Project.updated_at.desc()))
     return result.scalars().all()
@@ -165,9 +170,11 @@ async def get_project_detail(
                     "isBest": a.is_best,
                     "isOverfit": a.is_overfit,
                     "trainingHistory": a.training_history_json,
+                    "optunaParams": a.optuna_params_json,
                     "params": a.params_json or {},
                     "decisionThreshold": a.decision_threshold,
                     "labelMap": a.label_map_json,
+                    "mlflowRunId": a.mlflow_run_id,
                     "explainability": a.explainability_json,
                 }
                 for a in artifacts
@@ -399,6 +406,7 @@ async def delete_project(
     dep_ids = [d.id for d in deps]
 
     from models.orm_models import (
+        AlertChannel,
         RegisteredModel,
         ModelVersion,
         GovernanceAuditLog,
@@ -411,13 +419,18 @@ async def delete_project(
         ScheduledJob,
     )
 
-    # Delete stored blobs best-effort before/during DB deletion
+    # Collect object storage keys to clean up ONLY AFTER the DB commit succeeds (BE-01)
+    blobs_to_delete: list[tuple[str, str]] = []
     for d in datasets:
         if d.storage_key:
-            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_DATASETS, d.storage_key)
+            blobs_to_delete.append((settings.S3_BUCKET_DATASETS, d.storage_key))
     for a in artifacts:
         if a.storage_key:
-            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_MODELS, a.storage_key)
+            blobs_to_delete.append((settings.S3_BUCKET_MODELS, a.storage_key))
+        if a.onnx_storage_key:
+            blobs_to_delete.append((settings.S3_BUCKET_MODELS, a.onnx_storage_key))
+    for r in runs:
+        blobs_to_delete.append((settings.S3_BUCKET_MODELS, f"projects/{project_id}/models/{r.id}/eval_split.joblib"))
 
     if dep_ids:
         fb_result = await db.execute(select(PredictionFeedback).where(PredictionFeedback.deployment_id.in_(dep_ids)))
@@ -454,6 +467,9 @@ async def delete_project(
     sched_result = await db.execute(select(ScheduledJob).where(ScheduledJob.project_id == project_id))
     for item in sched_result.scalars().all():
         await db.delete(item)
+    alert_result = await db.execute(select(AlertChannel).where(AlertChannel.project_id == project_id))
+    for item in alert_result.scalars().all():
+        await db.delete(item)
     fv_result = await db.execute(select(OnlineFeatureView).where(OnlineFeatureView.project_id == project_id))
     fv_rows = fv_result.scalars().all()
     fv_ids = [fv.id for fv in fv_rows]
@@ -481,7 +497,14 @@ async def delete_project(
     await db.flush()
 
     await db.delete(project)
-    await db.flush()
+    await db.commit()
+
+    # Clean up object storage / local disk blobs strictly AFTER durable DB commit
+    for bucket, key in blobs_to_delete:
+        try:
+            await asyncio.to_thread(s3.delete_file, bucket, key)
+        except Exception:
+            pass
 
     for fid in fv_ids:
         await asyncio.to_thread(feature_store_service.purge_feature_view, fid)

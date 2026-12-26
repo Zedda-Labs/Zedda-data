@@ -69,7 +69,8 @@ async def lifespan(app: FastAPI):
 
     stop_scheduler = asyncio.Event()
     scheduler_task = None
-    if settings.ENABLE_SCHEDULER and settings.ENV != "test":
+    is_redis_worker = (settings.WORKER_MODE or "").strip().lower() == "redis"
+    if settings.ENABLE_SCHEDULER and settings.ENV != "test" and not is_redis_worker:
         scheduler_task = asyncio.create_task(scheduler_service.scheduler_background_loop(stop_scheduler, interval_seconds=60))
 
     logger.info(f"AutoSage Core Engine running — ENV: {settings.ENV}")

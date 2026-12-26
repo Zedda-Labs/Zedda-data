@@ -30,11 +30,15 @@ from models.orm_models import (
 )
 from routers.training import _ACTIVE_TASKS, _TRAIN_EXECUTOR, _serialize_training_run, _try_enqueue_redis_job
 from schemas import VisionTrainRequest
-from services import auth_service, quota_service
+from services import auth_service, quota_service, upload_security
 import storage as s3
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/vision", tags=["Computer Vision & Deep Learning"])
+
+_MAX_VISION_ZIP_BYTES = 100 * 1024 * 1024
+_MAX_VISION_IMAGE_BYTES = 15 * 1024 * 1024
+_MAX_VISION_BATCH_TOTAL_BYTES = 64 * 1024 * 1024
 
 _VISION_CACHE_MAX = 16
 _VISION_CACHE: "OrderedDict[str, dict]" = OrderedDict()
@@ -136,7 +140,7 @@ async def upload_vision_zip(
     file: UploadFile = File(...),
     name: Optional[str] = Form(default=None),
     task_type: Optional[str] = Form(default=None),
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload a .zip archive organized by class folders OR YOLO bounding-box format (`images/` + `labels/`)."""
@@ -147,7 +151,25 @@ async def upload_vision_zip(
     if not filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Vision upload requires a .zip archive")
 
-    zip_bytes = await file.read()
+    max_zip_bytes = _MAX_VISION_ZIP_BYTES
+    if project.org_id:
+        plan = await quota_service.get_org_plan(db, project.org_id)
+        max_zip_bytes = min(_MAX_VISION_ZIP_BYTES, max(1, int(plan.max_csv_size_mb)) * 1024 * 1024)
+
+    try:
+        zip_bytes = await upload_security.read_upload_bounded(
+            file,
+            max_bytes=max_zip_bytes,
+            label="Vision ZIP archive",
+        )
+    except HTTPException as exc:
+        if exc.status_code == 413 and project.org_id and max_zip_bytes < _MAX_VISION_ZIP_BYTES:
+            await quota_service.enforce_quota(
+                db, project.org_id, "csv_size", file_size_bytes=max_zip_bytes + 1
+            )
+        raise
+
+    await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=len(zip_bytes))
     clean_name = (name or "").strip() or filename.rsplit(".", 1)[0]
     return await _persist_vision_dataset(project, clean_name, filename, zip_bytes, db, task_type=task_type)
 
@@ -433,16 +455,28 @@ async def predict_vision(
     image_bytes: Optional[bytes] = None
     filename = "image.png"
     if file is not None:
-        image_bytes = await file.read()
+        image_bytes = await upload_security.read_upload_bounded(
+            file, max_bytes=_MAX_VISION_IMAGE_BYTES, label="Vision prediction image"
+        )
         filename = file.filename or filename
     else:
         try:
-            body = await request.json()
+            body_bytes = await upload_security.read_request_body_bounded(
+                request, max_bytes=int(_MAX_VISION_IMAGE_BYTES * 1.45), label="Vision JSON request"
+            )
+            import json as _json
+            body = _json.loads(body_bytes.decode("utf-8"))
             b64 = str(body.get("image_base64", ""))
             if "," in b64:
                 b64 = b64.split(",", 1)[1]
+            if len(b64) > int(_MAX_VISION_IMAGE_BYTES * 1.4):
+                raise HTTPException(status_code=413, detail="Encoded image payload exceeds 15MB limit")
             if b64:
                 image_bytes = base64.b64decode(b64)
+                if len(image_bytes) > _MAX_VISION_IMAGE_BYTES:
+                    raise HTTPException(status_code=413, detail="Image payload exceeds 15MB limit")
+        except HTTPException:
+            raise
         except Exception:
             pass
 
@@ -507,19 +541,45 @@ async def predict_vision_batch(
 
     image_items: List[tuple[str, bytes]] = []
     if files:
+        if len(files) > 64:
+            raise HTTPException(status_code=422, detail="Batch vision inference accepts at most 64 images")
+        total_batch_bytes = 0
         for idx, up in enumerate(files):
-            raw = await up.read()
+            raw = await upload_security.read_upload_bounded(
+                up, max_bytes=_MAX_VISION_IMAGE_BYTES, label="Batch image upload"
+            )
+            total_batch_bytes += len(raw)
+            if total_batch_bytes > _MAX_VISION_BATCH_TOTAL_BYTES:
+                raise HTTPException(status_code=413, detail="Total batch vision upload exceeds 64MB limit")
             if raw:
                 image_items.append((up.filename or f"image_{idx}.png", raw))
     else:
         try:
-            body = await request.json()
-            for idx, item in enumerate(body.get("images_base64") or []):
+            body_bytes = await upload_security.read_request_body_bounded(
+                request, max_bytes=int(_MAX_VISION_BATCH_TOTAL_BYTES * 1.4), label="Batch vision JSON request"
+            )
+            import json as _json
+            body = _json.loads(body_bytes.decode("utf-8"))
+            raw_list = body.get("images_base64") or []
+            if len(raw_list) > 64:
+                raise HTTPException(status_code=422, detail="Batch vision inference accepts at most 64 images")
+            total_batch_bytes = 0
+            for idx, item in enumerate(raw_list):
                 b64 = str(item)
                 if "," in b64:
                     b64 = b64.split(",", 1)[1]
+                if len(b64) > int(_MAX_VISION_IMAGE_BYTES * 1.4):
+                    raise HTTPException(status_code=413, detail="Encoded batch image exceeds 15MB limit")
                 if b64:
-                    image_items.append((f"image_{idx}.png", base64.b64decode(b64)))
+                    raw = base64.b64decode(b64)
+                    if len(raw) > _MAX_VISION_IMAGE_BYTES:
+                        raise HTTPException(status_code=413, detail="Batch image exceeds 15MB limit")
+                    total_batch_bytes += len(raw)
+                    if total_batch_bytes > _MAX_VISION_BATCH_TOTAL_BYTES:
+                        raise HTTPException(status_code=413, detail="Total batch vision upload exceeds 64MB limit")
+                    image_items.append((f"image_{idx}.png", raw))
+        except HTTPException:
+            raise
         except Exception:
             pass
 

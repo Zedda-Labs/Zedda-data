@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
+from config import settings
 from database import get_db
 from models.orm_models import (
     Project,
@@ -213,6 +214,7 @@ async def register_model_version(
     next_version = int(max_v_res.scalar() or 0) + 1
 
     version_id = str(uuid.uuid4())
+    actor = auth_service.resolve_actor_identity(user)
     card = governance_service.build_model_card(artifact, run, target_name)
     mv = ModelVersion(
         id=version_id,
@@ -228,7 +230,8 @@ async def register_model_version(
         params_json={"testSize": run.test_size, "cvFolds": run.cv_folds, "targetColumn": run.target_column},
         model_card_json=card,
         is_approved=False,
-        promoted_by=request.actor if request.initial_stage == "staging" else None,
+        registered_by=actor,
+        promoted_by=actor if request.initial_stage == "staging" else None,
         promoted_at=utc_now() if request.initial_stage == "staging" else None,
         notes=request.notes,
         created_at=utc_now(),
@@ -238,7 +241,7 @@ async def register_model_version(
 
     deployment_payload = None
     if request.initial_stage == "staging" and artifact.storage_key:
-        await _demote_stage_occupants(rm, "staging", mv.id, request.actor, db)
+        await _demote_stage_occupants(rm, "staging", mv.id, actor, db)
         dep = await activate_deployment_for_artifact(
             project=project,
             artifact=artifact,
@@ -267,7 +270,7 @@ async def register_model_version(
         "model_version",
         mv.id,
         "registered",
-        actor=request.actor,
+        actor=actor,
         from_stage=None,
         to_stage=request.initial_stage,
         details={
@@ -290,7 +293,7 @@ async def register_model_version(
 async def approve_model_version(
     version_id: str,
     request: ApproveModelRequest,
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Record reviewer sign-off (or rejection) required for Production promotion (RBAC: admin/data_scientist)."""
@@ -302,8 +305,31 @@ async def approve_model_version(
         project, user, require_write=True, allowed_roles=auth_service.ADMIN_OR_DS_ROLES
     )
 
+    actor = auth_service.resolve_actor_identity(user)
+    override_used = False
+    override_reason = (request.reason or request.notes or "").strip()
+
+    if settings.is_production and request.approved:
+        self_registered = bool(
+            mv.registered_by
+            and (
+                mv.registered_by == actor
+                or (user is not None and mv.registered_by in {user.id, user.email})
+            )
+        )
+        if self_registered:
+            if not (user is not None and user.role == "admin" and request.override and override_reason):
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Separation of duties: registrant cannot approve their own model version in production "
+                        "without an explicit authorized admin override and audit reason"
+                    ),
+                )
+            override_used = True
+
     mv.is_approved = bool(request.approved)
-    mv.approved_by = request.actor if request.approved else None
+    mv.approved_by = actor if request.approved else None
     mv.approved_at = utc_now() if request.approved else None
     if request.notes:
         mv.notes = request.notes
@@ -314,10 +340,15 @@ async def approve_model_version(
         "model_version",
         mv.id,
         "approved" if request.approved else "rejected",
-        actor=request.actor,
+        actor=actor,
         from_stage=mv.stage,
         to_stage=mv.stage,
-        details={"version": mv.version, "notes": request.notes},
+        details={
+            "version": mv.version,
+            "notes": request.notes,
+            "selfApprovalOverride": override_used,
+            "overrideReason": override_reason if override_used else None,
+        },
     )
     await db.flush()
     return {"version": governance_service.serialize_version(mv)}
@@ -371,11 +402,13 @@ async def promote_model_version(
                 detail="An explicit audit reason is required when using force=True to override promotion gates",
             )
 
+    actor = auth_service.resolve_actor_identity(user)
+
     if target_stage in ("staging", "production"):
-        await _demote_stage_occupants(rm, target_stage, mv.id, request.actor, db)
+        await _demote_stage_occupants(rm, target_stage, mv.id, actor, db)
 
     mv.stage = target_stage
-    mv.promoted_by = request.actor
+    mv.promoted_by = actor
     mv.promoted_at = utc_now()
     if request.reason:
         mv.notes = request.reason
@@ -421,7 +454,7 @@ async def promote_model_version(
         "model_version",
         mv.id,
         action_name,
-        actor=request.actor,
+        actor=actor,
         from_stage=from_stage,
         to_stage=target_stage,
         details={
@@ -466,7 +499,7 @@ async def rollback_to_version(
     if mv.stage == "production":
         raise HTTPException(status_code=400, detail="Target version is already active in Production")
 
-    actor = request.actor if request else "workspace-user"
+    actor = auth_service.resolve_actor_identity(user)
     reason = (request.reason if request else None) or "Manual rollback to verified prior version"
     from_stage = mv.stage
 
@@ -546,6 +579,7 @@ async def resolve_registered_model(
         raise HTTPException(status_code=404, detail=f"Registered model '{model}' not found")
 
     rm: Optional[RegisteredModel] = None
+    last_auth_exc: Optional[HTTPException] = None
     for candidate in rms:
         proj = await db.get(Project, candidate.project_id)
         if token_dep is not None:
@@ -553,10 +587,16 @@ async def resolve_registered_model(
                 rm = candidate
                 break
         else:
-            if proj and (proj.org_id is None or (user is not None and proj.org_id == user.org_id)):
+            try:
+                auth_service.enforce_project_access(proj, user, require_write=False)
                 rm = candidate
                 break
+            except HTTPException as exc:
+                last_auth_exc = exc
+                continue
     if rm is None:
+        if last_auth_exc is not None:
+            raise last_auth_exc
         raise HTTPException(status_code=403, detail="Access denied to registered model")
 
     mv_res = await db.execute(

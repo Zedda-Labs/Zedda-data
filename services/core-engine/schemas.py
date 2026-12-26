@@ -42,9 +42,17 @@ class TokenResponse(BaseModel):
 
 
 class OrgInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=200)
     role: str = Field(default="data_scientist", pattern="^(admin|data_scientist|analyst|viewer)$")
+    expires_in_hours: int = Field(default=72, ge=1, le=336)
+
+
+class OrgInviteAcceptRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=512)
+    name: Optional[str] = Field(default=None, max_length=200)
     password: Optional[str] = Field(default=None, min_length=8)
 
 
@@ -82,9 +90,12 @@ class PlanUpgradeRequest(BaseModel):
 
 class BillingWebhookRequest(BaseModel):
     provider: str = Field(default="stripe", pattern="^(stripe|lemonsqueezy)$")
-    event_type: str = "checkout.session.completed"
+    event_id: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    event_type: str
     org_id: str
-    plan_id: str = Field(..., pattern="^(free|pro|enterprise)$")
+    plan_id: str = Field(default="free", pattern="^(free|pro|enterprise)$")
+    payment_status: Optional[str] = None
+    subscription_status: Optional[str] = None
     external_customer_id: Optional[str] = None
     external_subscription_id: Optional[str] = None
 
@@ -516,6 +527,8 @@ class ApproveModelRequest(BaseModel):
     approved: bool = True
     actor: str = Field(default="workspace-reviewer", max_length=120)
     notes: Optional[str] = None
+    override: bool = False
+    reason: Optional[str] = None
 
 
 class PromoteModelRequest(BaseModel):
@@ -914,6 +927,7 @@ class StudioChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(..., min_length=1, max_length=4000)
+    project_id: Optional[str] = None
     context: StudioChatContext = Field(default_factory=StudioChatContext)
     history: List[StudioChatHistoryItem] = Field(default_factory=list)
     provider: Optional[str] = None

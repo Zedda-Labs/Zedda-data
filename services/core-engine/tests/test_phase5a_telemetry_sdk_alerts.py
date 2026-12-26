@@ -241,6 +241,7 @@ def test_llm_tags_alerts_and_nested_stripe_webhook(isolated_env, monkeypatch):
             "data": {
                 "object": {
                     "id": "cs_test_1",
+                    "payment_status": "paid",
                     "client_reference_id": org_id,
                     "customer": "cus_stripe_99",
                     "subscription": "sub_stripe_99",
@@ -249,7 +250,8 @@ def test_llm_tags_alerts_and_nested_stripe_webhook(isolated_env, monkeypatch):
             },
         }
     ).encode("utf-8")
-    ts = "1700000123"
+    import time as _time
+    ts = str(int(_time.time()))
     sig = hmac.new(b"whsec_nested_secret", f"{ts}.".encode("utf-8") + stripe_event, hashlib.sha256).hexdigest()
     wh = http_client.post(
         "/api/v1/billing/webhook",
@@ -412,13 +414,18 @@ def test_alert_channel_ssrf_and_rbac_isolation(isolated_env):
     assert org_a_ch.status_code == 200, org_a_ch.text
     org_a_ch_id = org_a_ch.json()["id"]
 
-    # Invite a read-only viewer into Org A -> cannot create, test, or delete org-wide or project channels
+    # Invite a read-only viewer into Org A -> accept invite -> cannot create, test, or delete org-wide or project channels
     inv = http_client.post(
         "/api/v1/auth/orgs/invite",
         headers=hdr_a,
-        json={"email": "viewer-a@zedda.dev", "password": "Password123!", "role": "viewer"},
+        json={"email": "viewer-a@zedda.dev", "role": "viewer"},
     )
     assert inv.status_code in (200, 201), inv.text
+    acc = http_client.post(
+        "/api/v1/auth/orgs/invitations/accept",
+        json={"token": inv.json()["invite_token"], "password": "Password123!"},
+    )
+    assert acc.status_code == 200, acc.text
     v_login = http_client.post(
         "/api/v1/auth/login",
         json={"email": "viewer-a@zedda.dev", "password": "Password123!"},

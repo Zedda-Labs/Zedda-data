@@ -32,10 +32,14 @@ def test_all_eight_idor_endpoints_enforce_tenant_isolation_and_rbac(isolated_env
     ).json()
     hdr_a = {"Authorization": f"Bearer {org_a['access_token']}"}
 
-    client.post(
+    inv = client.post(
         "/api/v1/auth/orgs/invite",
         headers=hdr_a,
-        json={"email": "sec05-viewer@example.com", "password": "Password123!", "role": "viewer"},
+        json={"email": "sec05-viewer@example.com", "role": "viewer"},
+    ).json()
+    client.post(
+        "/api/v1/auth/orgs/invitations/accept",
+        json={"token": inv["invite_token"], "password": "Password123!"},
     )
     viewer_tok = client.post(
         "/api/v1/auth/login",

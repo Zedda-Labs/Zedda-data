@@ -1002,13 +1002,18 @@ async def ingest_telemetry_batch(
     db: AsyncSession = Depends(get_db),
 ):
     """Ingest batched (optionally gzip-compressed) SDK / edge ONNX inference telemetry into PredictionLog."""
+    from services import upload_security
+
     user, token_dep = await auth_service.resolve_deployment_or_user(raw_request, db)
-    raw_body = await raw_request.body()
+    raw_body = await upload_security.read_request_body_bounded(
+        raw_request, max_bytes=_MAX_GZIP_TELEMETRY_BYTES, label="Telemetry payload"
+    )
     if (raw_request.headers.get("content-encoding") or "").lower().strip() == "gzip":
-        try:
-            raw_body = gzip.decompress(raw_body)
-        except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid gzip telemetry body: {e}")
+        raw_body = upload_security.decompress_gzip_bounded(
+            raw_body,
+            max_compressed_bytes=_MAX_GZIP_TELEMETRY_BYTES,
+            max_decompressed_bytes=_MAX_GZIP_TELEMETRY_BYTES,
+        )
     if len(raw_body) > _MAX_GZIP_TELEMETRY_BYTES:
         raise HTTPException(status_code=413, detail="Telemetry payload exceeds 10MB limit")
 
@@ -1032,7 +1037,7 @@ async def ingest_telemetry_batch(
 
     project = await db.get(Project, target_dep.project_id)
     if token_dep is None:
-        auth_service.enforce_project_access(project, user, require_write=False)
+        auth_service.enforce_project_access(project, user, require_write=True)
 
     if target_dep.status != "active":
         raise HTTPException(status_code=409, detail=f"Deployment is {target_dep.status}")

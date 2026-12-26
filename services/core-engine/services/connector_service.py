@@ -17,15 +17,94 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunpa
 import httpx
 import pandas as pd
 import polars as pl
+import sqlglot
+from sqlglot import exp
 
 from config import settings
 from services import auth_service, data_service, network_security
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_FORBIDDEN_SQL_RE = re.compile(
-    r"\b(DROP|DELETE|INSERT|UPDATE|ALTER|TRUNCATE|CREATE|REPLACE|ATTACH|DETACH|EXEC|EXECUTE|GRANT|REVOKE)\b",
-    re.IGNORECASE,
+_FORBIDDEN_SQL_NODES: Tuple[type, ...] = tuple(
+    t
+    for t in (
+        getattr(exp, "Drop", None),
+        getattr(exp, "Delete", None),
+        getattr(exp, "Insert", None),
+        getattr(exp, "Update", None),
+        getattr(exp, "Alter", None),
+        getattr(exp, "Create", None),
+        getattr(exp, "Attach", None),
+        getattr(exp, "Detach", None),
+        getattr(exp, "Pragma", None),
+        getattr(exp, "Command", None),
+        getattr(exp, "Set", None),
+        getattr(exp, "Transaction", None),
+        getattr(exp, "Commit", None),
+        getattr(exp, "Rollback", None),
+        getattr(exp, "Use", None),
+        getattr(exp, "Into", None),
+        getattr(exp, "Copy", None),
+        getattr(exp, "LoadData", None),
+        getattr(exp, "Merge", None),
+        getattr(exp, "Export", None),
+        getattr(exp, "Lock", None),
+    )
+    if t is not None
 )
+_ALLOWED_QUERY_ROOTS: Tuple[type, ...] = tuple(
+    t
+    for t in (
+        getattr(exp, "Select", None),
+        getattr(exp, "Union", None),
+        getattr(exp, "Intersect", None),
+        getattr(exp, "Except", None),
+    )
+    if t is not None
+)
+_FORBIDDEN_SQL_FUNCTIONS = frozenset({
+    "pg_read_file",
+    "pg_read_binary_file",
+    "pg_ls_dir",
+    "pg_stat_file",
+    "pg_ls_logdir",
+    "pg_ls_waldir",
+    "pg_ls_tmpdir",
+    "lo_import",
+    "lo_export",
+    "lo_get",
+    "lo_put",
+    "copy_to",
+    "copy_from",
+    "load_file",
+    "load_extension",
+    "install",
+    "read_csv",
+    "read_csv_auto",
+    "read_parquet",
+    "read_json",
+    "read_json_auto",
+    "read_text",
+    "read_blob",
+    "glob",
+    "http_get",
+    "http_post",
+    "sqlite_attach",
+    "fts3_tokenizer",
+    "dblink",
+    "dblink_connect",
+    "dblink_exec",
+    "query_to_xml",
+    "getenv",
+    "current_setting",
+    "set_config",
+})
+_FORBIDDEN_FUNC_PREFIXES = ("pg_read_", "pg_ls_", "read_", "write_", "duckdb_", "sqlite_", "lo_")
+_DIALECT_MAP = {
+    "postgres": "postgres",
+    "postgresql": "postgres",
+    "mysql": "mysql",
+    "sqlite": "sqlite",
+}
 
 
 def encrypt_connection_config(config: Dict[str, Any]) -> str:
@@ -47,26 +126,49 @@ def redact_connection_config(config: Dict[str, Any]) -> Dict[str, Any]:
     return redacted
 
 
-def _build_read_query(sql_or_table: str, limit: int | None = None) -> str:
-    raw = (sql_or_table or "").strip().rstrip(";")
+def _build_read_query(sql_or_table: str, limit: int | None = None, *, dialect: Optional[str] = None) -> str:
+    """Validate SQL/table reference with sqlglot AST allowlist and enforce row limit via subquery."""
+    raw = (sql_or_table or "").strip()
+    while raw.endswith(";"):
+        raw = raw[:-1].rstrip()
     if not raw:
         raise ValueError("Table name or SQL SELECT query is required")
 
+    sql_dialect = _DIALECT_MAP.get((dialect or "").strip().lower())
     if _SAFE_IDENT_RE.match(raw):
-        sql = f'SELECT * FROM "{raw}"'
+        clean_sql = f'SELECT * FROM "{raw}"' if sql_dialect != "mysql" else f"SELECT * FROM `{raw}`"
     else:
-        if ";" in raw:
-            raise ValueError("Multiple SQL statements are not allowed")
-        if _FORBIDDEN_SQL_RE.search(raw):
-            raise ValueError("Only read-only SELECT queries are allowed")
-        upper = raw.lstrip().upper()
-        if not (upper.startswith("SELECT") or upper.startswith("WITH")):
-            raise ValueError("Query must start with SELECT or WITH")
-        sql = raw
+        try:
+            statements = sqlglot.parse(raw, read=sql_dialect)
+        except Exception as e:
+            raise ValueError(f"Invalid read-only SQL query syntax: {e}") from e
 
-    if limit is not None and "LIMIT" not in sql.upper():
-        sql = f"{sql} LIMIT {int(limit)}"
-    return sql
+        non_empty = [s for s in statements if s is not None]
+        if len(non_empty) != 1:
+            raise ValueError("Multiple or empty SQL statements are not allowed")
+
+        stmt = non_empty[0]
+        if not isinstance(stmt, _ALLOWED_QUERY_ROOTS):
+            raise ValueError("Only read-only SELECT queries are allowed")
+
+        for node in stmt.walk():
+            if _FORBIDDEN_SQL_NODES and isinstance(node, _FORBIDDEN_SQL_NODES):
+                raise ValueError(f"Disallowed SQL operation '{type(node).__name__}': only read-only SELECT queries are allowed")
+            if isinstance(node, (exp.Anonymous, exp.Func)):
+                fn_name = (
+                    str(node.name or "").strip().lower()
+                    if isinstance(node, exp.Anonymous)
+                    else (node.sql_name().strip().lower() if hasattr(node, "sql_name") else "")
+                )
+                if fn_name in _FORBIDDEN_SQL_FUNCTIONS or any(fn_name.startswith(p) for p in _FORBIDDEN_FUNC_PREFIXES):
+                    raise ValueError(f"Disallowed SQL function '{fn_name}' in read-only connector query")
+
+        clean_sql = stmt.sql(dialect=sql_dialect)
+
+    if limit is not None:
+        safe_limit = max(1, int(limit))
+        return f"SELECT * FROM ({clean_sql}) AS _autosage_subq LIMIT {safe_limit}"
+    return clean_sql
 
 
 def _active_sqlite_db_path() -> Optional[pathlib.Path]:
@@ -394,23 +496,36 @@ def _connect_sql(connector_type: str, config: Dict[str, Any]):
     if connector_type == "sqlite":
         db_path = resolve_safe_sqlite_path(config)
         if db_path == ":memory:":
-            return sqlite3.connect(":memory:", timeout=10)
+            conn = sqlite3.connect(":memory:", timeout=10)
+            conn.execute("PRAGMA query_only = ON")
+            return conn
         resolved = pathlib.Path(db_path)
         if not resolved.is_file():
             raise ValueError(f"SQLite file not found: {resolved.name}")
-        return sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True, timeout=10)
+        conn = sqlite3.connect(f"file:{resolved.as_posix()}?mode=ro", uri=True, timeout=10)
+        conn.execute("PRAGMA query_only = ON")
+        return conn
 
     if connector_type == "postgres":
         import psycopg2
 
         kwargs = _prepare_postgres_connect_kwargs(config, allow_priv)
-        return psycopg2.connect(**kwargs)
+        conn = psycopg2.connect(**kwargs)
+        conn.set_session(readonly=True, autocommit=False)
+        return conn
 
     if connector_type == "mysql":
         import pymysql
 
         kwargs = _prepare_mysql_connect_kwargs(config, allow_priv)
-        return pymysql.connect(**kwargs)
+        conn = pymysql.connect(**kwargs)
+        cur = conn.cursor()
+        try:
+            cur.execute("SET SESSION TRANSACTION READ ONLY")
+            cur.execute("START TRANSACTION READ ONLY")
+        finally:
+            cur.close()
+        return conn
 
     raise ValueError(f"Unsupported SQL connector type: {connector_type}")
 
@@ -618,11 +733,15 @@ def snapshot_to_polars(
     limit: int | None = None,
 ) -> pl.DataFrame:
     if connector_type in ("sqlite", "postgres", "mysql"):
-        query = _build_read_query(sql_or_table, limit=limit)
+        query = _build_read_query(sql_or_table, limit=limit, dialect=connector_type)
         conn = _connect_sql(connector_type, config)
         try:
             pdf = pd.read_sql_query(query, conn)
         finally:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             conn.close()
         return pl.from_pandas(pdf)
 

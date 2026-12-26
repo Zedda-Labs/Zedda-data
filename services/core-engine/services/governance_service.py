@@ -51,6 +51,7 @@ def build_model_card(
         "testScore": artifact.test_score,
         "fitTimeMs": artifact.fit_time_ms,
         "isOverfit": bool(artifact.is_overfit),
+        "overfitDelta": round(float(artifact.train_score or 0.0) - float(artifact.test_score or 0.0), 4),
         "hasExplainability": bool(artifact.explainability_json),
         "datasetId": run.dataset_id if run else None,
         "trainingRunId": run.id if run else None,
@@ -68,7 +69,10 @@ def evaluate_promotion_gates(
     """
     card = version.model_card_json or {}
     primary_metric = card.get("primaryMetric") or primary_metric_for_problem(card.get("problemType"))
-    candidate_score = float((version.metrics_json or {}).get(primary_metric, card.get("testScore", 0.0) or 0.0))
+    raw_cand = (version.metrics_json or {}).get(primary_metric)
+    if raw_cand is None:
+        raw_cand = card.get("testScore")
+    candidate_score = float(raw_cand) if raw_cand is not None else 0.0
 
     is_overfit = bool(card.get("isOverfit", False))
     is_approved = bool(version.is_approved)
@@ -78,9 +82,10 @@ def evaluate_promotion_gates(
     beats_or_matches_champion = True
     if current_prod is not None and current_prod.id != version.id:
         prod_card = current_prod.model_card_json or {}
-        champion_score = float(
-            (current_prod.metrics_json or {}).get(primary_metric, prod_card.get("testScore", 0.0) or 0.0)
-        )
+        raw_champ = (current_prod.metrics_json or {}).get(primary_metric)
+        if raw_champ is None:
+            raw_champ = prod_card.get("testScore")
+        champion_score = float(raw_champ) if raw_champ is not None else 0.0
         delta_vs_champion = round(candidate_score - champion_score, 4)
         beats_or_matches_champion = delta_vs_champion >= -0.02
 
@@ -112,6 +117,10 @@ def evaluate_promotion_gates(
         failed_gates.append("approvalGate: reviewer approval is required before promoting to production")
     if is_overfit:
         failed_gates.append("overfitGate: model is flagged as overfit")
+    if not beats_or_matches_champion and delta_vs_champion is not None:
+        failed_gates.append(
+            f"championComparison: candidate regresses champion by {delta_vs_champion:+.4f} on {primary_metric} (threshold >= -0.02)"
+        )
 
     return {
         "passed": len(failed_gates) == 0,
@@ -163,6 +172,7 @@ def serialize_version(v: ModelVersion) -> Dict[str, Any]:
         "modelCard": v.model_card_json or {},
         "isApproved": bool(v.is_approved),
         "approvedBy": v.approved_by,
+        "registeredBy": getattr(v, "registered_by", None),
         "approvedAt": v.approved_at.isoformat() if v.approved_at else None,
         "promotedBy": v.promoted_by,
         "promotedAt": v.promoted_at.isoformat() if v.promoted_at else None,
