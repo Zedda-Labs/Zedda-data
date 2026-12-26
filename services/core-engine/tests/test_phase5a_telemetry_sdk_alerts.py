@@ -241,6 +241,7 @@ def test_llm_tags_alerts_and_nested_stripe_webhook(isolated_env, monkeypatch):
             "data": {
                 "object": {
                     "id": "cs_test_1",
+                    "payment_status": "paid",
                     "client_reference_id": org_id,
                     "customer": "cus_stripe_99",
                     "subscription": "sub_stripe_99",
@@ -249,7 +250,8 @@ def test_llm_tags_alerts_and_nested_stripe_webhook(isolated_env, monkeypatch):
             },
         }
     ).encode("utf-8")
-    ts = "1700000123"
+    import time as _time
+    ts = str(int(_time.time()))
     sig = hmac.new(b"whsec_nested_secret", f"{ts}.".encode("utf-8") + stripe_event, hashlib.sha256).hexdigest()
     wh = http_client.post(
         "/api/v1/billing/webhook",

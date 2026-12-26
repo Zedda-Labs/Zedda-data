@@ -90,9 +90,12 @@ class PlanUpgradeRequest(BaseModel):
 
 class BillingWebhookRequest(BaseModel):
     provider: str = Field(default="stripe", pattern="^(stripe|lemonsqueezy)$")
-    event_type: str = "checkout.session.completed"
+    event_id: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    event_type: str
     org_id: str
-    plan_id: str = Field(..., pattern="^(free|pro|enterprise)$")
+    plan_id: str = Field(default="free", pattern="^(free|pro|enterprise)$")
+    payment_status: Optional[str] = None
+    subscription_status: Optional[str] = None
     external_customer_id: Optional[str] = None
     external_subscription_id: Optional[str] = None
 

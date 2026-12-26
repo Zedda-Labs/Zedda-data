@@ -276,17 +276,28 @@ def test_saas_plans_quotas_and_billing_webhook(isolated_env, monkeypatch):
 
     # Unsigned / forged Stripe webhook MUST be rejected with 401
     from config import settings
-    import hmac, hashlib, json
+    import hmac, hashlib, json, time
     monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_audit_stripe_secret")
-    wh_payload = json.dumps({"provider": "stripe", "org_id": org_id, "plan_id": "pro", "external_customer_id": "cus_123"}).encode("utf-8")
+    wh_payload = json.dumps({
+        "provider": "stripe",
+        "event_id": "evt_p3_upgrade_1",
+        "event_type": "checkout.session.completed",
+        "payment_status": "paid",
+        "org_id": org_id,
+        "plan_id": "pro",
+        "external_customer_id": "cus_123",
+    }).encode("utf-8")
+    # Legacy X-Webhook-Signature / malformed sig MUST NOT satisfy Stripe verification
     assert client.post("/api/v1/billing/webhook", content=wh_payload, headers={"Content-Type": "application/json", "X-Webhook-Signature": "bad_sig"}).status_code == 401
+    assert client.post("/api/v1/billing/webhook", content=wh_payload, headers={"Content-Type": "application/json", "Stripe-Signature": "bad_sig"}).status_code == 401
 
-    # Properly HMAC-signed Stripe webhook succeeds and upgrades org to Pro
-    good_sig = hmac.new(b"whsec_audit_stripe_secret", wh_payload, hashlib.sha256).hexdigest()
+    # Properly timestamped + HMAC-signed Stripe-Signature succeeds and upgrades org to Pro
+    ts = str(int(time.time()))
+    good_sig = hmac.new(b"whsec_audit_stripe_secret", f"{ts}.".encode("utf-8") + wh_payload, hashlib.sha256).hexdigest()
     wh = client.post(
         "/api/v1/billing/webhook",
         content=wh_payload,
-        headers={"Content-Type": "application/json", "X-Webhook-Signature": good_sig},
+        headers={"Content-Type": "application/json", "Stripe-Signature": f"t={ts},v1={good_sig}"},
     )
     assert wh.status_code == 200, wh.text
     assert wh.json()["plan_tier"] == "pro"

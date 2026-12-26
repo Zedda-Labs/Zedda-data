@@ -129,6 +129,19 @@ class OrgSubscription(Base):
     org = relationship("Organization", back_populates="subscriptions")
 
 
+class BillingWebhookEvent(Base):
+    __tablename__ = "billing_webhook_events"
+    __table_args__ = (UniqueConstraint("provider", "event_id", name="uq_billing_webhook_provider_event"),)
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    provider = Column(String, nullable=False, index=True)
+    event_id = Column(String, nullable=False, index=True)
+    event_type = Column(String, nullable=False)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
+    outcome = Column(String, nullable=False, default="processed")
+    processed_at = Column(DateTime, default=utc_now)
+
+
 class UsageLedger(Base):
     __tablename__ = "usage_ledgers"
 
