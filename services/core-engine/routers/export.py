@@ -14,7 +14,7 @@ from sqlalchemy import select
 from config import settings
 from database import get_db
 from models.orm_models import Project, Dataset, TrainingRun, ModelArtifact, User
-from services.code_export_service import generate_python_script
+from services.code_export_service import generate_python_script, sanitize_export_slug
 from services import auth_service
 import storage as s3
 
@@ -101,7 +101,7 @@ async def export_python_script(
         categorical_cols=categorical_cols,
     )
 
-    filename = f"autosage_pipeline_{project.name.lower().replace(' ', '_')}.py"
+    filename = f"autosage_pipeline_{sanitize_export_slug(project.name, fallback='project')}.py"
     return PlainTextResponse(
         content=script,
         media_type="text/plain",
@@ -173,7 +173,7 @@ async def export_model_onnx(
         artifact.onnx_storage_key = onnx_key
         await db.flush()
 
-    safe_name = artifact.algorithm.lower().replace(" ", "_").replace("(", "").replace(")", "")
+    safe_name = sanitize_export_slug(artifact.algorithm, fallback="model")
     if bundle:
         metadata = {
             "artifact_id": artifact.id,
