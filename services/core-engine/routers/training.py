@@ -118,7 +118,7 @@ async def _execute_training_job(
             await db.commit()
 
             df_polars = await _load_df(dataset)
-            df = df_polars.to_pandas()
+            df = await asyncio.to_thread(df_polars.to_pandas)
 
             from services import ml_service
 
@@ -479,7 +479,7 @@ async def explain_model(
         pipeline_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key
         )
-        pipeline = ml_service.deserialize_pipeline(pipeline_bytes)
+        pipeline = await asyncio.to_thread(ml_service.deserialize_pipeline, pipeline_bytes)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
@@ -490,7 +490,7 @@ async def explain_model(
         split_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, eval_split_key
         )
-        eval_split = ml_service.deserialize_pipeline(split_bytes)
+        eval_split = await asyncio.to_thread(ml_service.deserialize_pipeline, split_bytes)
         X_train = eval_split["X_train"]
         X_test = eval_split["X_test"]
         y_test = eval_split["y_test"]
@@ -499,7 +499,8 @@ async def explain_model(
         dataset = await db.get(Dataset, run.dataset_id) if run.dataset_id else None
         if not dataset:
             raise HTTPException(status_code=404, detail="Evaluation data not found for this model")
-        df_pd = (await _load_df(dataset)).to_pandas()
+        df_pl = await _load_df(dataset)
+        df_pd = await asyncio.to_thread(df_pl.to_pandas)
         feat_cols = run.feature_columns or [c for c in df_pd.columns if c != run.target_column]
         X_train = df_pd[feat_cols].head(200)
         X_test = X_train

@@ -5,14 +5,18 @@ Materializes entity feature vectors from Datasets / Federated Joins into Redis H
 in-process TTL cache fallback and fast circuit-breaker when Redis is offline.
 """
 
+import asyncio
+import inspect
 import json
 import logging
 import threading
 import time
+import weakref
 from typing import Any, Dict, List, Optional, Tuple
 
 import polars as pl
 import redis
+import redis.asyncio as aioredis
 
 from config import settings
 
@@ -30,6 +34,9 @@ _REDIS_OVERRIDE: Optional[redis.Redis] = None
 # Thread-safe local TTL fallback: {view_id: {entity_id: (expires_monotonic, features_dict)}}
 _MEMORY_LOCK = threading.Lock()
 _MEMORY_STORE: Dict[str, Dict[str, Tuple[float, Dict[str, Any]]]] = {}
+_ASYNC_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[str, aioredis.Redis]]" = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def set_redis_client_override(client: Optional[redis.Redis]) -> None:
@@ -300,3 +307,94 @@ def purge_feature_view(view_id: str) -> int:
         except Exception as e:
             logger.debug(f"Redis purge warning for {view_id}: {e}")
     return removed
+
+
+async def _get_async_redis_client() -> Optional[aioredis.Redis]:
+    """Return a non-blocking per-loop pooled async Redis client when configured and healthy."""
+    url = (settings.REDIS_URL or "").strip()
+    if not url:
+        return None
+    if time.monotonic() < _CIRCUIT_DOWN_UNTIL:
+        return None
+    loop = asyncio.get_running_loop()
+    cached = _ASYNC_CLIENTS.get(loop)
+    if cached is not None and cached[0] == url:
+        return cached[1]
+    try:
+        client = aioredis.Redis.from_url(
+            url,
+            socket_connect_timeout=0.35,
+            socket_timeout=0.35,
+            decode_responses=True,
+        )
+        await client.ping()
+        _ASYNC_CLIENTS[loop] = (url, client)
+        return client
+    except Exception as e:
+        logger.debug("Async Redis Feature Store unavailable (%s); falling back to memory store", e)
+        _mark_redis_down()
+        return None
+
+
+async def afeature_store_health() -> Dict[str, Any]:
+    """Async non-blocking Feature Store health check safe for async FastAPI routes."""
+    if _REDIS_OVERRIDE is not None:
+        return await asyncio.to_thread(feature_store_health)
+    client = await _get_async_redis_client()
+    with _MEMORY_LOCK:
+        mem_entities = sum(len(v) for v in _MEMORY_STORE.values())
+    if client is not None:
+        return {"backend": "redis", "connected": True, "memory_entities": mem_entities}
+    return {"backend": "memory_fallback", "connected": False, "memory_entities": mem_entities}
+
+
+async def aget_entity_features(view_id: str, entity_id: str) -> Dict[str, Any]:
+    """Async non-blocking online entity lookup safe for async FastAPI routes."""
+    if _REDIS_OVERRIDE is not None:
+        if inspect.iscoroutinefunction(getattr(_REDIS_OVERRIDE, "hgetall", None)):
+            raw_map = await _REDIS_OVERRIDE.hgetall(_redis_key(view_id, str(entity_id).strip()))
+            decoded: Dict[str, Any] = {}
+            for k, v in (raw_map or {}).items():
+                try:
+                    decoded[k] = json.loads(v)
+                except Exception:
+                    decoded[k] = v
+            return {
+                "features": decoded if raw_map else None,
+                "cache_hit": bool(raw_map),
+                "lookup_latency_ms": 0.1,
+                "backend": "redis",
+            }
+        return await asyncio.to_thread(get_entity_features, view_id, entity_id)
+
+    eid = str(entity_id).strip()
+    t0 = time.perf_counter()
+    client = await _get_async_redis_client()
+    if client is not None:
+        try:
+            raw_map = await client.hgetall(_redis_key(view_id, eid))
+            lookup_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            if not raw_map:
+                return {
+                    "features": None,
+                    "cache_hit": False,
+                    "lookup_latency_ms": lookup_ms,
+                    "backend": "redis",
+                }
+            decoded = {}
+            for k, v in raw_map.items():
+                try:
+                    decoded[k] = json.loads(v)
+                except Exception:
+                    decoded[k] = v
+            return {
+                "features": decoded,
+                "cache_hit": True,
+                "lookup_latency_ms": lookup_ms,
+                "backend": "redis",
+            }
+        except Exception as e:
+            logger.warning("Async Redis HGETALL failed (%s); falling back to memory TTL store", e)
+            _mark_redis_down()
+
+    return await asyncio.to_thread(get_entity_features, view_id, entity_id)

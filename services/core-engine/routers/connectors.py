@@ -20,6 +20,7 @@ from schemas import (
     DataConnectionPreviewRequest,
 )
 from services import auth_service, connector_service, data_service, quota_service
+from services.async_utils import df_to_parquet_bytes
 from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 import storage as s3
 
@@ -188,9 +189,7 @@ async def import_connector_snapshot(
     except Exception as e:
         raise HTTPException(status_code=500, detail=safe_internal_error_detail("Connector snapshot import failed", e))
 
-    buf = io.BytesIO()
-    df.write_parquet(buf)
-    parquet_bytes = buf.getvalue()
+    parquet_bytes = await asyncio.to_thread(df_to_parquet_bytes, df)
     await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=len(parquet_bytes))
 
     dataset_id = str(uuid.uuid4())

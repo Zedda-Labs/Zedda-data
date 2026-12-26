@@ -54,6 +54,7 @@ from schemas import (
 )
 from routers.projects import build_curl_example
 from services import auth_service, feature_store_service, drift_service, quota_service
+from services.async_utils import extract_baseline_from_parquet, run_cpu_bound
 from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
@@ -143,17 +144,12 @@ async def activate_deployment_for_artifact(
                     settings.S3_BUCKET_DATASETS,
                     dataset.storage_key,
                 )
-                buf = io.BytesIO(raw_bytes)
-                df = pl.read_parquet(buf).to_pandas()
-                target_series = (
-                    df[run.target_column]
-                    if run.target_column and run.target_column in df.columns
-                    else None
-                )
-                baseline_distributions = drift_service.extract_baseline_distributions(
-                    df,
+                baseline_distributions = await run_cpu_bound(
+                    extract_baseline_from_parquet,
+                    raw_bytes,
                     run.feature_columns,
-                    target_series=target_series,
+                    run.target_column,
+                    drift_service.extract_baseline_distributions,
                 )
         except Exception:
             pass
@@ -311,6 +307,30 @@ def _align_features_dataframe(records: List[Dict[str, Any]], expected_cols: Opti
     return input_df
 
 
+def _predict_single_sync(
+    pipeline: Any,
+    features: Dict[str, Any],
+    expected_cols: Optional[List[str]],
+):
+    input_df = _align_features_dataframe([features], expected_cols)
+    raw_prediction = pipeline.predict(input_df)[0]
+    proba_arr = pipeline.predict_proba(input_df)[0] if hasattr(pipeline, "predict_proba") else None
+    classes = _extract_model_classes(pipeline) if proba_arr is not None else None
+    return raw_prediction, proba_arr, classes
+
+
+def _predict_batch_sync(
+    pipeline: Any,
+    records: List[Dict[str, Any]],
+    expected_cols: Optional[List[str]],
+):
+    input_df = _align_features_dataframe(records, expected_cols)
+    raw_preds = pipeline.predict(input_df)
+    proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
+    classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
+    return raw_preds, proba_matrix, classes
+
+
 def _decode_prediction_value(raw_val: Any, problem_type: Optional[str], target_classes: Optional[List[Any]]) -> Any:
     val = raw_val.item() if hasattr(raw_val, "item") else raw_val
     if problem_type == "classification" and target_classes is not None:
@@ -430,7 +450,7 @@ async def execute_deployment_prediction(
             if not fv or fv.project_id != deployment.project_id:
                 raise HTTPException(status_code=404, detail="Linked OnlineFeatureView not found for deployment project")
 
-            lookup = feature_store_service.get_entity_features(target_fv_id, clean_eid)
+            lookup = await feature_store_service.aget_entity_features(target_fv_id, clean_eid)
             feature_cache_hit = bool(lookup["cache_hit"])
             feature_lookup_ms = float(lookup["lookup_latency_ms"])
             feature_backend = str(lookup["backend"])
@@ -455,20 +475,18 @@ async def execute_deployment_prediction(
         except Exception as e:
             raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
 
-        try:
-            input_df = _align_features_dataframe([merged_features], deployment.feature_columns)
-        except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Invalid features format: {redact_sensitive_text(e)}")
-
         target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
         threshold = artifact.decision_threshold
         label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
 
         t0 = time.perf_counter()
         try:
-            raw_prediction = pipeline.predict(input_df)[0]
-            proba_arr = pipeline.predict_proba(input_df)[0] if hasattr(pipeline, "predict_proba") else None
-            classes = _extract_model_classes(pipeline) if proba_arr is not None else None
+            raw_prediction, proba_arr, classes = await run_cpu_bound(
+                _predict_single_sync,
+                pipeline,
+                merged_features,
+                deployment.feature_columns,
+            )
             prediction, probability, probabilities = _apply_serving_post_processing(
                 raw_prediction,
                 proba_arr,
@@ -554,20 +572,18 @@ async def execute_deployment_batch_prediction(
         except Exception as e:
             raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
 
-        try:
-            input_df = _align_features_dataframe(records, deployment.feature_columns)
-        except Exception as e:
-            raise HTTPException(status_code=422, detail=f"Invalid batch records format: {redact_sensitive_text(e)}")
-
         target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
         threshold = artifact.decision_threshold
         label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
 
         t0 = time.perf_counter()
         try:
-            raw_preds = pipeline.predict(input_df)
-            proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
-            classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
+            raw_preds, proba_matrix, classes = await run_cpu_bound(
+                _predict_batch_sync,
+                pipeline,
+                records,
+                deployment.feature_columns,
+            )
         except Exception as e:
             raise HTTPException(status_code=500, detail=safe_internal_error_detail("Batch prediction execution failed", e))
     except Exception:
@@ -995,7 +1011,7 @@ async def compute_drift(
     feature_cols = deployment.feature_columns or []
     baseline = deployment.baseline_distributions_json or {}
 
-    drift_result = drift_service.compute_full_drift_report(baseline, logs_data, feature_cols)
+    drift_result = await run_cpu_bound(drift_service.compute_full_drift_report, baseline, logs_data, feature_cols)
 
     # Save rich drift report payload safely while staying schema-compatible
     report = DriftReport(

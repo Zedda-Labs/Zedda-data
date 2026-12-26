@@ -16,6 +16,7 @@ from models.orm_models import Project, Dataset, BIDashboard, User, utc_now
 from schemas import BIQueryRequest, DatasetJoinRequest, BIDashboardSaveRequest
 from routers.datasets import _load_dataset_df
 from services import auth_service, bi_service, data_service, quota_service
+from services.async_utils import df_to_parquet_bytes
 from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
@@ -99,9 +100,7 @@ async def join_project_datasets(
     joined_name = (request.output_name or "").strip() or f"{left_ds.name} ⋈ {right_ds.name}"
     storage_key = f"projects/{project_id}/datasets/{joined_id}/joined.parquet"
 
-    buf = io.BytesIO()
-    joined_df.write_parquet(buf)
-    raw_parquet = buf.getvalue()
+    raw_parquet = await asyncio.to_thread(df_to_parquet_bytes, joined_df)
     await asyncio.to_thread(s3.upload_file, raw_parquet, settings.S3_BUCKET_DATASETS, storage_key)
 
     ds_record = Dataset(

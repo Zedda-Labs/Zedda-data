@@ -87,7 +87,8 @@ async def export_python_script(
                 elif col.get("type") in ("categorical", "text", "boolean"):
                     categorical_cols.append(col["name"])
 
-    script = generate_python_script(
+    script = await asyncio.to_thread(
+        generate_python_script,
         project_name=project.name,
         filename=raw_dataset.original_filename if raw_dataset else "dataset.csv",
         file_format=raw_dataset.format if raw_dataset else "csv",
@@ -190,7 +191,7 @@ async def export_model_onnx(
             "target_classes": artifact.target_classes_json,
             "metrics": artifact.metrics_json or {},
         }
-        zip_bytes = onnx_service.build_onnx_bundle_zip(onnx_bytes, metadata)
+        zip_bytes = await asyncio.to_thread(onnx_service.build_onnx_bundle_zip, onnx_bytes, metadata)
         return Response(
             content=zip_bytes,
             media_type="application/zip",

@@ -23,6 +23,7 @@ from schemas import (
     VisualJoinCompileRequest,
 )
 from services import auth_service, cache_service, data_service, feature_service, quota_service, visual_sql_service
+from services.async_utils import df_to_csv_bytes, df_to_parquet_bytes, read_parquet_bytes
 from services.http_safety import build_content_disposition, redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
@@ -104,9 +105,7 @@ async def upload_dataset(
     storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
 
     try:
-        parquet_bytes = io.BytesIO()
-        df.write_parquet(parquet_bytes)
-        parquet_data = parquet_bytes.getvalue()
+        parquet_data = await asyncio.to_thread(df_to_parquet_bytes, df)
         await asyncio.to_thread(
             s3.upload_file,
             parquet_data,
@@ -281,7 +280,7 @@ async def preview_dataset(
             target_dataset = matched
 
     df = await _load_dataset_df(target_dataset)
-    preview = data_service.get_preview(df, max_rows=min(max_rows, 500))
+    preview = await asyncio.to_thread(data_service.get_preview, df, min(max_rows, 500))
 
     return DataPreviewResponse(
         columns=preview["columns"],
@@ -359,9 +358,7 @@ async def clean_dataset(
     clean_key = f"projects/{dataset.project_id}/datasets/{clean_id}/clean.parquet"
 
     try:
-        buf = io.BytesIO()
-        cleaned_df.write_parquet(buf)
-        clean_data = buf.getvalue()
+        clean_data = await asyncio.to_thread(df_to_parquet_bytes, cleaned_df)
         await asyncio.to_thread(
             s3.upload_file, clean_data,
             settings.S3_BUCKET_DATASETS, clean_key,
@@ -488,10 +485,9 @@ async def apply_feature_engineering(
     feat_id = str(uuid.uuid4())
     feat_key = f"projects/{dataset.project_id}/datasets/{feat_id}/features.parquet"
     try:
-        buf = io.BytesIO()
-        featured_df.write_parquet(buf)
+        feat_data = await asyncio.to_thread(df_to_parquet_bytes, featured_df)
         await asyncio.to_thread(
-            s3.upload_file, buf.getvalue(),
+            s3.upload_file, feat_data,
             settings.S3_BUCKET_DATASETS, feat_key,
         )
     except Exception as e:
@@ -605,7 +601,7 @@ async def get_auto_clean_steps(
         df = await _load_dataset_df(dataset)
         profile = await asyncio.to_thread(data_service.profile_dataframe, df)
 
-    steps = data_service.generate_auto_cleaning_steps(profile)
+    steps = await asyncio.to_thread(data_service.generate_auto_cleaning_steps, profile)
     return {"steps": steps, "count": len(steps)}
 
 
@@ -626,15 +622,13 @@ async def download_cleaned_dataset(
     df = await _load_dataset_df(dataset)
 
     if format == "parquet":
-        buf = io.BytesIO()
-        df.write_parquet(buf)
-        buf.seek(0)
+        parquet_bytes = await asyncio.to_thread(df_to_parquet_bytes, df)
+        buf = io.BytesIO(parquet_bytes)
         media_type = "application/octet-stream"
         disp = build_content_disposition(dataset.name, ext="parquet", fallback="dataset")
     else:
-        buf = io.BytesIO()
-        df.write_csv(buf)
-        buf.seek(0)
+        csv_bytes = await asyncio.to_thread(df_to_csv_bytes, df)
+        buf = io.BytesIO(csv_bytes)
         media_type = "text/csv"
         disp = build_content_disposition(dataset.name, ext="csv", fallback="dataset")
 
@@ -718,9 +712,7 @@ async def compile_and_run_visual_join(
     joined_name = (request.output_name or "").strip() or f"Visual Join ({len(resolved_nodes)} tables)"
     storage_key = f"projects/{request.project_id}/datasets/{joined_id}/visual_joined.parquet"
 
-    buf = io.BytesIO()
-    joined_df.write_parquet(buf)
-    raw_parquet = buf.getvalue()
+    raw_parquet = await asyncio.to_thread(df_to_parquet_bytes, joined_df)
     await quota_service.enforce_quota(
         db, project.org_id if project else None, "csv_size", file_size_bytes=len(raw_parquet)
     )
@@ -789,10 +781,9 @@ async def _load_dataset_df(dataset: Dataset):
             settings.S3_BUCKET_DATASETS,
             dataset.storage_key,
         )
-        buf = io.BytesIO(raw_bytes)
         if dataset.storage_key.endswith(".parquet"):
-            return pl.read_parquet(buf)
-        return data_service.load_to_polars(raw_bytes, dataset.original_filename)
+            return await asyncio.to_thread(read_parquet_bytes, raw_bytes)
+        return await asyncio.to_thread(data_service.load_to_polars, raw_bytes, dataset.original_filename)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=f"Dataset file missing in storage: {e}")
     except Exception as e:
