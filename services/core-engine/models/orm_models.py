@@ -74,6 +74,24 @@ class OrgMembership(Base):
     org = relationship("Organization", back_populates="memberships")
 
 
+class OrgInvitation(Base):
+    __tablename__ = "org_invitations"
+
+    id = Column(String, primary_key=True, default=generate_uuid)
+    org_id = Column(String, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String, nullable=False, index=True)
+    invited_name = Column(String, nullable=True)
+    role = Column(String, nullable=False, default="data_scientist")
+    invited_by_user_id = Column(String, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    token_hash = Column(String, unique=True, nullable=False, index=True)
+    status = Column(String, nullable=False, default="pending")  # pending, accepted, revoked, expired
+    expires_at = Column(DateTime, nullable=False)
+    accepted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now)
+
+    org = relationship("Organization")
+
+
 # ============================================================
 # SAAS PLANS, SUBSCRIPTIONS & USAGE METERING (Task 3.2)
 # ============================================================

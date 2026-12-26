@@ -42,9 +42,17 @@ class TokenResponse(BaseModel):
 
 
 class OrgInviteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     email: EmailStr
-    name: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=200)
     role: str = Field(default="data_scientist", pattern="^(admin|data_scientist|analyst|viewer)$")
+    expires_in_hours: int = Field(default=72, ge=1, le=336)
+
+
+class OrgInviteAcceptRequest(BaseModel):
+    token: str = Field(..., min_length=10, max_length=512)
+    name: Optional[str] = Field(default=None, max_length=200)
     password: Optional[str] = Field(default=None, min_length=8)
 
 
