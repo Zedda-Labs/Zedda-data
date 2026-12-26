@@ -26,7 +26,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.compose import ColumnTransformer
 from sklearn.preprocessing import StandardScaler, LabelEncoder, OneHotEncoder
 from sklearn.impute import SimpleImputer
-from sklearn.model_selection import train_test_split, cross_val_score, StratifiedKFold, KFold
+from sklearn.model_selection import train_test_split, cross_val_score, cross_val_predict, StratifiedKFold, KFold
 from sklearn.metrics import (
     accuracy_score, f1_score, precision_score, recall_score,
     roc_auc_score, average_precision_score,
@@ -415,9 +415,11 @@ def run_automl(
         if len(df_model) < 5:
             raise ValueError("Target column has fewer than 5 valid numeric values for regression")
 
+    sampled_from_rows = int(len(df_model))
     MAX_MODEL_ROWS = 10000
-    if len(df_model) > MAX_MODEL_ROWS:
-        logger.info(f"Dataset has {len(df_model)} rows — sampling {MAX_MODEL_ROWS} rows for memory-safe AutoML.")
+    was_sampled = sampled_from_rows > MAX_MODEL_ROWS
+    if was_sampled:
+        logger.info(f"Dataset has {sampled_from_rows} rows — sampling {MAX_MODEL_ROWS} rows for memory-safe AutoML.")
         stratify_arr = None
         if problem_type == "classification" and y is not None:
             min_cnt = int(y.value_counts().min())
@@ -431,6 +433,7 @@ def run_automl(
             y = pd.Series(le_target.transform(df_model[target_column].astype(str)), index=df_model.index)
         elif problem_type == "regression":
             y = pd.to_numeric(df_model[target_column], errors="coerce").astype(float)
+    sampled_rows = int(len(df_model))
 
     if is_clustering:
         X_train, X_test, y_train, y_test = X, X.iloc[:0], None, None
@@ -515,6 +518,9 @@ def run_automl(
         "evalSplitBytes": eval_split_bytes,
         "featureNumericalCols": numeric_cols,
         "featureCategoricalCols": categorical_cols,
+        "wasSampled": was_sampled,
+        "sampledFromRows": sampled_from_rows,
+        "sampledRows": sampled_rows,
     }
 
 
@@ -684,11 +690,13 @@ def _evaluate_classifier(
         pipeline.fit(X_train, y_train)
         fit_time_ms = (time.time() - t0) * 1000
 
-        y_pred_train = pipeline.predict(X_train)
         if is_binary and threshold is not None and hasattr(pipeline, "predict_proba"):
+            proba_train = pipeline.predict_proba(X_train)[:, 1]
+            y_pred_train = (proba_train >= float(threshold)).astype(int)
             proba_test = pipeline.predict_proba(X_test)[:, 1]
             y_pred_test = (proba_test >= float(threshold)).astype(int)
         else:
+            y_pred_train = pipeline.predict(X_train)
             y_pred_test = pipeline.predict(X_test)
 
         train_acc = accuracy_score(y_train, y_pred_train)
@@ -714,9 +722,21 @@ def _evaluate_classifier(
         if n_splits >= 2:
             try:
                 skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
-                cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
-                cv_mean = float(cv_scores.mean())
-                cv_std = float(cv_scores.std())
+                if is_binary and threshold is not None and hasattr(pipeline, "predict_proba"):
+                    oof_proba = cross_val_predict(
+                        clone(pipeline), X_train, y_train, cv=skf, method="predict_proba", n_jobs=1
+                    )[:, 1]
+                    oof_preds = (oof_proba >= float(threshold)).astype(int)
+                    cv_mean = float(accuracy_score(y_train, oof_preds))
+                    fold_accs = [
+                        float(accuracy_score(y_train.iloc[val_idx], oof_preds[val_idx]))
+                        for _, val_idx in skf.split(X_train, y_train)
+                    ]
+                    cv_std = float(np.std(fold_accs)) if fold_accs else 0.0
+                else:
+                    cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
+                    cv_mean = float(cv_scores.mean())
+                    cv_std = float(cv_scores.std())
             except Exception:
                 cv_mean, cv_std = float(test_acc), 0.0
         else:

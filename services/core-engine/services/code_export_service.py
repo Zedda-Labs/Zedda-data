@@ -10,7 +10,7 @@ in any Jupyter Notebook or Python environment without AutoSage.
 import ntpath
 import posixpath
 import re
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 from datetime import datetime, timezone
 
 
@@ -65,8 +65,8 @@ def generate_python_script(
     safe_cat_cols = [str(c) for c in (categorical_cols or [])]
     safe_feat_cols = [str(c) for c in (feature_columns or [])]
 
-    cleaning_code = _generate_cleaning_code(cleaning_steps)
-    feature_code = _generate_feature_code(feature_steps)
+    pre_cleaning_code, post_cleaning_code = _generate_cleaning_code(cleaning_steps)
+    pre_feature_code, post_feature_code = _generate_feature_code(feature_steps)
     model_code = _generate_model_code(
         best_model_name, problem_type, safe_num_cols, safe_cat_cols
     )
@@ -124,70 +124,83 @@ print("\\nFirst 5 rows:")
 print(df.head())
 
 # ============================================================
-# STEP 2: DATA CLEANING
+# STEP 2: ROW-LOCAL DATA CLEANING (NO LEAKAGE)
 # ============================================================
 
-print("\\nApplying cleaning steps...")
+print("\\nApplying row-local cleaning steps...")
 df_clean = df.copy()
 
-{cleaning_code}
+{pre_cleaning_code}
 
 print(f"After cleaning: {{df_clean.shape[0]:,}} rows × {{df_clean.shape[1]}} columns")
 
 # ============================================================
-# STEP 3: FEATURE ENGINEERING
+# STEP 3: ROW-LOCAL FEATURE ENGINEERING (NO LEAKAGE)
 # ============================================================
 
-print("\\nApplying feature engineering...")
+print("\\nApplying row-local feature engineering...")
 df_features = df_clean.copy()
 
-{feature_code}
+{pre_feature_code}
 
 # ============================================================
-# STEP 4: PREPARE FEATURES & TARGET
+# STEP 4: PREPARE SPLIT DATAFRAME & TARGET
 # ============================================================
 
 TARGET_COLUMN = {str(target_column)!r}
 FEATURE_COLUMNS = {safe_feat_cols!r}
 PROBLEM_TYPE = {str(problem_type)!r}
 
-if PROBLEM_TYPE != "clustering" and TARGET_COLUMN:
-    df_features = df_features.dropna(subset=[TARGET_COLUMN])
-
-available_features = [c for c in FEATURE_COLUMNS if c in df_features.columns and c != TARGET_COLUMN]
-X = df_features[available_features].copy()
-y = df_features[TARGET_COLUMN].copy() if (PROBLEM_TYPE != "clustering" and TARGET_COLUMN) else None
-
-# Encode target for classification
 label_encoder = None
-if PROBLEM_TYPE == "classification" and y is not None:
-    label_encoder = LabelEncoder()
-    y = pd.Series(label_encoder.fit_transform(y.astype(str)), index=df_features.index)
-    print(f"\\nTarget classes: {{label_encoder.classes_.tolist()}}")
-elif PROBLEM_TYPE == "regression" and y is not None:
-    y = pd.to_numeric(y, errors="coerce")
-    valid_mask = y.notna()
-    X = X.loc[valid_mask].copy()
-    y = y.loc[valid_mask].astype(float)
+if PROBLEM_TYPE != "clustering" and TARGET_COLUMN:
+    df_features = df_features.dropna(subset=[TARGET_COLUMN]).copy()
+    if PROBLEM_TYPE == "classification":
+        label_encoder = LabelEncoder()
+        df_features["__autosage_target__"] = label_encoder.fit_transform(df_features[TARGET_COLUMN].astype(str))
+        print(f"\\nTarget classes: {{label_encoder.classes_.tolist()}}")
+    elif PROBLEM_TYPE == "regression":
+        y_num = pd.to_numeric(df_features[TARGET_COLUMN], errors="coerce")
+        valid_mask = y_num.notna()
+        df_features = df_features.loc[valid_mask].copy()
+        df_features["__autosage_target__"] = y_num.loc[valid_mask].astype(float)
 
 # ============================================================
-# STEP 5: TRAIN / TEST SPLIT
+# STEP 5: TRAIN / TEST SPLIT (BEFORE DISTRIBUTIONAL TRANSFORMS)
 # ============================================================
 
 if PROBLEM_TYPE == "clustering":
-    X_train, X_test, y_train, y_test = X, X.copy(), None, None
-    print(f"\\nClustering dataset: {{len(X_train):,}} samples")
+    df_train, df_test = df_features.copy(), df_features.copy()
+    print(f"\\nClustering dataset: {{len(df_train):,}} samples")
 else:
     stratify_y = None
-    if PROBLEM_TYPE == "classification" and y is not None and y.value_counts().min() >= 2:
-        stratify_y = y
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y,
+    if PROBLEM_TYPE == "classification" and df_features["__autosage_target__"].value_counts().min() >= 2:
+        stratify_y = df_features["__autosage_target__"]
+    df_train, df_test = train_test_split(
+        df_features,
         test_size=0.2,
         random_state=42,
         stratify=stratify_y,
     )
-    print(f"\\nTrain: {{len(X_train):,}} samples | Test: {{len(X_test):,}} samples")
+    print(f"\\nTrain: {{len(df_train):,}} samples | Test: {{len(df_test):,}} samples")
+
+# ============================================================
+# STEP 5B: DISTRIBUTIONAL CLEANING & FEATURES (FITTED ON TRAIN ONLY)
+# ============================================================
+# Statistics (mean, median, mode, IQR, std, label maps, bins, group aggregates)
+# are computed strictly on df_train and applied cleanly to df_test — zero leakage.
+
+{post_cleaning_code}
+
+{post_feature_code}
+
+available_features = [c for c in FEATURE_COLUMNS if c in df_train.columns and c != TARGET_COLUMN]
+X_train = df_train[available_features].copy()
+X_test = df_test[available_features].copy()
+if PROBLEM_TYPE == "clustering":
+    y_train, y_test = None, None
+else:
+    y_train = df_train["__autosage_target__"].copy()
+    y_test = df_test["__autosage_target__"].copy()
 
 # ============================================================
 # STEP 6: BUILD PIPELINE (ZERO DATA LEAKAGE)
@@ -198,8 +211,8 @@ else:
 NUMERIC_COLS = {safe_num_cols!r}
 CATEGORICAL_COLS = {safe_cat_cols!r}
 
-available_num = [c for c in NUMERIC_COLS if c in X.columns]
-available_cat = [c for c in CATEGORICAL_COLS if c in X.columns]
+available_num = [c for c in NUMERIC_COLS if c in X_train.columns]
+available_cat = [c for c in CATEGORICAL_COLS if c in X_train.columns]
 
 transformers = []
 if available_num:
@@ -327,117 +340,297 @@ def _generate_loader(filename: str, file_format: str) -> str:
     return f"df = pd.read_csv({lit})  # Adjust as needed"
 
 
-def _generate_cleaning_code(steps: List[Dict[str, Any]]) -> str:
+def _sql_expr_to_pandas_code(expr_sql: str, df_var: str = "df_features") -> Optional[str]:
+    """Safely translate an AST-validated scalar SQL expression into pure pandas/numpy Python code."""
+    try:
+        from services import visual_sql_service
+        import sqlglot
+        from sqlglot import exp as sg_exp
+
+        validated_sql = visual_sql_service.validate_safe_expression(expr_sql)
+        parsed = sqlglot.parse_one(validated_sql, read="duckdb")
+    except Exception:
+        return None
+
+    def _emit(node) -> str:
+        if isinstance(node, sg_exp.Paren):
+            return f"({_emit(node.this)})"
+        if isinstance(node, sg_exp.Literal):
+            if node.is_string:
+                return repr(str(node.this))
+            try:
+                return repr(float(node.this)) if "." in str(node.this) else repr(int(node.this))
+            except Exception:
+                return repr(str(node.this))
+        if isinstance(node, sg_exp.Boolean):
+            return repr(bool(node.this))
+        if isinstance(node, sg_exp.Null):
+            return "np.nan"
+        if isinstance(node, sg_exp.Column):
+            return f"{df_var}[{str(node.name)!r}]"
+        if isinstance(node, sg_exp.Neg):
+            return f"(-({_emit(node.this)}))"
+        if isinstance(node, sg_exp.Add):
+            return f"({_emit(node.left)} + {_emit(node.right)})"
+        if isinstance(node, sg_exp.Sub):
+            return f"({_emit(node.left)} - {_emit(node.right)})"
+        if isinstance(node, sg_exp.Mul):
+            return f"({_emit(node.left)} * {_emit(node.right)})"
+        if isinstance(node, sg_exp.Div):
+            return f"({_emit(node.left)} / ({_emit(node.right)}).replace(0, np.nan) if hasattr({_emit(node.right)}, 'replace') else ({_emit(node.left)} / np.where({_emit(node.right)} != 0, {_emit(node.right)}, np.nan)))"
+        if isinstance(node, sg_exp.GT):
+            return f"({_emit(node.left)} > {_emit(node.right)})"
+        if isinstance(node, sg_exp.GTE):
+            return f"({_emit(node.left)} >= {_emit(node.right)})"
+        if isinstance(node, sg_exp.LT):
+            return f"({_emit(node.left)} < {_emit(node.right)})"
+        if isinstance(node, sg_exp.LTE):
+            return f"({_emit(node.left)} <= {_emit(node.right)})"
+        if isinstance(node, sg_exp.EQ):
+            return f"({_emit(node.left)} == {_emit(node.right)})"
+        if isinstance(node, sg_exp.NEQ):
+            return f"({_emit(node.left)} != {_emit(node.right)})"
+        if isinstance(node, sg_exp.Abs):
+            return f"np.abs(pd.to_numeric({_emit(node.this)}, errors='coerce'))"
+        if isinstance(node, sg_exp.Sqrt):
+            return f"np.sqrt(np.clip(pd.to_numeric({_emit(node.this)}, errors='coerce'), 0, None))"
+        if isinstance(node, sg_exp.Ln):
+            return f"np.log(pd.to_numeric({_emit(node.this)}, errors='coerce'))"
+        if isinstance(node, sg_exp.Exp):
+            return f"np.exp(pd.to_numeric({_emit(node.this)}, errors='coerce'))"
+        if isinstance(node, sg_exp.Lower):
+            return f"({df_var}[{str(node.this.name)!r}].astype(str).str.lower())" if isinstance(node.this, sg_exp.Column) else f"pd.Series({_emit(node.this)}).astype(str).str.lower()"
+        if isinstance(node, sg_exp.Upper):
+            return f"({df_var}[{str(node.this.name)!r}].astype(str).str.upper())" if isinstance(node.this, sg_exp.Column) else f"pd.Series({_emit(node.this)}).astype(str).str.upper()"
+        if isinstance(node, sg_exp.Pow):
+            return f"(pd.to_numeric({_emit(node.this)}, errors='coerce') ** {_emit(node.expression)})"
+        if isinstance(node, sg_exp.Coalesce):
+            parts = [_emit(a) for a in ([node.this] + list(node.expressions or []))]
+            acc = parts[0]
+            for nxt in parts[1:]:
+                acc = f"pd.Series({acc}).fillna({nxt})"
+            return acc
+        raise ValueError(f"Unsupported SQL AST node in code export: {type(node).__name__}")
+
+    try:
+        return _emit(parsed)
+    except Exception:
+        return None
+
+
+def _generate_cleaning_code(steps: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """Generate (pre_split_cleaning_code, post_split_cleaning_code) avoiding data leakage."""
     if not steps:
-        return "# No cleaning steps applied."
-    lines = []
+        return "# No cleaning steps applied.", "# No post-split cleaning steps."
+    pre_lines: List[str] = []
+    post_lines: List[str] = []
     for step in steps:
         t = step.get("type", "")
         col = step.get("column")
         params = step.get("params", {})
 
         if t == "drop_column" and col:
-            lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean.drop(columns=[{col!r}])')
+            pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean.drop(columns=[{col!r}])')
         elif t == "drop_row" and col:
             cond = params.get("condition", "isnull")
             val = params.get("value")
             if cond == "isnull" or val is None:
-                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
             elif cond == "eq":
-                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] != {val!r}]')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] != {val!r}]')
+            elif cond == "neq":
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] == {val!r}]')
+            elif cond == "gt":
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] <= {val!r}]')
+            elif cond == "lt":
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}] >= {val!r}]')
         elif t == "fill_missing" and col:
             strategy = params.get("strategy", "mean")
             if strategy in ("mean", "median"):
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].fillna(df_clean[{col!r}].{strategy}())')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _fill_v = df_train[{col!r}].{strategy}()\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].fillna(_fill_v)\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].fillna(_fill_v)'
+                )
             elif strategy == "mode":
-                lines.append(f'if {col!r} in df_clean.columns and not df_clean[{col!r}].dropna().empty: df_clean[{col!r}] = df_clean[{col!r}].fillna(df_clean[{col!r}].dropna().mode().iloc[0])')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns and not df_train[{col!r}].dropna().empty:\n'
+                    f'    _fill_v = df_train[{col!r}].dropna().mode().iloc[0]\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].fillna(_fill_v)\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].fillna(_fill_v)'
+                )
             elif strategy == "ffill":
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].ffill()')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].ffill()\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].ffill()'
+                )
             elif strategy == "bfill":
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].bfill()')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].bfill()\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].bfill()'
+                )
             elif strategy == "constant":
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].fillna({params.get("value", 0)!r})')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].fillna({params.get("value", 0)!r})')
         elif t == "drop_missing":
             if col:
-                lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean = df_clean[df_clean[{col!r}].notna()]')
             else:
-                lines.append("df_clean = df_clean.dropna()")
+                pre_lines.append("df_clean = df_clean.dropna()")
         elif t == "remove_duplicates":
-            lines.append("df_clean = df_clean.drop_duplicates()")
+            pre_lines.append("df_clean = df_clean.drop_duplicates()")
         elif t == "convert_type" and col:
             nt = str(params.get("new_type", "float")).lower()
             if nt in ("float", "int", "integer"):
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_numeric(df_clean[{col!r}], errors="coerce")')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_numeric(df_clean[{col!r}], errors="coerce")')
             elif nt in ("str", "string"):
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str)')
+                pre_lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str)')
         elif t == "parse_datetime" and col:
-            lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_datetime(df_clean[{col!r}], errors="coerce")')
+            pre_lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = pd.to_datetime(df_clean[{col!r}], errors="coerce")')
         elif t == "encode_categorical" and col:
             method = params.get("method", "label")
             if method == "one_hot":
-                lines.append(f'if {col!r} in df_clean.columns: df_clean = pd.get_dummies(df_clean, columns=[{col!r}])')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _ohe_cols = list(pd.get_dummies(df_train[{col!r}], prefix={col!r}).columns)\n'
+                    f'    df_train = pd.get_dummies(df_train, columns=[{col!r}])\n'
+                    f'    df_test = pd.get_dummies(df_test, columns=[{col!r}]).reindex(columns=df_train.columns, fill_value=0)'
+                )
             else:
-                lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype("category").cat.codes.replace(-1, np.nan)')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _cats = sorted(df_train[{col!r}].dropna().astype(str).unique().tolist())\n'
+                    f'    _cat_map = {{v: i for i, v in enumerate(_cats)}}\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].astype(str).map(_cat_map)\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].astype(str).map(_cat_map)'
+                )
         elif t == "scale_numeric" and col:
             method = params.get("method", "standard")
             if method == "minmax":
-                lines.append(f'if {col!r} in df_clean.columns: _s = pd.to_numeric(df_clean[{col!r}], errors="coerce"); df_clean[{col!r}] = (_s - _s.min()) / (_s.max() - _s.min() + 1e-9)')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _tr_s = pd.to_numeric(df_train[{col!r}], errors="coerce")\n'
+                    f'    _te_s = pd.to_numeric(df_test[{col!r}], errors="coerce")\n'
+                    f'    _mn, _mx = _tr_s.min(), _tr_s.max()\n'
+                    f'    df_train[{col!r}] = (_tr_s - _mn) / (_mx - _mn + 1e-9)\n'
+                    f'    df_test[{col!r}] = (_te_s - _mn) / (_mx - _mn + 1e-9)'
+                )
             else:
-                lines.append(f'if {col!r} in df_clean.columns: _s = pd.to_numeric(df_clean[{col!r}], errors="coerce"); df_clean[{col!r}] = (_s - _s.mean()) / (_s.std() + 1e-9)')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _tr_s = pd.to_numeric(df_train[{col!r}], errors="coerce")\n'
+                    f'    _te_s = pd.to_numeric(df_test[{col!r}], errors="coerce")\n'
+                    f'    _mu, _sd = _tr_s.mean(), _tr_s.std()\n'
+                    f'    df_train[{col!r}] = (_tr_s - _mu) / (_sd + 1e-9)\n'
+                    f'    df_test[{col!r}] = (_te_s - _mu) / (_sd + 1e-9)'
+                )
         elif t == "normalize_text" and col:
-            lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str).str.strip().str.lower()')
+            pre_lines.append(f'if {col!r} in df_clean.columns: df_clean[{col!r}] = df_clean[{col!r}].astype(str).str.strip().str.lower()')
+        elif t == "fix_invalid" and col:
+            invalid_values = params.get("invalid_values", ["", "NA", "N/A", "null", "NULL", "None", "?", "nan"])
+            pre_lines.append(
+                f'if {col!r} in df_clean.columns:\n'
+                f'    _inv = set({[str(v) for v in invalid_values]!r})\n'
+                f'    df_clean[{col!r}] = df_clean[{col!r}].mask(df_clean[{col!r}].astype(str).isin(_inv), np.nan)'
+            )
         elif t == "clip_outliers" and col:
             method = params.get("method", "iqr")
             if method == "iqr":
-                lines.append(f'if {col!r} in df_clean.columns: q1, q3 = df_clean[{col!r}].quantile(0.25), df_clean[{col!r}].quantile(0.75); iqr = q3 - q1; df_clean[{col!r}] = df_clean[{col!r}].clip(q1 - 1.5*iqr, q3 + 1.5*iqr)')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _q1, _q3 = df_train[{col!r}].quantile(0.25), df_train[{col!r}].quantile(0.75)\n'
+                    f'    _iqr = _q3 - _q1\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].clip(_q1 - 1.5 * _iqr, _q3 + 1.5 * _iqr)\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].clip(_q1 - 1.5 * _iqr, _q3 + 1.5 * _iqr)'
+                )
             elif method == "zscore":
-                lines.append(f'if {col!r} in df_clean.columns: _m, _st = df_clean[{col!r}].mean(), df_clean[{col!r}].std(); df_clean[{col!r}] = df_clean[{col!r}].clip(_m - 3*_st, _m + 3*_st)')
+                post_lines.append(
+                    f'if {col!r} in df_train.columns:\n'
+                    f'    _m, _st = df_train[{col!r}].mean(), df_train[{col!r}].std()\n'
+                    f'    df_train[{col!r}] = df_train[{col!r}].clip(_m - 3 * _st, _m + 3 * _st)\n'
+                    f'    df_test[{col!r}] = df_test[{col!r}].clip(_m - 3 * _st, _m + 3 * _st)'
+                )
 
-    return "\n".join(lines) if lines else "# No cleaning steps applied."
+    return (
+        "\n".join(pre_lines) if pre_lines else "# No pre-split cleaning steps applied.",
+        "\n".join(post_lines) if post_lines else "# No post-split cleaning steps applied.",
+    )
 
 
-def _generate_feature_code(steps: List[Dict[str, Any]]) -> str:
+def _generate_feature_code(steps: List[Dict[str, Any]]) -> Tuple[str, str]:
+    """Generate (pre_split_feature_code, post_split_feature_code) avoiding target/distribution leakage."""
     if not steps:
-        return "# No feature engineering steps applied."
-    lines = []
+        return "# No feature engineering steps applied.", "# No post-split feature engineering steps."
+    pre_lines: List[str] = []
+    post_lines: List[str] = []
     for step in steps:
         op = step.get("op", "")
-        src = step.get("sourceColumns", [])
-        out = step.get("outputColumn", "")
-        params = step.get("params", {})
+        src = step.get("sourceColumns") or step.get("source_columns") or []
+        out = step.get("outputColumn") or step.get("output_column") or (f"{src[0]}_{op}" if src else "custom_feature")
+        params = step.get("params") or {}
 
-        if op == "log_transform" and src:
-            lines.append(f'df_features[{out!r}] = np.log1p(pd.to_numeric(df_features[{src[0]!r}], errors="coerce").clip(lower=0))')
+        if op == "sql_expression":
+            expr_sql = str(params.get("expression") or "").strip()
+            pandas_expr = _sql_expr_to_pandas_code(expr_sql, df_var="df_features")
+            if pandas_expr:
+                pre_lines.append(f"df_features[{out!r}] = {pandas_expr}")
+            else:
+                pre_lines.append(f"# Skipped unsupported sql_expression for {out!r}")
+        elif op == "log_transform" and src:
+            pre_lines.append(f'df_features[{out!r}] = np.log1p(pd.to_numeric(df_features[{src[0]!r}], errors="coerce").clip(lower=0))')
         elif op == "interaction" and len(src) >= 2:
-            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] * df_features[{src[1]!r}]')
+            pre_lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] * df_features[{src[1]!r}]')
         elif op == "ratio" and len(src) >= 2:
-            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] / df_features[{src[1]!r}].replace(0, np.nan)')
+            pre_lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] / df_features[{src[1]!r}].replace(0, np.nan)')
         elif op == "difference" and len(src) >= 2:
-            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] - df_features[{src[1]!r}]')
+            pre_lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}] - df_features[{src[1]!r}]')
         elif op == "polynomial" and src:
             deg = int(params.get("degree", 2))
             for d in range(2, deg + 1):
                 col_out = out if (deg == 2 and out) else f"{src[0]}_pow{d}"
-                lines.append(f'df_features[{col_out!r}] = pd.to_numeric(df_features[{src[0]!r}], errors="coerce") ** {d}')
+                pre_lines.append(f'df_features[{col_out!r}] = pd.to_numeric(df_features[{src[0]!r}], errors="coerce") ** {d}')
         elif op == "aggregate" and len(src) >= 2:
-            func = params.get("func", "mean")
-            lines.append(f'df_features[{out!r}] = df_features.groupby({src[0]!r})[{src[1]!r}].transform({func!r})')
+            func = str(params.get("func", "mean")).lower()
+            post_lines.append(
+                f'_agg_map = df_train.groupby({src[0]!r})[{src[1]!r}].agg({func!r}).to_dict()\n'
+                f'df_train[{out!r}] = df_train[{src[0]!r}].map(_agg_map)\n'
+                f'df_test[{out!r}] = df_test[{src[0]!r}].map(_agg_map)'
+            )
         elif op == "bin_numeric" and src:
-            n_bins = int(params.get("n_bins", 5))
-            lines.append(f'df_features[{out!r}] = pd.cut(pd.to_numeric(df_features[{src[0]!r}], errors="coerce"), bins={n_bins}, labels=False, duplicates="drop")')
+            n_bins = max(2, int(params.get("n_bins", 5)))
+            post_lines.append(
+                f'_tr_num = pd.to_numeric(df_train[{src[0]!r}], errors="coerce").dropna()\n'
+                f'if not _tr_num.empty and _tr_num.max() > _tr_num.min():\n'
+                f'    _edges = np.linspace(float(_tr_num.min()), float(_tr_num.max()), {n_bins + 1})\n'
+                f'    df_train[{out!r}] = pd.cut(pd.to_numeric(df_train[{src[0]!r}], errors="coerce"), bins=_edges, labels=False, include_lowest=True)\n'
+                f'    df_test[{out!r}] = pd.cut(pd.to_numeric(df_test[{src[0]!r}], errors="coerce"), bins=_edges, labels=False, include_lowest=True)'
+            )
         elif op == "label_encode" and src:
-            lines.append(f'df_features[{out!r}] = df_features[{src[0]!r}].astype("category").cat.codes.replace(-1, np.nan)')
+            post_lines.append(
+                f'_cats = sorted(df_train[{src[0]!r}].dropna().astype(str).unique().tolist())\n'
+                f'_cat_map = {{v: i for i, v in enumerate(_cats)}}\n'
+                f'df_train[{out!r}] = df_train[{src[0]!r}].astype(str).map(_cat_map)\n'
+                f'df_test[{out!r}] = df_test[{src[0]!r}].astype(str).map(_cat_map)'
+            )
         elif op == "one_hot_encode" and src:
-            lines.append(f'df_features = pd.get_dummies(df_features, columns=[{src[0]!r}])')
+            post_lines.append(
+                f'df_train = pd.get_dummies(df_train, columns=[{src[0]!r}])\n'
+                f'df_test = pd.get_dummies(df_test, columns=[{src[0]!r}]).reindex(columns=df_train.columns, fill_value=0)'
+            )
         elif op == "extract_date_parts" and src:
-            lines.append(f'_dt = pd.to_datetime(df_features[{src[0]!r}], errors="coerce")')
-            lines.append(f'df_features[{f"{src[0]}_year"!r}] = _dt.dt.year')
-            lines.append(f'df_features[{f"{src[0]}_month"!r}] = _dt.dt.month')
-            lines.append(f'df_features[{f"{src[0]}_day"!r}] = _dt.dt.day')
-            lines.append(f'df_features[{f"{src[0]}_dayofweek"!r}] = _dt.dt.dayofweek')
-            lines.append(f'df_features[{f"{src[0]}_hour"!r}] = _dt.dt.hour')
+            pre_lines.append(f'_dt = pd.to_datetime(df_features[{src[0]!r}], errors="coerce")')
+            pre_lines.append(f'df_features[{f"{src[0]}_year"!r}] = _dt.dt.year')
+            pre_lines.append(f'df_features[{f"{src[0]}_month"!r}] = _dt.dt.month')
+            pre_lines.append(f'df_features[{f"{src[0]}_day"!r}] = _dt.dt.day')
+            pre_lines.append(f'df_features[{f"{src[0]}_dayofweek"!r}] = _dt.dt.dayofweek')
+            pre_lines.append(f'df_features[{f"{src[0]}_hour"!r}] = _dt.dt.hour')
 
-    return "\n".join(lines) if lines else "# No feature engineering steps applied."
+    return (
+        "\n".join(pre_lines) if pre_lines else "# No pre-split feature engineering steps applied.",
+        "\n".join(post_lines) if post_lines else "# No post-split feature engineering steps applied.",
+    )
 
 
 def _generate_model_code(
