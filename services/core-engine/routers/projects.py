@@ -404,6 +404,7 @@ async def delete_project(
     dep_ids = [d.id for d in deps]
 
     from models.orm_models import (
+        AlertChannel,
         RegisteredModel,
         ModelVersion,
         GovernanceAuditLog,
@@ -416,13 +417,18 @@ async def delete_project(
         ScheduledJob,
     )
 
-    # Delete stored blobs best-effort before/during DB deletion
+    # Collect object storage keys to clean up ONLY AFTER the DB commit succeeds (BE-01)
+    blobs_to_delete: list[tuple[str, str]] = []
     for d in datasets:
         if d.storage_key:
-            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_DATASETS, d.storage_key)
+            blobs_to_delete.append((settings.S3_BUCKET_DATASETS, d.storage_key))
     for a in artifacts:
         if a.storage_key:
-            await asyncio.to_thread(s3.delete_file, settings.S3_BUCKET_MODELS, a.storage_key)
+            blobs_to_delete.append((settings.S3_BUCKET_MODELS, a.storage_key))
+        if a.onnx_storage_key:
+            blobs_to_delete.append((settings.S3_BUCKET_MODELS, a.onnx_storage_key))
+    for r in runs:
+        blobs_to_delete.append((settings.S3_BUCKET_MODELS, f"projects/{project_id}/models/{r.id}/eval_split.joblib"))
 
     if dep_ids:
         fb_result = await db.execute(select(PredictionFeedback).where(PredictionFeedback.deployment_id.in_(dep_ids)))
@@ -459,6 +465,9 @@ async def delete_project(
     sched_result = await db.execute(select(ScheduledJob).where(ScheduledJob.project_id == project_id))
     for item in sched_result.scalars().all():
         await db.delete(item)
+    alert_result = await db.execute(select(AlertChannel).where(AlertChannel.project_id == project_id))
+    for item in alert_result.scalars().all():
+        await db.delete(item)
     fv_result = await db.execute(select(OnlineFeatureView).where(OnlineFeatureView.project_id == project_id))
     fv_rows = fv_result.scalars().all()
     fv_ids = [fv.id for fv in fv_rows]
@@ -486,7 +495,14 @@ async def delete_project(
     await db.flush()
 
     await db.delete(project)
-    await db.flush()
+    await db.commit()
+
+    # Clean up object storage / local disk blobs strictly AFTER durable DB commit
+    for bucket, key in blobs_to_delete:
+        try:
+            await asyncio.to_thread(s3.delete_file, bucket, key)
+        except Exception:
+            pass
 
     for fid in fv_ids:
         await asyncio.to_thread(feature_store_service.purge_feature_view, fid)
