@@ -45,7 +45,7 @@ def upgrade() -> None:
             sa.Column("channel_type", sa.String(), nullable=True, server_default="slack"),
             sa.Column("encrypted_url", sa.Text(), nullable=False),
             sa.Column("events_json", sa.JSON(), nullable=True),
-            sa.Column("enabled", sa.Boolean(), nullable=True, server_default=sa.text("1")),
+            sa.Column("enabled", sa.Boolean(), nullable=True, server_default=sa.true()),
             sa.Column("last_triggered_at", sa.DateTime(), nullable=True),
             sa.Column("last_error", sa.Text(), nullable=True),
             sa.Column("created_at", sa.DateTime(), nullable=True),
