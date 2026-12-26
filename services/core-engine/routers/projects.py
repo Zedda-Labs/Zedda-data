@@ -170,9 +170,11 @@ async def get_project_detail(
                     "isBest": a.is_best,
                     "isOverfit": a.is_overfit,
                     "trainingHistory": a.training_history_json,
+                    "optunaParams": a.optuna_params_json,
                     "params": a.params_json or {},
                     "decisionThreshold": a.decision_threshold,
                     "labelMap": a.label_map_json,
+                    "mlflowRunId": a.mlflow_run_id,
                     "explainability": a.explainability_json,
                 }
                 for a in artifacts

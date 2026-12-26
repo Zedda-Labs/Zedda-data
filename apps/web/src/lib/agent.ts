@@ -858,7 +858,7 @@ export function generateMonitorInsights(
     );
   }
 
-  const latest = driftReports[driftReports.length - 1];
+  const latest = driftReports[0];
   if (latest) {
     if (latest.driftDetected) {
       insights.push(
@@ -1056,13 +1056,14 @@ export function answerQuestion(
 
   if (q.includes("drift")) {
     if (project.driftReports.length === 0) return "No drift reports yet. Run the Monitor stage.";
-    const latest = project.driftReports[project.driftReports.length - 1];
+    const latest = project.driftReports[0];
     return `Latest drift report: score ${latest.overallDriftScore.toFixed(2)}, ${latest.driftDetected ? "drift detected" : "no drift"}. ${latest.recommendation}`;
   }
 
   if (q.includes("deploy")) {
     if (project.deployments.length === 0) return "No deployments yet. Visit the Deploy stage.";
-    return `${project.deployments.length} deployment(s). Latest: ${project.deployments[project.deployments.length - 1].modelName} v${project.deployments[project.deployments.length - 1].version}. Endpoint: ${project.deployments[project.deployments.length - 1].endpoint}`;
+    const latestDep = project.deployments[0];
+    return `${project.deployments.length} deployment(s). Latest: ${latestDep.modelName} v${latestDep.version}. Endpoint: ${latestDep.endpoint}`;
   }
 
   if (q.includes("next") || q.includes("what should i do")) {

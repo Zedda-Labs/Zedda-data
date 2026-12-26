@@ -251,7 +251,7 @@ export function DeployStage() {
               <p className="text-xs text-stone-400 mt-1">Deploy a model above to get a REST endpoint.</p>
             </div>
           ) : (
-            project.deployments.slice().reverse().map(d => (
+            project.deployments.map(d => (
               <div key={d.id} className="border border-stone-200 rounded-md p-3">
                 <div className="flex items-center gap-3">
                   <div className={`w-2 h-2 rounded-full ${d.status === "active" ? "bg-emerald-500" : "bg-stone-300"}`} />
@@ -409,7 +409,7 @@ export function DeployStage() {
           </div>
 
           {(() => {
-            const latestDep = backendDeps[backendDeps.length - 1];
+            const latestDep = backendDeps[0];
             const regName = project.registeredModels?.[0]?.name || "ChurnChampion";
             const featSample = (project.trainingRun?.featureColumns || []).slice(0, 4).reduce((acc, col) => {
               acc[col] = 0;
@@ -679,7 +679,7 @@ client.log_feedback(
             </div>
           ) : (
             <div className="divide-y divide-stone-100 max-h-96 overflow-y-auto">
-              {project.predictionLogs.slice().reverse().map(log => {
+              {project.predictionLogs.map(log => {
                 const existingFb = (project.feedbacks || []).find(f => f.predictionLogId === log.id);
                 return (
                   <div key={log.id} className="px-4 py-2.5 text-xs space-y-1.5">

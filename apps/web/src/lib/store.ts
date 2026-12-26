@@ -188,12 +188,14 @@ function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId 
       trainScore: m.trainScore ?? m.train_score ?? 0,
       testScore: m.testScore ?? m.test_score ?? 0,
       fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
-      params: {},
+      params: m.params || m.params_json || {},
       isBest: Boolean(m.isBest ?? m.is_best),
       isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
       isUnderfit: false,
       trainingHistory: m.trainingHistory || m.training_history || undefined,
       optunaParams: m.optunaParams || m.optuna_params || undefined,
+      decisionThreshold: m.decisionThreshold ?? m.decision_threshold ?? null,
+      labelMap: m.labelMap || m.label_map || m.label_map_json || null,
       mlflowRunId: m.mlflowRunId || m.mlflow_run_id || undefined,
       modelKey: m.id,
     })),
@@ -1931,8 +1933,8 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         backendDeployments: {
           ...state.backendDeployments,
           [pid]: [
-            ...(state.backendDeployments[pid] || []),
             { id: result.id, apiKey: result.api_key, version: result.version, curlExample: result.curl_example },
+            ...(state.backendDeployments[pid] || []),
           ],
         },
         projects: state.projects.map(p =>
@@ -1940,12 +1942,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
             ? {
                 ...p,
                 deployments: [
+                  deployment,
                   ...p.deployments.map(d =>
                     d.status === "active" && (d.stage || "production") === (result.stage || stage)
                       ? { ...d, status: "retired" as const }
                       : d
                   ),
-                  deployment,
                 ],
                 stages: p.stages.map(s => s.id === "deploy" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: p.currentStage === "deploy" ? "deploy" : p.currentStage,
@@ -2028,7 +2030,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       set(state => ({
         projects: state.projects.map(p => {
           if (p.id !== pid) return p;
-          const updatedLogs = [...p.predictionLogs, log].slice(-1000);
+          const updatedLogs = [log, ...p.predictionLogs].slice(0, 1000);
           const depLatencies = updatedLogs
             .filter(l => l.deploymentId === deploymentId)
             .map(l => l.latencyMs);
@@ -2175,7 +2177,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
           p.id === pid
             ? {
                 ...p,
-                driftReports: [...p.driftReports, report],
+                driftReports: [report, ...p.driftReports],
                 stages: p.stages.map(s => s.id === "monitor" ? { ...s, status: "completed", completedAt: now() } : s),
                 currentStage: "evolve",
                 updatedAt: now(),

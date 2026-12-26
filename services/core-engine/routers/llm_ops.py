@@ -991,7 +991,7 @@ def _build_studio_system_prompt(context: Any) -> str:
         )
     drifts = ctx.get("driftReports") or []
     if drifts:
-        latest = drifts[-1]
+        latest = drifts[0]
         lines.append(
             f"LATEST DRIFT: score={latest.get('overallDriftScore')}, detected={latest.get('driftDetected')}"
         )
