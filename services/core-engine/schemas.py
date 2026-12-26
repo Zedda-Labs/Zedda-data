@@ -927,6 +927,7 @@ class StudioChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     question: str = Field(..., min_length=1, max_length=4000)
+    project_id: Optional[str] = None
     context: StudioChatContext = Field(default_factory=StudioChatContext)
     history: List[StudioChatHistoryItem] = Field(default_factory=list)
     provider: Optional[str] = None

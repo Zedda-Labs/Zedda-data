@@ -45,6 +45,8 @@ from services import (
 
 router = APIRouter(prefix="/api/v1/llm", tags=["LLM Ops, Cost & Security"])
 logger = logging.getLogger(__name__)
+_MAX_EVAL_UPLOAD_BYTES = 10 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def _month_start_utc() -> datetime:
@@ -69,27 +71,116 @@ async def _resolve_provider_credentials(
         ).scalar_one_or_none()
         if row and row.encrypted_api_key:
             return auth_service.decrypt_secret(row.encrypted_api_key), row.base_url
-
-    # Fallback to unscoped key or settings env vars
-    unscoped = (
-        await db.execute(
-            select(OrgProviderKey)
-            .where(OrgProviderKey.org_id.is_(None))
-            .where(OrgProviderKey.provider == prov)
-            .where(OrgProviderKey.is_active.is_(True))
-        )
-    ).scalar_one_or_none()
-    if unscoped and unscoped.encrypted_api_key:
-        return auth_service.decrypt_secret(unscoped.encrypted_api_key), unscoped.base_url
+        # Authenticated tenant must NEVER fall back to unscoped (`org_id IS NULL`) keys.
+        # Platform environment fallback for org tenants is strictly opt-in.
+        if not settings.ALLOW_PLATFORM_LLM_KEY_FALLBACK:
+            return ("", settings.OLLAMA_BASE_URL if (prov == "ollama" and settings.ALLOW_LOCAL_OLLAMA and not settings.is_production) else None)
+    else:
+        if settings.is_production and not settings.ALLOW_PLATFORM_LLM_KEY_FALLBACK:
+            return ("", None)
+        if not settings.is_production:
+            unscoped = (
+                await db.execute(
+                    select(OrgProviderKey)
+                    .where(OrgProviderKey.org_id.is_(None))
+                    .where(OrgProviderKey.provider == prov)
+                    .where(OrgProviderKey.is_active.is_(True))
+                )
+            ).scalar_one_or_none()
+            if unscoped and unscoped.encrypted_api_key:
+                return auth_service.decrypt_secret(unscoped.encrypted_api_key), unscoped.base_url
+            if not settings.is_development and not settings.ALLOW_PLATFORM_LLM_KEY_FALLBACK:
+                return ("", None)
 
     env_keys = {
         "openai": (settings.OPENAI_API_KEY, settings.OPENAI_BASE_URL),
         "anthropic": (settings.ANTHROPIC_API_KEY, None),
         "gemini": (settings.GEMINI_API_KEY, None),
         "groq": (settings.GROQ_API_KEY, None),
-        "ollama": ("", settings.OLLAMA_BASE_URL),
+        "ollama": ("", settings.OLLAMA_BASE_URL if settings.ALLOW_LOCAL_OLLAMA else None),
     }
     return env_keys.get(prov, ("", None))
+
+
+async def _enforce_llm_budget_and_quota(
+    db: AsyncSession,
+    *,
+    org_id: Optional[str],
+    user: Optional[auth_service.AuthContext],
+    project_id: Optional[str],
+    project_tag: Optional[str],
+    provider: str,
+    model: str,
+    estimated_tokens: int = 1,
+    security_flags: Optional[Dict[str, Any]] = None,
+    prompt_preview: Optional[str] = None,
+) -> tuple[OrgLLMBudget, float]:
+    """Enforce monthly USD budget hard-cap and plan monthly `llm_tokens` quota uniformly."""
+    if org_id:
+        await quota_service.enforce_quota(
+            db, org_id, "llm_tokens", increment=float(max(1, estimated_tokens))
+        )
+
+    budget = await _get_or_init_budget(db, org_id)
+    spend = await _current_month_spend(db, org_id)
+    if budget.hard_cap_enabled and budget.monthly_budget_usd > 0 and spend >= budget.monthly_budget_usd:
+        log_entry = LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=project_id,
+            project_tag=project_tag,
+            user_id=user.id if user else None,
+            provider=provider,
+            model=model,
+            status="blocked_budget",
+            security_flags_json=security_flags,
+            prompt_preview=prompt_preview,
+            error_message=f"Monthly budget cap ${budget.monthly_budget_usd:.2f} exceeded (spent ${spend:.4f})",
+        )
+        db.add(log_entry)
+        await alert_service.dispatch_alerts(
+            db,
+            event="budget_cap",
+            title="LLM Monthly Budget Hard Cap Triggered",
+            message=f"Spend ${spend:.4f} reached hard cap ${budget.monthly_budget_usd:.2f}.",
+            org_id=org_id,
+            project_id=project_id,
+            metadata={"provider": provider, "model": model, "spend_usd": round(spend, 4)},
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "error": "llm_budget_exceeded",
+                "monthly_budget_usd": budget.monthly_budget_usd,
+                "current_spend_usd": round(spend, 6),
+                "message": "Monthly LLM budget hard cap reached.",
+            },
+        )
+    return budget, spend
+
+
+async def _validate_llm_write_scope(
+    db: AsyncSession,
+    project_id: Optional[str],
+    user: Optional[auth_service.AuthContext],
+    *,
+    require_write: bool = True,
+) -> Optional[str]:
+    org_id = user.org_id if user else None
+    if project_id:
+        project = await db.get(Project, project_id)
+        auth_service.enforce_project_access(project, user, require_write=require_write)
+        org_id = org_id or (project.org_id if project else None)
+    else:
+        if user is None and (settings.is_production or settings.REQUIRE_AUTH):
+            raise HTTPException(status_code=401, detail="Authentication required")
+        if user is not None:
+            if not user.org_id:
+                raise HTTPException(status_code=403, detail="User is not attached to an organization")
+            if require_write and (user.role or "viewer") == "viewer":
+                raise HTTPException(status_code=403, detail="Viewer role is read-only")
+    return org_id
 
 
 async def _get_or_init_budget(db: AsyncSession, org_id: Optional[str]) -> OrgLLMBudget:
@@ -321,43 +412,20 @@ async def llm_chat_completions(
             },
         )
 
-    # 2. Budget Hard-Cap Check
-    budget = await _get_or_init_budget(db, org_id)
-    spend = await _current_month_spend(db, org_id)
-    if budget.hard_cap_enabled and budget.monthly_budget_usd > 0 and spend >= budget.monthly_budget_usd:
-        log_entry = LLMRequestLog(
-            id=str(uuid.uuid4()),
-            org_id=org_id,
-            project_id=request.project_id,
-            project_tag=request.project_tag,
-            user_id=user.id if user else None,
-            provider=request.provider,
-            model=request.model,
-            status="blocked_budget",
-            security_flags_json=sec_flags,
-            prompt_preview=prompt_preview,
-            error_message=f"Monthly budget cap ${budget.monthly_budget_usd:.2f} exceeded (spent ${spend:.4f})",
-        )
-        db.add(log_entry)
-        await alert_service.dispatch_alerts(
-            db,
-            event="budget_cap",
-            title="LLM Monthly Budget Hard Cap Triggered",
-            message=f"Spend ${spend:.4f} reached hard cap ${budget.monthly_budget_usd:.2f}.",
-            org_id=org_id,
-            project_id=request.project_id,
-            metadata={"provider": request.provider, "model": request.model, "spend_usd": round(spend, 4)},
-        )
-        await db.commit()
-        raise HTTPException(
-            status_code=402,
-            detail={
-                "error": "llm_budget_exceeded",
-                "monthly_budget_usd": budget.monthly_budget_usd,
-                "current_spend_usd": round(spend, 6),
-                "message": "Monthly LLM budget hard cap reached.",
-            },
-        )
+    # 2. Budget Hard-Cap & Token Quota Check
+    est_tokens = max(1, sum(llm_gateway_service.estimate_tokens(m["content"]) for m in sanitized_msgs))
+    budget, spend = await _enforce_llm_budget_and_quota(
+        db,
+        org_id=org_id,
+        user=user,
+        project_id=request.project_id,
+        project_tag=request.project_tag,
+        provider=request.provider,
+        model=request.model,
+        estimated_tokens=est_tokens,
+        security_flags=sec_flags,
+        prompt_preview=prompt_preview,
+    )
 
     # 3. Route to Provider
     api_key, base_url = await _resolve_provider_credentials(db, org_id, request.provider)
@@ -587,15 +655,37 @@ async def get_llm_usage_by_tag(
 @router.post("/evals/run", response_model=dict)
 async def run_prompt_eval(
     request: LLMEvalRunRequest,
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Run batch Prompt & RAG evaluation across (prompt, expected_output, reference_context) cases."""
-    org_id = user.org_id if user else None
+    org_id = await _validate_llm_write_scope(db, request.project_id, user, require_write=True)
+    case_dicts = [c.model_dump() for c in request.cases]
+    est_tokens = max(
+        1,
+        sum(
+            llm_gateway_service.estimate_tokens(
+                f"{c.get('prompt') or ''} {c.get('reference_context') or ''} {c.get('actual_output') or ''}"
+            )
+            for c in case_dicts
+        ),
+    )
+    await _enforce_llm_budget_and_quota(
+        db,
+        org_id=org_id,
+        user=user,
+        project_id=request.project_id,
+        project_tag="llm-eval",
+        provider=request.provider,
+        model=request.model,
+        estimated_tokens=est_tokens,
+        prompt_preview=f"eval:{request.name[:200]}",
+    )
+
     api_key, base_url = await _resolve_provider_credentials(db, org_id, request.provider)
     try:
         eval_res = await llm_eval_service.evaluate_cases(
-            [c.model_dump() for c in request.cases],
+            case_dicts,
             provider=request.provider,
             model=request.model,
             api_key=api_key,
@@ -605,6 +695,11 @@ async def run_prompt_eval(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    total_tokens = int(eval_res.get("total_tokens", est_tokens))
+    total_pt = int(eval_res.get("total_prompt_tokens", 0))
+    total_ct = int(eval_res.get("total_completion_tokens", 0))
+    eval_cost = float(eval_res.get("total_cost_usd", 0.0))
 
     run = LLMEvalRun(
         id=str(uuid.uuid4()),
@@ -617,12 +712,32 @@ async def run_prompt_eval(
         exact_match_rate=eval_res["exact_match_rate"],
         avg_semantic_similarity=eval_res["avg_semantic_similarity"],
         p95_latency_ms=eval_res["p95_latency_ms"],
-        total_cost_usd=eval_res["total_cost_usd"],
+        total_cost_usd=eval_cost,
         status="completed",
         results_json=eval_res["results"],
         created_at=utc_now(),
     )
     db.add(run)
+    db.add(
+        LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=request.project_id,
+            project_tag="llm-eval",
+            user_id=user.id if user else None,
+            provider=request.provider,
+            model=request.model,
+            prompt_tokens=total_pt,
+            completion_tokens=total_ct,
+            total_tokens=total_tokens,
+            estimated_cost_usd=eval_cost,
+            latency_ms=float(eval_res.get("p95_latency_ms", 0.0)),
+            status="success",
+            prompt_preview=f"eval:{request.name[:240]}",
+        )
+    )
+    if total_tokens > 0:
+        await quota_service.record_usage(db, org_id, "llm_tokens", float(total_tokens), project_id=request.project_id)
     await db.flush()
 
     return {
@@ -635,6 +750,7 @@ async def run_prompt_eval(
         "avg_semantic_similarity": run.avg_semantic_similarity,
         "p95_latency_ms": run.p95_latency_ms,
         "total_cost_usd": run.total_cost_usd,
+        "total_tokens": total_tokens,
         "results": run.results_json,
         "created_at": run.created_at.isoformat(),
     }
@@ -648,37 +764,82 @@ async def upload_and_run_prompt_eval(
     provider: str = Form(default="openai"),
     model: str = Form(default="gpt-4o-mini"),
     use_gateway: bool = Form(default=False),
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload CSV or JSONL with columns (prompt, expected_output, reference_context[, actual_output]) and score batch."""
-    raw = (await file.read()).decode("utf-8", errors="ignore")
+    org_id = await _validate_llm_write_scope(db, project_id, user, require_write=True)
+
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_EVAL_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Evaluation upload exceeds maximum limit of {_MAX_EVAL_UPLOAD_BYTES // (1024 * 1024)} MB",
+            )
+        chunks.append(chunk)
+
+    raw_bytes = b"".join(chunks)
+    if org_id:
+        await quota_service.enforce_quota(db, org_id, "csv_size", file_size_bytes=len(raw_bytes))
+
+    raw = raw_bytes.decode("utf-8", errors="ignore")
     fname = (file.filename or "eval.csv").lower()
     cases: List[Dict[str, Any]] = []
-    if fname.endswith(".jsonl") or fname.endswith(".json"):
-        for line in raw.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            obj = json.loads(line)
-            if isinstance(obj, list):
-                cases.extend(obj)
-            else:
-                cases.append(obj)
-    else:
-        reader = csv.DictReader(io.StringIO(raw))
-        for row in reader:
-            cases.append({
-                "prompt": row.get("prompt", ""),
-                "expected_output": row.get("expected_output", ""),
-                "reference_context": row.get("reference_context"),
-                "actual_output": row.get("actual_output") if row.get("actual_output") else None,
-            })
+    try:
+        if fname.endswith(".jsonl") or fname.endswith(".json"):
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if isinstance(obj, list):
+                    cases.extend(obj)
+                else:
+                    cases.append(obj)
+        else:
+            reader = csv.DictReader(io.StringIO(raw))
+            for row in reader:
+                cases.append({
+                    "prompt": row.get("prompt", ""),
+                    "expected_output": row.get("expected_output", ""),
+                    "reference_context": row.get("reference_context"),
+                    "actual_output": row.get("actual_output") if row.get("actual_output") else None,
+                })
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"Invalid evaluation file format: {e}")
 
     if not cases:
         raise HTTPException(status_code=422, detail="No evaluation cases found in uploaded file")
 
-    org_id = user.org_id if user else None
+    est_tokens = max(
+        1,
+        sum(
+            llm_gateway_service.estimate_tokens(
+                f"{c.get('prompt') or ''} {c.get('reference_context') or ''} {c.get('actual_output') or ''}"
+            )
+            for c in cases
+        ),
+    )
+    await _enforce_llm_budget_and_quota(
+        db,
+        org_id=org_id,
+        user=user,
+        project_id=project_id,
+        project_tag="llm-eval",
+        provider=provider,
+        model=model,
+        estimated_tokens=est_tokens,
+        prompt_preview=f"eval_upload:{name[:200]}",
+    )
+
     api_key, base_url = await _resolve_provider_credentials(db, org_id, provider)
     try:
         eval_res = await llm_eval_service.evaluate_cases(
@@ -686,6 +847,11 @@ async def upload_and_run_prompt_eval(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    total_tokens = int(eval_res.get("total_tokens", est_tokens))
+    total_pt = int(eval_res.get("total_prompt_tokens", 0))
+    total_ct = int(eval_res.get("total_completion_tokens", 0))
+    eval_cost = float(eval_res.get("total_cost_usd", 0.0))
 
     run = LLMEvalRun(
         id=str(uuid.uuid4()),
@@ -698,12 +864,32 @@ async def upload_and_run_prompt_eval(
         exact_match_rate=eval_res["exact_match_rate"],
         avg_semantic_similarity=eval_res["avg_semantic_similarity"],
         p95_latency_ms=eval_res["p95_latency_ms"],
-        total_cost_usd=eval_res["total_cost_usd"],
+        total_cost_usd=eval_cost,
         status="completed",
         results_json=eval_res["results"],
         created_at=utc_now(),
     )
     db.add(run)
+    db.add(
+        LLMRequestLog(
+            id=str(uuid.uuid4()),
+            org_id=org_id,
+            project_id=project_id,
+            project_tag="llm-eval",
+            user_id=user.id if user else None,
+            provider=provider,
+            model=model,
+            prompt_tokens=total_pt,
+            completion_tokens=total_ct,
+            total_tokens=total_tokens,
+            estimated_cost_usd=eval_cost,
+            latency_ms=float(eval_res.get("p95_latency_ms", 0.0)),
+            status="success",
+            prompt_preview=f"eval_upload:{name[:240]}",
+        )
+    )
+    if total_tokens > 0:
+        await quota_service.record_usage(db, org_id, "llm_tokens", float(total_tokens), project_id=project_id)
     await db.flush()
     return {
         "id": run.id,
@@ -715,6 +901,7 @@ async def upload_and_run_prompt_eval(
         "avg_semantic_similarity": run.avg_semantic_similarity,
         "p95_latency_ms": run.p95_latency_ms,
         "total_cost_usd": run.total_cost_usd,
+        "total_tokens": total_tokens,
         "results": run.results_json,
         "created_at": run.created_at.isoformat(),
     }
@@ -812,7 +999,7 @@ def _build_studio_system_prompt(context: Any) -> str:
 @router.post("/studio-chat", response_model=dict)
 async def studio_cortex_chat(
     request: StudioChatRequest,
-    user: Optional[User] = Depends(auth_service.get_optional_user),
+    user: Optional[auth_service.AuthContext] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Unified FastAPI Cortex assistant endpoint replacing Next.js /api/chat so static builds run node-free."""

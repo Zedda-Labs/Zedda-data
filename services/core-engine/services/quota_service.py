@@ -261,3 +261,19 @@ async def enforce_quota(
                 },
             )
 
+    elif metric == "llm_tokens":
+        current = int(totals.get("llm_tokens", 0))
+        if current + int(increment) > int(plan.max_monthly_llm_tokens):
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "error": "quota_exceeded",
+                    "metric": "max_monthly_llm_tokens",
+                    "plan": plan.id,
+                    "limit": plan.max_monthly_llm_tokens,
+                    "current": current,
+                    "message": f"Monthly LLM token quota ({plan.max_monthly_llm_tokens}) reached on {plan.name}.",
+                    "upgrade_url": "/settings/billing",
+                },
+            )
+

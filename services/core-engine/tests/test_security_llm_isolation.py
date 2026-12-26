@@ -109,22 +109,22 @@ def test_llm_analytics_usage_and_evals_isolated_by_organization(isolated_env, mo
     assert client.get(f"/api/v1/llm/analytics?project_id={pid_a}").status_code == 401
     assert client.get(f"/api/v1/llm/evals?project_id={pid_a}").status_code == 401
 
-    # 2. Org A sees ONLY Org A data
+    # 2. Org A sees ONLY Org A data (chat completion + metered eval request)
     ana_a = client.get("/api/v1/llm/analytics", headers=hdr_a).json()
-    assert ana_a["summary"]["total_requests"] == 1
-    assert [l["project_tag"] for l in ana_a["recent_logs"]] == ["tag-alpha"]
+    assert ana_a["summary"]["total_requests"] == 2
+    assert set(l["project_tag"] for l in ana_a["recent_logs"]) == {"tag-alpha", "llm-eval"}
     assert "Secret Org B" not in str(ana_a)
 
     usage_a = client.get("/api/v1/llm/usage", headers=hdr_a).json()
-    assert [t["project_tag"] for t in usage_a["by_tag"]] == ["tag-alpha"]
+    assert set(t["project_tag"] for t in usage_a["by_tag"]) == {"tag-alpha", "llm-eval"}
 
     evals_a = client.get("/api/v1/llm/evals", headers=hdr_a).json()
     assert [e["name"] for e in evals_a] == ["OrgA Eval"]
 
     # 3. Org B sees ONLY Org B data and cannot pass Org A's project_id
     ana_b = client.get("/api/v1/llm/analytics", headers=hdr_b).json()
-    assert ana_b["summary"]["total_requests"] == 1
-    assert [l["project_tag"] for l in ana_b["recent_logs"]] == ["tag-beta"]
+    assert ana_b["summary"]["total_requests"] == 2
+    assert set(l["project_tag"] for l in ana_b["recent_logs"]) == {"tag-beta", "llm-eval"}
     assert "Secret Org A" not in str(ana_b)
 
     evals_b = client.get("/api/v1/llm/evals", headers=hdr_b).json()

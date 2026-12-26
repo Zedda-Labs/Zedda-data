@@ -64,6 +64,8 @@ async def evaluate_cases(
     case_results: List[Dict[str, Any]] = []
     latencies: List[float] = []
     total_cost = 0.0
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
     exact_hits = 0
     sim_scores: List[float] = []
 
@@ -113,6 +115,8 @@ async def evaluate_cases(
         sim_scores.append(sem_sim)
         latencies.append(latency_ms)
         total_cost += cost
+        total_prompt_tokens += pt
+        total_completion_tokens += ct
 
         case_results.append({
             "index": idx,
@@ -136,6 +140,9 @@ async def evaluate_cases(
         "avg_semantic_similarity": round(float(np.mean(sim_scores)) if sim_scores else 0.0, 4),
         "p95_latency_ms": p95,
         "total_cost_usd": round(total_cost, 6),
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_completion_tokens": total_completion_tokens,
+        "total_tokens": total_prompt_tokens + total_completion_tokens,
         "results": case_results,
     }
 
