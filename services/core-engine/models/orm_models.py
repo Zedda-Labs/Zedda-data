@@ -390,6 +390,8 @@ class ScheduledJob(Base):
     psi_threshold = Column(Float, default=0.2)
     auto_register_staging = Column(Boolean, default=True)
     enabled = Column(Boolean, default=True)
+    locked_by = Column(String, nullable=True)
+    locked_until = Column(DateTime, nullable=True)
     last_run_at = Column(DateTime, nullable=True)
     next_run_at = Column(DateTime, nullable=True)
     last_status = Column(String, nullable=True)
