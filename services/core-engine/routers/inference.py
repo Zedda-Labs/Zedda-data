@@ -396,79 +396,95 @@ async def execute_deployment_prediction(
     *,
     entity_id: Optional[str] = None,
     feature_view_id: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> PredictResponse:
-    """Shared prediction runner with optional Redis entity hydration, LRU pipeline caching, and PredictionLog."""
+    """Shared prediction runner with atomic pre-inference quota reservation and PredictionLog."""
     artifact = await _validate_tabular_artifact(deployment, db)
+    project_obj = await db.get(Project, deployment.project_id)
+    org_id = project_obj.org_id if project_obj else None
 
-    merged_features = dict(features or {})
-    feature_cache_hit: Optional[bool] = None
-    feature_lookup_ms: Optional[float] = None
-    hydrated_count = 0
-    feature_backend: Optional[str] = None
+    reservation = await quota_service.reserve_quota(
+        org_id,
+        "predictions",
+        quantity=1.0,
+        project_id=deployment.project_id,
+        idempotency_key=idempotency_key,
+    )
 
-    clean_eid = str(entity_id).strip() if entity_id is not None else ""
-    if clean_eid:
-        target_fv_id = feature_view_id or deployment.feature_view_id
-        if not target_fv_id:
-            raise HTTPException(
-                status_code=400,
-                detail="entity_id supplied, but no feature_view_id is specified or bound to this deployment",
+    try:
+        merged_features = dict(features or {})
+        feature_cache_hit: Optional[bool] = None
+        feature_lookup_ms: Optional[float] = None
+        hydrated_count = 0
+        feature_backend: Optional[str] = None
+
+        clean_eid = str(entity_id).strip() if entity_id is not None else ""
+        if clean_eid:
+            target_fv_id = feature_view_id or deployment.feature_view_id
+            if not target_fv_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="entity_id supplied, but no feature_view_id is specified or bound to this deployment",
+                )
+            fv = await db.get(OnlineFeatureView, target_fv_id)
+            if not fv or fv.project_id != deployment.project_id:
+                raise HTTPException(status_code=404, detail="Linked OnlineFeatureView not found for deployment project")
+
+            lookup = feature_store_service.get_entity_features(target_fv_id, clean_eid)
+            feature_cache_hit = bool(lookup["cache_hit"])
+            feature_lookup_ms = float(lookup["lookup_latency_ms"])
+            feature_backend = str(lookup["backend"])
+            cached_feats = lookup["features"] or {}
+
+            req_cols = list(deployment.feature_columns or [])
+            if not feature_cache_hit and any(c not in merged_features for c in req_cols):
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Entity '{clean_eid}' not found in Online Feature Store '{fv.name}'",
+                )
+
+            for k, v in cached_feats.items():
+                if k not in merged_features:
+                    merged_features[k] = v
+                    hydrated_count += 1
+
+        try:
+            pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
+
+        try:
+            input_df = _align_features_dataframe([merged_features], deployment.feature_columns)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid features format: {redact_sensitive_text(e)}")
+
+        target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
+        threshold = artifact.decision_threshold
+        label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
+
+        t0 = time.perf_counter()
+        try:
+            raw_prediction = pipeline.predict(input_df)[0]
+            proba_arr = pipeline.predict_proba(input_df)[0] if hasattr(pipeline, "predict_proba") else None
+            classes = _extract_model_classes(pipeline) if proba_arr is not None else None
+            prediction, probability, probabilities = _apply_serving_post_processing(
+                raw_prediction,
+                proba_arr,
+                classes,
+                deployment.problem_type,
+                target_classes,
+                threshold,
+                label_map,
             )
-        fv = await db.get(OnlineFeatureView, target_fv_id)
-        if not fv or fv.project_id != deployment.project_id:
-            raise HTTPException(status_code=404, detail="Linked OnlineFeatureView not found for deployment project")
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("Prediction execution failed", e))
+    except Exception:
+        await quota_service.release_quota(reservation)
+        raise
 
-        lookup = feature_store_service.get_entity_features(target_fv_id, clean_eid)
-        feature_cache_hit = bool(lookup["cache_hit"])
-        feature_lookup_ms = float(lookup["lookup_latency_ms"])
-        feature_backend = str(lookup["backend"])
-        cached_feats = lookup["features"] or {}
-
-        req_cols = list(deployment.feature_columns or [])
-        if not feature_cache_hit and any(c not in merged_features for c in req_cols):
-            raise HTTPException(
-                status_code=404,
-                detail=f"Entity '{clean_eid}' not found in Online Feature Store '{fv.name}'",
-            )
-
-        for k, v in cached_feats.items():
-            if k not in merged_features:
-                merged_features[k] = v
-                hydrated_count += 1
-
-    try:
-        pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
-
-    try:
-        input_df = _align_features_dataframe([merged_features], deployment.feature_columns)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid features format: {redact_sensitive_text(e)}")
-
-    target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
-    threshold = artifact.decision_threshold
-    label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
-
-    t0 = time.perf_counter()
-    try:
-        raw_prediction = pipeline.predict(input_df)[0]
-        proba_arr = pipeline.predict_proba(input_df)[0] if hasattr(pipeline, "predict_proba") else None
-        classes = _extract_model_classes(pipeline) if proba_arr is not None else None
-        prediction, probability, probabilities = _apply_serving_post_processing(
-            raw_prediction,
-            proba_arr,
-            classes,
-            deployment.problem_type,
-            target_classes,
-            threshold,
-            label_map,
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Prediction execution failed", e))
-
+    await quota_service.commit_quota(reservation)
     latency_ms = (time.perf_counter() - t0) * 1000
     rounded_prob = round(probability, 4) if probability is not None else None
 
@@ -486,15 +502,11 @@ async def execute_deployment_prediction(
     )
     db.add(pred_log)
 
-    deployment.total_predictions = (deployment.total_predictions or 0) + 1
-    n = deployment.total_predictions
-    prev_avg = deployment.avg_latency_ms or 0.0
-    deployment.avg_latency_ms = round((prev_avg * (n - 1) + latency_ms) / n, 2)
-    project_obj = await db.get(Project, deployment.project_id)
-    if project_obj and project_obj.org_id:
-        await quota_service.enforce_quota(db, project_obj.org_id, "predictions")
-        await quota_service.record_usage(db, project_obj.org_id, "predictions", 1, project_id=project_obj.id)
-    await db.flush()
+    new_total, new_avg = await quota_service.record_deployment_prediction_stats(
+        db, deployment.id, 1, latency_ms
+    )
+    deployment.total_predictions = new_total
+    deployment.avg_latency_ms = new_avg
 
     return PredictResponse(
         deployment_id=deployment.id,
@@ -517,36 +529,53 @@ async def execute_deployment_batch_prediction(
     deployment: Deployment,
     records: List[Dict[str, Any]],
     db: AsyncSession,
+    *,
+    idempotency_key: Optional[str] = None,
 ) -> BatchPredictResponse:
     """Vectorized BentoML-style micro-batch inference across N tabular/PyTorch-MLP records."""
     artifact = await _validate_tabular_artifact(deployment, db)
-
-    try:
-        pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
-
-    try:
-        input_df = _align_features_dataframe(records, deployment.feature_columns)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid batch records format: {redact_sensitive_text(e)}")
-
-    target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
-    threshold = artifact.decision_threshold
-    label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
-
-    t0 = time.perf_counter()
-    try:
-        raw_preds = pipeline.predict(input_df)
-        proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
-        classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Batch prediction execution failed", e))
-
-    batch_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    project_obj = await db.get(Project, deployment.project_id)
+    org_id = project_obj.org_id if project_obj else None
     count = len(records)
+
+    reservation = await quota_service.reserve_quota(
+        org_id,
+        "predictions",
+        quantity=float(count),
+        project_id=deployment.project_id,
+        idempotency_key=idempotency_key,
+    )
+
+    try:
+        try:
+            pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
+
+        try:
+            input_df = _align_features_dataframe(records, deployment.feature_columns)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Invalid batch records format: {redact_sensitive_text(e)}")
+
+        target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
+        threshold = artifact.decision_threshold
+        label_map = artifact.label_map_json if isinstance(artifact.label_map_json, dict) else None
+
+        t0 = time.perf_counter()
+        try:
+            raw_preds = pipeline.predict(input_df)
+            proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
+            classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("Batch prediction execution failed", e))
+    except Exception:
+        await quota_service.release_quota(reservation)
+        raise
+
+    await quota_service.commit_quota(reservation)
+    batch_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     per_item_latency_ms = round(batch_latency_ms / max(count, 1), 3)
 
     items: List[BatchPredictItem] = []
@@ -588,18 +617,11 @@ async def execute_deployment_batch_prediction(
             )
         )
 
-    prev_total = deployment.total_predictions or 0
-    new_total = prev_total + count
-    prev_avg = deployment.avg_latency_ms or 0.0
-    deployment.total_predictions = new_total
-    deployment.avg_latency_ms = round(
-        (prev_avg * prev_total + per_item_latency_ms * count) / max(new_total, 1), 2
+    new_total, new_avg = await quota_service.record_deployment_prediction_stats(
+        db, deployment.id, count, per_item_latency_ms * count
     )
-    project_obj = await db.get(Project, deployment.project_id)
-    if project_obj and project_obj.org_id:
-        await quota_service.enforce_quota(db, project_obj.org_id, "predictions", increment=float(count))
-        await quota_service.record_usage(db, project_obj.org_id, "predictions", float(count), project_id=project_obj.id)
-    await db.flush()
+    deployment.total_predictions = new_total
+    deployment.avg_latency_ms = new_avg
 
     return BatchPredictResponse(
         deployment_id=deployment.id,
@@ -738,6 +760,7 @@ async def predict(
     deployment_id: str,
     request: PredictRequest,
     authorization: str = Header(...),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     """Run a prediction against a deployed model authenticated via Bearer API key."""
@@ -748,6 +771,7 @@ async def predict(
         db,
         entity_id=request.entity_id,
         feature_view_id=request.feature_view_id,
+        idempotency_key=idempotency_key,
     )
 
 
@@ -756,11 +780,14 @@ async def predict_batch(
     deployment_id: str,
     request: BatchPredictRequest,
     authorization: str = Header(...),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     """Run vectorized micro-batch prediction across up to 500 records against a deployment."""
     deployment = await _authorize_deployment_key(deployment_id, authorization, db)
-    return await execute_deployment_batch_prediction(deployment, request.records, db)
+    return await execute_deployment_batch_prediction(
+        deployment, request.records, db, idempotency_key=idempotency_key
+    )
 
 
 @router.post("/inference/predict", response_model=PredictResponse)
@@ -768,6 +795,7 @@ async def stage_predict(
     request: StagePredictRequest,
     raw_request: Request,
     authorization: Optional[str] = Header(default=None),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     """Stage-resolved single prediction endpoint for AutoSage SDK & promoted Registry models."""
@@ -780,6 +808,7 @@ async def stage_predict(
         db,
         entity_id=request.entity_id,
         feature_view_id=request.feature_view_id,
+        idempotency_key=idempotency_key,
     )
 
 
@@ -788,13 +817,16 @@ async def stage_predict_batch(
     request: StageBatchPredictRequest,
     raw_request: Request,
     authorization: Optional[str] = Header(default=None),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
 ):
     """Stage-resolved vectorized batch prediction endpoint across up to 500 records."""
     deployment = await _resolve_stage_deployment(
         request.project_id, request.stage, request.model_name, raw_request, authorization, db
     )
-    return await execute_deployment_batch_prediction(deployment, request.records, db)
+    return await execute_deployment_batch_prediction(
+        deployment, request.records, db, idempotency_key=idempotency_key
+    )
 
 
 def _feedback_matches(predicted: Any, actual: Any) -> Optional[bool]:
@@ -1048,33 +1080,39 @@ async def ingest_telemetry_batch(
         raise HTTPException(status_code=409, detail=f"Deployment is {target_dep.status}")
 
     count = len(req.records)
-    if project and project.org_id:
-        await quota_service.enforce_quota(db, project.org_id, "predictions", increment=float(count))
-        await quota_service.record_usage(db, project.org_id, "predictions", float(count), project_id=project.id)
-
-    total_lat = 0.0
-    for rec in req.records:
-        total_lat += float(rec.latency_ms or 0.0)
-        db.add(
-            PredictionLog(
-                id=str(uuid.uuid4()),
-                deployment_id=target_dep.id,
-                input_json=rec.input or {},
-                output_json={
-                    "prediction": rec.prediction,
-                    "probability": rec.probability,
-                    "source": rec.source,
-                },
-                latency_ms=round(float(rec.latency_ms or 0.0), 3),
+    reservation = await quota_service.reserve_quota(
+        project.org_id if project else None,
+        "predictions",
+        quantity=float(count),
+        project_id=project.id if project else None,
+    )
+    try:
+        total_lat = 0.0
+        for rec in req.records:
+            total_lat += float(rec.latency_ms or 0.0)
+            db.add(
+                PredictionLog(
+                    id=str(uuid.uuid4()),
+                    deployment_id=target_dep.id,
+                    input_json=rec.input or {},
+                    output_json={
+                        "prediction": rec.prediction,
+                        "probability": rec.probability,
+                        "source": rec.source,
+                    },
+                    latency_ms=round(float(rec.latency_ms or 0.0), 3),
+                )
             )
-        )
+    except Exception:
+        await quota_service.release_quota(reservation)
+        raise
 
-    prev_total = target_dep.total_predictions or 0
-    new_total = prev_total + count
-    prev_avg = target_dep.avg_latency_ms or 0.0
+    await quota_service.commit_quota(reservation)
+    new_total, new_avg = await quota_service.record_deployment_prediction_stats(
+        db, target_dep.id, count, total_lat
+    )
     target_dep.total_predictions = new_total
-    target_dep.avg_latency_ms = round((prev_avg * prev_total + total_lat) / max(new_total, 1), 2)
-    await db.flush()
+    target_dep.avg_latency_ms = new_avg
 
     return {
         "ingested": count,

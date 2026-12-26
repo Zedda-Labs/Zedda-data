@@ -616,6 +616,12 @@ async def compile_and_run_visual_join(
         "computed_columns": [c.model_dump() for c in request.computed_columns],
     }
 
+    reservation = await quota_service.reserve_quota(
+        project.org_id if project else None,
+        "bi_queries",
+        quantity=1.0,
+        project_id=request.project_id,
+    )
     try:
         res = await asyncio.to_thread(
             visual_sql_service.execute_visual_join,
@@ -624,9 +630,12 @@ async def compile_and_run_visual_join(
             preview_limit=request.preview_limit if request.dry_run else None,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        await quota_service.release_quota(reservation)
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Visual SQL join execution failed: {e}")
+        await quota_service.release_quota(reservation)
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Visual SQL join execution failed", e))
+    await quota_service.commit_quota(reservation)
 
     if request.dry_run:
         return {
@@ -646,7 +655,14 @@ async def compile_and_run_visual_join(
     buf = io.BytesIO()
     joined_df.write_parquet(buf)
     raw_parquet = buf.getvalue()
+    await quota_service.enforce_quota(
+        db, project.org_id if project else None, "csv_size", file_size_bytes=len(raw_parquet)
+    )
     await asyncio.to_thread(s3.upload_file, raw_parquet, settings.S3_BUCKET_DATASETS, storage_key)
+    if project and project.org_id:
+        await quota_service.record_usage(
+            db, project.org_id, "rows_ingested", joined_df.height, project_id=project.id
+        )
 
     ds_record = Dataset(
         id=joined_id,

@@ -55,7 +55,14 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     let detail = `${res.status} ${res.statusText}`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      if (body?.detail) {
+        if (typeof body.detail === "object" && body.detail.error === "quota_exceeded" && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("autosage:quota-exceeded", { detail: body.detail }));
+        }
+        detail = typeof body.detail === "string"
+          ? body.detail
+          : (typeof body.detail?.message === "string" ? body.detail.message : JSON.stringify(body.detail));
+      }
     } catch {
       // ignore non-JSON error bodies
     }

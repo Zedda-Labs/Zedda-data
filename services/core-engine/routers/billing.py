@@ -293,6 +293,7 @@ async def upgrade_org_plan(
         sub.billing_provider = request.provider
         sub.updated_at = utc_now()
     await db.flush()
+    quota_service.invalidate_plan_cache(org_id=user.org_id)
 
     return {"org_id": user.org_id, "plan_id": plan.id, "plan_name": plan.name, "status": "active"}
 
@@ -487,6 +488,7 @@ async def billing_webhook(
 
     org.plan_tier = effective_plan.id
     await db.flush()
+    quota_service.invalidate_plan_cache(org_id=org.id)
 
     return {
         "received": True,

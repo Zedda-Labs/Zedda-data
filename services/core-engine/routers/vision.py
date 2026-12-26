@@ -443,6 +443,7 @@ async def predict_vision(
     deployment_id: str,
     request: Request,
     authorization: str = Header(...),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     file: Optional[UploadFile] = File(default=None),
     db: AsyncSession = Depends(get_db),
 ):
@@ -451,6 +452,8 @@ async def predict_vision(
     or JSON `{"image_base64": "..."}` authenticated via Bearer API key.
     """
     deployment, artifact = await _authorize_vision_deployment(deployment_id, authorization, db)
+    project_obj = await db.get(Project, deployment.project_id)
+    org_id = project_obj.org_id if project_obj else None
 
     image_bytes: Optional[bytes] = None
     filename = "image.png"
@@ -483,14 +486,26 @@ async def predict_vision(
     if not image_bytes:
         raise HTTPException(status_code=422, detail="Provide an image file upload or JSON {'image_base64': '...'}")
 
+    reservation = await quota_service.reserve_quota(
+        org_id,
+        "predictions",
+        quantity=1.0,
+        project_id=deployment.project_id,
+        idempotency_key=idempotency_key,
+    )
     try:
-        from services import cv_service
+        try:
+            from services import cv_service
 
-        loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
-        pred_res = await asyncio.to_thread(cv_service.predict_vision_bytes, loaded, image_bytes)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Vision prediction failed: {e}")
+            loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
+            pred_res = await asyncio.to_thread(cv_service.predict_vision_bytes, loaded, image_bytes)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Vision prediction failed: {e}")
+    except Exception:
+        await quota_service.release_quota(reservation)
+        raise
 
+    await quota_service.commit_quota(reservation)
     pred_log_id = str(uuid.uuid4())
     pred_log = PredictionLog(
         id=pred_log_id,
@@ -505,11 +520,11 @@ async def predict_vision(
     )
     db.add(pred_log)
 
-    deployment.total_predictions = (deployment.total_predictions or 0) + 1
-    n = deployment.total_predictions
-    prev_avg = deployment.avg_latency_ms or 0.0
-    deployment.avg_latency_ms = round((prev_avg * (n - 1) + pred_res["latency_ms"]) / n, 2)
-    await db.flush()
+    new_total, new_avg = await quota_service.record_deployment_prediction_stats(
+        db, deployment.id, 1, pred_res["latency_ms"]
+    )
+    deployment.total_predictions = new_total
+    deployment.avg_latency_ms = new_avg
 
     resp = {
         "deployment_id": deployment.id,
@@ -533,11 +548,14 @@ async def predict_vision_batch(
     deployment_id: str,
     request: Request,
     authorization: str = Header(...),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     files: Optional[List[UploadFile]] = File(default=None),
     db: AsyncSession = Depends(get_db),
 ):
     """Run vectorized PyTorch CNN/YOLO micro-batch inference across multipart `files` or JSON `images_base64`."""
     deployment, artifact = await _authorize_vision_deployment(deployment_id, authorization, db)
+    project_obj = await db.get(Project, deployment.project_id)
+    org_id = project_obj.org_id if project_obj else None
 
     image_items: List[tuple[str, bytes]] = []
     if files:
@@ -589,19 +607,31 @@ async def predict_vision_batch(
             detail="Provide between 1 and 64 images via multipart `files` or JSON `{'images_base64': [...]}`",
         )
 
-    try:
-        from services import cv_service
-
-        loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
-        batch_res = await asyncio.to_thread(
-            cv_service.predict_vision_batch,
-            loaded,
-            [raw for _, raw in image_items],
-        )
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Batch vision prediction failed: {e}")
-
     count = len(image_items)
+    reservation = await quota_service.reserve_quota(
+        org_id,
+        "predictions",
+        quantity=float(count),
+        project_id=deployment.project_id,
+        idempotency_key=idempotency_key,
+    )
+    try:
+        try:
+            from services import cv_service
+
+            loaded = await asyncio.to_thread(_get_cached_vision_model, artifact.storage_key)
+            batch_res = await asyncio.to_thread(
+                cv_service.predict_vision_batch,
+                loaded,
+                [raw for _, raw in image_items],
+            )
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Batch vision prediction failed: {e}")
+    except Exception:
+        await quota_service.release_quota(reservation)
+        raise
+
+    await quota_service.commit_quota(reservation)
     per_item_latency = batch_res["per_item_latency_ms"]
     results = []
     for idx, ((fname, raw), pred_item) in enumerate(zip(image_items, batch_res["items"])):
@@ -632,12 +662,11 @@ async def predict_vision_batch(
             entry["image_size"] = pred_item.get("image_size")
         results.append(entry)
 
-    prev_total = deployment.total_predictions or 0
-    new_total = prev_total + count
-    prev_avg = deployment.avg_latency_ms or 0.0
+    new_total, new_avg = await quota_service.record_deployment_prediction_stats(
+        db, deployment.id, count, per_item_latency * count
+    )
     deployment.total_predictions = new_total
-    deployment.avg_latency_ms = round((prev_avg * prev_total + per_item_latency * count) / max(new_total, 1), 2)
-    await db.flush()
+    deployment.avg_latency_ms = new_avg
 
     return {
         "deployment_id": deployment.id,

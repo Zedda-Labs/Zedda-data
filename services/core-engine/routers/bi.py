@@ -36,17 +36,27 @@ async def run_bi_query(
         raise HTTPException(status_code=404, detail="Dataset not found")
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=False)
-    if project and project.org_id:
-        await quota_service.enforce_quota(db, project.org_id, "bi_queries")
-        await quota_service.record_usage(db, project.org_id, "bi_queries", 1, project_id=project.id)
+    reservation = await quota_service.reserve_quota(
+        project.org_id if project else None,
+        "bi_queries",
+        quantity=1.0,
+        project_id=project.id if project else None,
+    )
 
-    df = await _load_dataset_df(dataset)
     try:
-        return await asyncio.to_thread(bi_service.execute_bi_query, df, request.model_dump())
+        df = await _load_dataset_df(dataset)
+        result = await asyncio.to_thread(bi_service.execute_bi_query, df, request.model_dump())
     except ValueError as e:
+        await quota_service.release_quota(reservation)
         raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
+    except HTTPException:
+        await quota_service.release_quota(reservation)
+        raise
     except Exception as e:
+        await quota_service.release_quota(reservation)
         raise HTTPException(status_code=500, detail=safe_internal_error_detail("BI query failed", e))
+    await quota_service.commit_quota(reservation)
+    return result
 
 
 @router.post("/projects/{project_id}/datasets/join", response_model=dict)

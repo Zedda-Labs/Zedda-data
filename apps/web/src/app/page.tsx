@@ -74,6 +74,21 @@ export default function Home() {
     bootstrap();
   }, [bootstrap]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const modal = new URLSearchParams(window.location.search).get("modal");
+    if (modal === "billing" || modal === "orgs" || modal === "account") {
+      setAuthModalTab(modal);
+      setAuthModalOpen(true);
+    }
+    const handleOpenBilling = () => {
+      setAuthModalTab("billing");
+      setAuthModalOpen(true);
+    };
+    window.addEventListener("autosage:open-billing", handleOpenBilling);
+    return () => window.removeEventListener("autosage:open-billing", handleOpenBilling);
+  }, []);
+
   // Retry backend connection every 3s until connected
   useEffect(() => {
     if (backendReady) return;
