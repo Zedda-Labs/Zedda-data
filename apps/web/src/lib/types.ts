@@ -468,6 +468,8 @@ export interface Project {
   insights: AgentInsight[];
   logs: SystemLog[];
   tags: string[];
+  isLocalOnly?: boolean;
+  localOwnerNs?: string;
 }
 
 // ============================================================
