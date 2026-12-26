@@ -16,6 +16,7 @@ from models.orm_models import Project, Dataset, BIDashboard, User, utc_now
 from schemas import BIQueryRequest, DatasetJoinRequest, BIDashboardSaveRequest
 from routers.datasets import _load_dataset_df
 from services import auth_service, bi_service, data_service, quota_service
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
 
@@ -43,9 +44,9 @@ async def run_bi_query(
     try:
         return await asyncio.to_thread(bi_service.execute_bi_query, df, request.model_dump())
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"BI query failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("BI query failed", e))
 
 
 @router.post("/projects/{project_id}/datasets/join", response_model=dict)
@@ -79,9 +80,9 @@ async def join_project_datasets(
             request.join_type,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Dataset join failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Dataset join failed", e))
 
     profile = await asyncio.to_thread(data_service.profile_dataframe, joined_df)
     joined_id = str(uuid.uuid4())

@@ -20,6 +20,7 @@ from schemas import (
     DataConnectionPreviewRequest,
 )
 from services import auth_service, connector_service, data_service, quota_service
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 import storage as s3
 
 router = APIRouter(prefix="/api/v1", tags=["Data Connectors"])
@@ -70,7 +71,7 @@ async def create_connector(
     try:
         connector_service.validate_connector_network_config(request.connector_type, request.config)
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
 
     test_res = None
     if request.test_before_save:
@@ -78,7 +79,7 @@ async def create_connector(
             connector_service.test_connection, request.connector_type, request.config
         )
         if not test_res["ok"]:
-            raise HTTPException(status_code=400, detail=f"Connection test failed: {test_res['message']}")
+            raise HTTPException(status_code=400, detail=f"Connection test failed: {redact_sensitive_text(test_res['message'])}")
 
     encrypted = connector_service.encrypt_connection_config(request.config)
     conn = DataConnection(
@@ -112,7 +113,7 @@ async def test_existing_connector(
     cfg = connector_service.decrypt_connection_config(conn.encrypted_config)
     res = await asyncio.to_thread(connector_service.test_connection, conn.connector_type, cfg)
     conn.last_tested_at = utc_now()
-    conn.last_status = "connected" if res["ok"] else f"error: {res['message']}"
+    conn.last_status = "connected" if res["ok"] else f"error: {redact_sensitive_text(res['message'])}"
     await db.flush()
     return res
 
@@ -132,8 +133,10 @@ async def list_connector_tables(
     cfg = connector_service.decrypt_connection_config(conn.encrypted_config)
     try:
         tables = await asyncio.to_thread(connector_service.list_tables, conn.connector_type, cfg)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to list tables: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to list connector tables", e))
     return {"tables": tables}
 
 
@@ -156,9 +159,9 @@ async def preview_connector_query(
             connector_service.preview_query, conn.connector_type, cfg, request.sql_or_table, request.limit
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Preview failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Connector query preview failed", e))
 
 
 @router.post("/connectors/{connection_id}/import", response_model=dict)
@@ -181,9 +184,9 @@ async def import_connector_snapshot(
             connector_service.snapshot_to_polars, conn.connector_type, cfg, request.sql_or_table
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Snapshot import failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Connector snapshot import failed", e))
 
     buf = io.BytesIO()
     df.write_parquet(buf)

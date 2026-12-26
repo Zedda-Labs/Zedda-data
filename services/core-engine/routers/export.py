@@ -16,6 +16,7 @@ from database import get_db
 from models.orm_models import Project, Dataset, TrainingRun, ModelArtifact, User
 from services.code_export_service import generate_python_script, sanitize_export_slug
 from services import auth_service
+from services.http_safety import build_content_disposition, redact_sensitive_text, safe_internal_error_detail
 import storage as s3
 
 router = APIRouter(prefix="/api/v1/export", tags=["Export"])
@@ -101,11 +102,15 @@ async def export_python_script(
         categorical_cols=categorical_cols,
     )
 
-    filename = f"autosage_pipeline_{sanitize_export_slug(project.name, fallback='project')}.py"
+    disp = build_content_disposition(
+        f"autosage_pipeline_{sanitize_export_slug(project.name, fallback='project')}",
+        ext="py",
+        fallback="autosage_pipeline",
+    )
     return PlainTextResponse(
         content=script,
         media_type="text/plain",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": disp},
     )
 
 
@@ -164,9 +169,9 @@ async def export_model_onnx(
                     run.feature_columns or [],
                 )
         except ValueError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"ONNX export failed: {e}")
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("ONNX export failed", e))
 
         onnx_key = f"projects/{run.project_id}/models/{run.id}/{artifact.id}.onnx"
         await asyncio.to_thread(s3.upload_file, onnx_bytes, settings.S3_BUCKET_MODELS, onnx_key)
@@ -189,11 +194,11 @@ async def export_model_onnx(
         return Response(
             content=zip_bytes,
             media_type="application/zip",
-            headers={"Content-Disposition": f'attachment; filename="{safe_name}_onnx_bundle.zip"'},
+            headers={"Content-Disposition": build_content_disposition(f"{safe_name}_onnx_bundle", ext="zip", fallback="model_onnx_bundle")},
         )
 
     return Response(
         content=onnx_bytes,
         media_type="application/octet-stream",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.onnx"'},
+        headers={"Content-Disposition": build_content_disposition(safe_name, ext="onnx", fallback="model")},
     )

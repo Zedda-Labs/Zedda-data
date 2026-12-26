@@ -38,12 +38,15 @@ from routers import (
     vision,
 )
 from services import quota_service, scheduler_service
+from services.http_safety import CredentialRedactingFilter, get_request_id, redact_sensitive_text
 from services.security_middleware import SecurityHardeningMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
 )
+for _h in logging.getLogger().handlers:
+    _h.addFilter(CredentialRedactingFilter())
 logger = logging.getLogger("autosage.core")
 
 
@@ -111,8 +114,19 @@ app = FastAPI(
 
 @app.exception_handler(StorageBackendError)
 async def handle_storage_backend_error(_request, exc: StorageBackendError):
-    logger.error("Controlled storage failure: %s", exc)
+    logger.error("[req=%s] Controlled storage failure: %s", get_request_id(), redact_sensitive_text(str(exc)))
     return JSONResponse(status_code=503, content={"detail": "Object storage service unavailable"})
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request, exc: Exception):
+    req_id = get_request_id()
+    logger.error("[req=%s] Unhandled internal error (%s): %s", req_id, exc.__class__.__name__, redact_sensitive_text(str(exc)))
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error (reference: {req_id})" if req_id else "Internal server error"},
+        headers={"X-Request-ID": req_id} if req_id else None,
+    )
 
 app.add_middleware(SecurityHardeningMiddleware)
 app.add_middleware(

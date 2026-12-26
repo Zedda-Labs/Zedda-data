@@ -54,6 +54,7 @@ from schemas import (
 )
 from routers.projects import build_curl_example
 from services import auth_service, feature_store_service, drift_service, quota_service
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
 
@@ -437,13 +438,15 @@ async def execute_deployment_prediction(
 
     try:
         pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
 
     try:
         input_df = _align_features_dataframe([merged_features], deployment.feature_columns)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid features format: {e}")
+        raise HTTPException(status_code=422, detail=f"Invalid features format: {redact_sensitive_text(e)}")
 
     target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
     threshold = artifact.decision_threshold
@@ -464,7 +467,7 @@ async def execute_deployment_prediction(
             label_map,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Prediction failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Prediction execution failed", e))
 
     latency_ms = (time.perf_counter() - t0) * 1000
     rounded_prob = round(probability, 4) if probability is not None else None
@@ -520,13 +523,15 @@ async def execute_deployment_batch_prediction(
 
     try:
         pipeline = await asyncio.to_thread(_get_cached_pipeline, artifact.storage_key)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to load model pipeline", e))
 
     try:
         input_df = _align_features_dataframe(records, deployment.feature_columns)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid batch records format: {e}")
+        raise HTTPException(status_code=422, detail=f"Invalid batch records format: {redact_sensitive_text(e)}")
 
     target_classes = artifact.target_classes_json if isinstance(artifact.target_classes_json, list) else None
     threshold = artifact.decision_threshold
@@ -538,7 +543,7 @@ async def execute_deployment_batch_prediction(
         proba_matrix = pipeline.predict_proba(input_df) if hasattr(pipeline, "predict_proba") else None
         classes = _extract_model_classes(pipeline) if proba_matrix is not None else None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Batch prediction failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Batch prediction execution failed", e))
 
     batch_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     count = len(records)

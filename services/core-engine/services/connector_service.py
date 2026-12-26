@@ -22,6 +22,7 @@ from sqlglot import exp
 
 from config import settings
 from services import auth_service, data_service, network_security
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 
 _SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _FORBIDDEN_SQL_NODES: Tuple[type, ...] = tuple(
@@ -670,10 +671,17 @@ def test_connection(connector_type: str, config: Dict[str, Any]) -> Dict[str, An
             "message": f"Connected to {connector_type} successfully",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
         }
-    except Exception as e:
+    except ValueError as e:
         return {
             "ok": False,
-            "message": str(e),
+            "message": redact_sensitive_text(e),
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+    except Exception as e:
+        safe_internal_error_detail(f"Connector connection test failed ({connector_type})", e)
+        return {
+            "ok": False,
+            "message": f"Connection to {connector_type} failed (verify host, port, credentials, and network access)",
             "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
         }
 

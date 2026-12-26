@@ -23,6 +23,7 @@ from schemas import (
     VisualJoinCompileRequest,
 )
 from services import auth_service, cache_service, data_service, feature_service, quota_service, visual_sql_service
+from services.http_safety import build_content_disposition, redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
 
@@ -93,7 +94,7 @@ async def upload_dataset(
     try:
         df = await asyncio.to_thread(data_service.load_to_polars, file_bytes, filename)
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Failed to parse file: {str(e)}")
+        raise HTTPException(status_code=422, detail=f"Failed to parse file: {redact_sensitive_text(e)}")
 
     n_rows, n_cols = df.shape
     fmt = data_service.detect_format(filename)
@@ -114,7 +115,7 @@ async def upload_dataset(
             "application/octet-stream",
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to persist dataset to storage: {str(e)}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to persist dataset to storage", e))
 
     # Persist Dataset record in DB
     dataset = Dataset(
@@ -300,7 +301,7 @@ async def clean_dataset(
             settings.S3_BUCKET_DATASETS, clean_key,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to persist cleaned dataset: {str(e)}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to persist cleaned dataset", e))
 
     # Create a new Dataset record for the cleaned version
     clean_dataset = Dataset(
@@ -428,7 +429,7 @@ async def apply_feature_engineering(
             settings.S3_BUCKET_DATASETS, feat_key,
         )
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to persist feature-engineered dataset: {str(e)}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to persist feature-engineered dataset", e))
 
     existing_cleaning_steps = []
     if dataset.cleaning_log_json:
@@ -563,18 +564,18 @@ async def download_cleaned_dataset(
         df.write_parquet(buf)
         buf.seek(0)
         media_type = "application/octet-stream"
-        filename = f"{dataset.name}.parquet"
+        disp = build_content_disposition(dataset.name, ext="parquet", fallback="dataset")
     else:
         buf = io.BytesIO()
         df.write_csv(buf)
         buf.seek(0)
         media_type = "text/csv"
-        filename = f"{dataset.name}.csv"
+        disp = build_content_disposition(dataset.name, ext="csv", fallback="dataset")
 
     return StreamingResponse(
         buf,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={"Content-Disposition": disp},
     )
 
 

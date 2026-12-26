@@ -200,7 +200,8 @@ def _attach_sql_catalog(
             bounded_rel, cols = _describe_and_bound_rel(con, raw_rel, source_row_limit)
             return bounded_rel, cols, "duckdb_attach"
         except Exception as e:
-            logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({e})")
+            from services.http_safety import redact_sensitive_text
+            logger.warning(f"DuckDB {duck_type} ATTACH fallback triggered ({redact_sensitive_text(e)})")
 
     return _stage_via_connector_arrow(con, staging_name, ctype, cfg, fallback_tbl, source_row_limit, "arrow_fallback")
 
