@@ -85,8 +85,17 @@ export default function Home() {
       setAuthModalTab("billing");
       setAuthModalOpen(true);
     };
+    const handleAuthExpired = () => {
+      useAutoSage.getState().handleSessionExpired();
+      setAuthModalTab("account");
+      setAuthModalOpen(true);
+    };
     window.addEventListener("autosage:open-billing", handleOpenBilling);
-    return () => window.removeEventListener("autosage:open-billing", handleOpenBilling);
+    window.addEventListener("autosage:auth-expired", handleAuthExpired);
+    return () => {
+      window.removeEventListener("autosage:open-billing", handleOpenBilling);
+      window.removeEventListener("autosage:auth-expired", handleAuthExpired);
+    };
   }, []);
 
   // Retry backend connection every 3s until connected

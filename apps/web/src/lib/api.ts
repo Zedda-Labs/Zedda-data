@@ -44,42 +44,194 @@ export function setAuthToken(token: string | null): void {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers || {});
-  if (!headers.has("Authorization")) {
-    const token = getAuthToken();
-    if (token) headers.set("Authorization", `Bearer ${token}`);
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const HEAVY_REQUEST_TIMEOUT_MS = 120_000;
+const AUTH_BYPASS_REFRESH_PATHS = ["/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/refresh", "/api/v1/auth/logout"];
+
+export interface RequestOptions extends RequestInit {
+  timeoutMs?: number;
+  skipAuthRefresh?: boolean;
+}
+
+let inFlightRefresh: Promise<string | null> | null = null;
+
+function defaultTimeoutForPath(path: string): number {
+  if (/\/(upload|train|export|compile-visual-join|federation\/query|vision\/predict|evals\/run|studio-chat)/.test(path)) {
+    return HEAVY_REQUEST_TIMEOUT_MS;
   }
-  const res = await fetch(`${getApiBase()}${path}`, { ...init, headers });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) {
-        if (typeof body.detail === "object" && body.detail.error === "quota_exceeded" && typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("autosage:quota-exceeded", { detail: body.detail }));
-        }
-        detail = typeof body.detail === "string"
-          ? body.detail
-          : (typeof body.detail?.message === "string" ? body.detail.message : JSON.stringify(body.detail));
-      }
-    } catch {
-      // ignore non-JSON error bodies
+  return DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
+function createTimedSignal(externalSignal: AbortSignal | null | undefined, timeoutMs: number): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
     }
-    throw new Error(detail);
+  }
+  const timer = setTimeout(() => controller.abort(new DOMException("Request timed out", "TimeoutError")), timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
+
+export function parseApiErrorDetail(status: number, statusText: string, body: any): string {
+  const raw = body?.detail;
+  if (!raw) {
+    if (typeof body?.message === "string" && body.message.trim()) return body.message;
+    return `${status} ${statusText}`.trim();
+  }
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    const msgs = raw
+      .map((item: any) => {
+        if (typeof item === "string") return item;
+        const loc = Array.isArray(item?.loc)
+          ? item.loc.filter((part: any) => part !== "body" && part !== "query").join(".")
+          : "";
+        const msg = typeof item?.msg === "string" ? item.msg : JSON.stringify(item);
+        return loc ? `${loc}: ${msg}` : msg;
+      })
+      .filter(Boolean);
+    if (msgs.length > 0) return msgs.join("; ");
+  }
+  if (typeof raw === "object") {
+    if (raw.error === "quota_exceeded" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("autosage:quota-exceeded", { detail: raw }));
+    }
+    if (typeof raw.message === "string" && raw.message.trim()) return raw.message;
+    return JSON.stringify(raw);
+  }
+  return String(raw);
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  if (inFlightRefresh) return inFlightRefresh;
+  inFlightRefresh = (async () => {
+    const { signal, cleanup } = createTimedSignal(undefined, 15_000);
+    try {
+      const res = await fetch(`${getApiBase()}/api/v1/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        signal,
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const nextToken = typeof data?.access_token === "string" ? data.access_token : null;
+      if (nextToken) {
+        setAuthToken(nextToken);
+      }
+      return nextToken;
+    } catch {
+      return null;
+    } finally {
+      cleanup();
+      inFlightRefresh = null;
+    }
+  })();
+  return inFlightRefresh;
+}
+
+async function fetchWithAuth(path: string, init?: RequestOptions): Promise<Response> {
+  const { timeoutMs, skipAuthRefresh, signal: externalSignal, headers: initHeaders, credentials, ...rest } = init || {};
+  const effectiveTimeout = timeoutMs ?? defaultTimeoutForPath(path);
+
+  const runAttempt = async (overrideToken?: string | null): Promise<Response> => {
+    const headers = new Headers(initHeaders || {});
+    if (overrideToken) {
+      headers.set("Authorization", `Bearer ${overrideToken}`);
+    } else if (!headers.has("Authorization")) {
+      const token = getAuthToken();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+    }
+    const { signal, cleanup } = createTimedSignal(externalSignal, effectiveTimeout);
+    try {
+      return await fetch(`${getApiBase()}${path}`, {
+        ...rest,
+        credentials: credentials ?? "include",
+        headers,
+        signal,
+      });
+    } finally {
+      cleanup();
+    }
+  };
+
+  let res = await runAttempt();
+  const hadExplicitAuth = new Headers(initHeaders || {}).has("Authorization");
+  const isRefreshEligible =
+    res.status === 401 &&
+    !skipAuthRefresh &&
+    !hadExplicitAuth &&
+    !AUTH_BYPASS_REFRESH_PATHS.some(p => path.startsWith(p));
+
+  if (isRefreshEligible) {
+    const newToken = await refreshAccessToken();
+    if (newToken) {
+      res = await runAttempt(newToken);
+    } else {
+      setAuthToken(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("autosage:auth-expired"));
+      }
+    }
+  } else if (res.status === 401 && !hadExplicitAuth && AUTH_BYPASS_REFRESH_PATHS.every(p => !path.startsWith(p))) {
+    setAuthToken(null);
+  }
+
+  return res;
+}
+
+async function throwResponseError(res: Response): Promise<never> {
+  let detail = `${res.status} ${res.statusText}`;
+  try {
+    const body = await res.json();
+    detail = parseApiErrorDetail(res.status, res.statusText, body);
+  } catch {
+    // ignore non-JSON error bodies
+  }
+  throw new Error(detail);
+}
+
+async function requestJson<T>(path: string, init?: RequestOptions): Promise<T> {
+  const res = await fetchWithAuth(path, init);
+  if (!res.ok) {
+    await throwResponseError(res);
   }
   return (await res.json()) as T;
 }
 
+async function fetchBlob(path: string, timeoutMs = HEAVY_REQUEST_TIMEOUT_MS): Promise<Blob> {
+  const res = await fetchWithAuth(path, { timeoutMs });
+  if (!res.ok) {
+    await throwResponseError(res);
+  }
+  return await res.blob();
+}
+
 export async function checkBackendHealth(): Promise<boolean> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(`${getApiBase()}/health`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return false;
-    const data = await res.json();
-    return data?.status === "ok";
+    const { signal, cleanup } = createTimedSignal(undefined, 3000);
+    try {
+      const res = await fetch(`${getApiBase()}/health`, { credentials: "include", signal });
+      if (!res.ok) return false;
+      const data = await res.json();
+      return data?.status === "ok";
+    } finally {
+      cleanup();
+    }
   } catch {
     return false;
   }
@@ -481,42 +633,13 @@ export async function computeDrift(projectId: string, deploymentId: string): Pro
 }
 
 export async function exportPythonScript(projectId: string): Promise<Blob> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${getApiBase()}/api/v1/export/projects/${encodeURIComponent(projectId)}/python`, { headers });
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch {
-      // ignore
-    }
-    throw new Error(detail);
-  }
-  return await res.blob();
+  return fetchBlob(`/api/v1/export/projects/${encodeURIComponent(projectId)}/python`);
 }
 
 export async function exportModelOnnx(artifactId: string, bundle = false): Promise<Blob> {
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(
-    `${getApiBase()}/api/v1/export/models/${encodeURIComponent(artifactId)}/onnx?bundle=${bundle ? "true" : "false"}`,
-    { headers }
+  return fetchBlob(
+    `/api/v1/export/models/${encodeURIComponent(artifactId)}/onnx?bundle=${bundle ? "true" : "false"}`
   );
-  if (!res.ok) {
-    let detail = `${res.status} ${res.statusText}`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch {
-      // ignore
-    }
-    throw new Error(detail);
-  }
-  return await res.blob();
 }
 
 export async function runBIQuery(
@@ -701,6 +824,29 @@ export async function authLogin(payload: { email: string; password: string }): P
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+  });
+}
+
+export async function authLogout(): Promise<void> {
+  await requestJson("/api/v1/auth/logout", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+    skipAuthRefresh: true,
+    timeoutMs: 8_000,
+  });
+}
+
+export async function studioChat(payload: {
+  question: string;
+  context: Record<string, any>;
+  history: Array<{ role: string; content: string }>;
+}): Promise<{ response?: string }> {
+  return requestJson("/api/v1/llm/studio-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    timeoutMs: HEAVY_REQUEST_TIMEOUT_MS,
   });
 }
 

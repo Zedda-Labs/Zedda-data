@@ -458,6 +458,7 @@ interface AutoSageStore {
   loginUser: (email: string, password: string) => Promise<void>;
   registerUser: (email: string, password: string, name?: string, orgName?: string) => Promise<void>;
   logoutUser: () => void;
+  handleSessionExpired: () => void;
   switchOrganization: (orgId: string) => Promise<void>;
   rotatePersonalApiKey: () => Promise<string | null>;
   exportPythonScript: () => Promise<void>;
@@ -907,6 +908,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     await get().bootstrap();
   },
   logoutUser: () => {
+    void api.authLogout().catch(() => {});
+    get().handleSessionExpired();
+  },
+  handleSessionExpired: () => {
     activeAuthGeneration++;
     const prevNs = db.getCacheNamespace();
     api.setAuthToken(null);
@@ -2315,28 +2320,14 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     let answer = "";
     try {
       const context = buildSafeStudioContext(project);
-
       const history = buildSafeStudioHistory(get().chatMessages[pid] || []);
-
-      const authHeaders: Record<string, string> = { "Content-Type": "application/json" };
-      const authToken = api.getAuthToken();
-      if (authToken) authHeaders.Authorization = `Bearer ${authToken}`;
-
-      const response = await fetch(`${api.getApiBase()}/api/v1/llm/studio-chat`, {
-        method: "POST",
-        headers: authHeaders,
-        body: JSON.stringify({
-          question,
-          context,
-          history,
-        }),
+      const data = await api.studioChat({
+        question,
+        context,
+        history,
       });
-
-      if (response.ok) {
-        const data = await response.json();
-        if (data.response) {
-          answer = data.response;
-        }
+      if (data?.response) {
+        answer = data.response;
       }
     } catch (e: any) {
       console.error('LLM chat failed, falling back to rule-based:', e);
