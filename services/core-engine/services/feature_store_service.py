@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 import weakref
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 import polars as pl
@@ -31,9 +32,31 @@ _CACHED_URL: str = ""
 _CIRCUIT_DOWN_UNTIL: float = 0.0
 _REDIS_OVERRIDE: Optional[redis.Redis] = None
 
-# Thread-safe local TTL fallback: {view_id: {entity_id: (expires_monotonic, features_dict)}}
+_FS_MEMORY_MAX_VIEWS = 256
+_FS_MEMORY_MAX_ENTITIES_PER_VIEW = 50000
+_FS_MEMORY_SWEEP_INTERVAL_SEC = 30.0
+_LAST_MEMORY_SWEEP = 0.0
+
+# Thread-safe bounded LRU+TTL local fallback: {view_id: OrderedDict({entity_id: (expires_monotonic, features_dict)})}
 _MEMORY_LOCK = threading.Lock()
-_MEMORY_STORE: Dict[str, Dict[str, Tuple[float, Dict[str, Any]]]] = {}
+_MEMORY_STORE: "OrderedDict[str, OrderedDict[str, Tuple[float, Dict[str, Any]]]]" = OrderedDict()
+
+
+def _sweep_expired_memory_locked(now: float, *, force: bool = False) -> None:
+    """Purge expired in-memory entities and empty views while holding _MEMORY_LOCK."""
+    global _LAST_MEMORY_SWEEP
+    if not force and (now - _LAST_MEMORY_SWEEP) < _FS_MEMORY_SWEEP_INTERVAL_SEC:
+        return
+    _LAST_MEMORY_SWEEP = now
+    empty_views: list[str] = []
+    for vid, vmap in list(_MEMORY_STORE.items()):
+        expired_eids = [eid for eid, (exp, _) in vmap.items() if exp < now]
+        for eid in expired_eids:
+            del vmap[eid]
+        if not vmap:
+            empty_views.append(vid)
+    for vid in empty_views:
+        _MEMORY_STORE.pop(vid, None)
 _ASYNC_CLIENTS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Tuple[str, aioredis.Redis]]" = (
     weakref.WeakKeyDictionary()
 )
@@ -195,8 +218,9 @@ def sync_dataframe_to_feature_store(
             logger.warning(f"Redis pipeline write failed ({e}); writing to in-memory TTL store")
             _mark_redis_down()
 
-    expires_at = time.monotonic() + ttl
-    bucket: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+    now = time.monotonic()
+    expires_at = now + ttl
+    bucket: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
     for row in records:
         raw_eid = row.get(entity_key)
         if raw_eid is None:
@@ -205,9 +229,15 @@ def sync_dataframe_to_feature_store(
         if not eid:
             continue
         bucket[eid] = (expires_at, {c: _coerce_scalar(row.get(c)) for c in cols})
+        if len(bucket) > _FS_MEMORY_MAX_ENTITIES_PER_VIEW:
+            bucket.popitem(last=False)
 
     with _MEMORY_LOCK:
+        _sweep_expired_memory_locked(now, force=False)
         _MEMORY_STORE[view_id] = bucket
+        _MEMORY_STORE.move_to_end(view_id)
+        while len(_MEMORY_STORE) > _FS_MEMORY_MAX_VIEWS:
+            _MEMORY_STORE.popitem(last=False)
 
     return {
         "synced_rows": len(bucket),
@@ -253,7 +283,16 @@ def get_entity_features(view_id: str, entity_id: str) -> Dict[str, Any]:
 
     now = time.monotonic()
     with _MEMORY_LOCK:
-        view_map = _MEMORY_STORE.get(view_id) or {}
+        _sweep_expired_memory_locked(now, force=False)
+        view_map = _MEMORY_STORE.get(view_id)
+        if not view_map:
+            lookup_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+            return {
+                "features": None,
+                "cache_hit": False,
+                "lookup_latency_ms": lookup_ms,
+                "backend": "memory_fallback",
+            }
         entry = view_map.get(eid)
         if entry is None:
             lookup_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -266,6 +305,8 @@ def get_entity_features(view_id: str, entity_id: str) -> Dict[str, Any]:
         expires_at, feat_dict = entry
         if expires_at < now:
             del view_map[eid]
+            if not view_map:
+                _MEMORY_STORE.pop(view_id, None)
             lookup_ms = round((time.perf_counter() - t0) * 1000.0, 3)
             return {
                 "features": None,
@@ -273,6 +314,8 @@ def get_entity_features(view_id: str, entity_id: str) -> Dict[str, Any]:
                 "lookup_latency_ms": lookup_ms,
                 "backend": "memory_fallback",
             }
+        view_map.move_to_end(eid)
+        _MEMORY_STORE.move_to_end(view_id)
         copied = dict(feat_dict)
 
     lookup_ms = round((time.perf_counter() - t0) * 1000.0, 3)

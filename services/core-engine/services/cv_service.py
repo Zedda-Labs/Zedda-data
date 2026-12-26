@@ -147,44 +147,16 @@ class _InMemoryImageDataset(TorchDataset):
 _VISION_ZIP_ALLOWED_EXTS = IMAGE_EXTENSIONS | {".txt", ".yaml", ".yml", ".json"}
 
 
-def _extract_class_and_bytes(zip_bytes: bytes) -> List[Tuple[str, str, bytes, Tuple[int, int]]]:
-    from services import upload_security
-
-    entries: List[Tuple[str, str, bytes, Tuple[int, int]]] = []
-    safe_files = upload_security.safe_iter_zip_entries(
-        zip_bytes,
-        max_entries=5000,
-        max_file_bytes=20 * 1024 * 1024,
-        max_total_uncompressed_bytes=200 * 1024 * 1024,
-        max_compression_ratio=100.0,
-        allowed_extensions=_VISION_ZIP_ALLOWED_EXTS,
-    )
-    for parts, fname, raw in safe_files:
-        ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-        if ext not in IMAGE_EXTENSIONS or len(parts) < 2:
-            continue
-        class_name = parts[-2].strip()
-        try:
-            with Image.open(io.BytesIO(raw)) as im:
-                rgb = im.convert("RGB")
-                size = rgb.size
-        except Exception:
-            continue
-        entries.append((class_name, fname, raw, size))
-    return entries
-
-
-def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[str]]:
-    """
-    Parse a YOLO-format bounding-box ZIP:
-    - images/<stem>.png + labels/<stem>.txt (each line: `class_id cx cy w h` normalized 0..1)
-    - optional classes.txt
-    """
+def _inspect_vision_zip_single_pass(
+    zip_bytes: bytes,
+) -> Tuple[List[Dict[str, Any]], List[str], List[Tuple[str, str, bytes, Tuple[int, int]]]]:
+    """Parse a Vision ZIP once to collect both YOLO annotations and subfolder classification images."""
     from services import upload_security
 
     images: Dict[str, Tuple[str, bytes, Tuple[int, int]]] = {}
     labels: Dict[str, List[Tuple[int, float, float, float, float]]] = {}
     class_names: List[str] = []
+    cls_entries: List[Tuple[str, str, bytes, Tuple[int, int]]] = []
 
     safe_files = upload_security.safe_iter_zip_entries(
         zip_bytes,
@@ -206,9 +178,11 @@ def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[
             try:
                 with Image.open(io.BytesIO(raw)) as im:
                     size = im.convert("RGB").size
-                images[stem] = (fname, raw, size)
             except Exception:
                 continue
+            images[stem] = (fname, raw, size)
+            if len(parts) >= 2:
+                cls_entries.append((parts[-2].strip(), fname, raw, size))
         elif ext == ".txt" and ("labels" in [p.lower() for p in parts] or len(parts) >= 2):
             boxes = []
             for line in raw.decode("utf-8", errors="ignore").splitlines():
@@ -223,13 +197,13 @@ def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[
             if boxes:
                 labels[stem] = boxes
 
-    items: List[Dict[str, Any]] = []
+    yolo_items: List[Dict[str, Any]] = []
     max_cid = -1
     for stem, (fname, raw, size) in images.items():
         if stem in labels:
             for cid, *_ in labels[stem]:
                 max_cid = max(max_cid, cid)
-            items.append({"stem": stem, "filename": fname, "bytes": raw, "size": size, "boxes": labels[stem]})
+            yolo_items.append({"stem": stem, "filename": fname, "bytes": raw, "size": size, "boxes": labels[stem]})
 
     if not class_names and max_cid >= 0:
         class_names = [f"object_{i}" for i in range(max_cid + 1)]
@@ -237,7 +211,22 @@ def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[
         for i in range(len(class_names), max_cid + 1):
             class_names.append(f"object_{i}")
 
-    return items, class_names
+    return yolo_items, class_names, cls_entries
+
+
+def _extract_class_and_bytes(zip_bytes: bytes) -> List[Tuple[str, str, bytes, Tuple[int, int]]]:
+    _, _, cls_entries = _inspect_vision_zip_single_pass(zip_bytes)
+    return cls_entries
+
+
+def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """
+    Parse a YOLO-format bounding-box ZIP:
+    - images/<stem>.png + labels/<stem>.txt (each line: `class_id cx cy w h` normalized 0..1)
+    - optional classes.txt
+    """
+    yolo_items, class_names, _ = _inspect_vision_zip_single_pass(zip_bytes)
+    return yolo_items, class_names
 
 
 def _encode_thumbnail_data_url(raw_bytes: bytes, thumb_size: int = 72) -> str:
@@ -252,7 +241,7 @@ def _encode_thumbnail_data_url(raw_bytes: bytes, thumb_size: int = 72) -> str:
 
 def profile_vision_zip(zip_bytes: bytes, task_type: Optional[str] = None) -> Dict[str, Any]:
     """Validate and profile either a labeled classification ZIP or YOLO bounding-box ZIP."""
-    yolo_items, yolo_classes = _extract_yolo_dataset(zip_bytes)
+    yolo_items, yolo_classes, cls_entries = _inspect_vision_zip_single_pass(zip_bytes)
     if task_type == "object_detection" or (task_type is None and len(yolo_items) >= 4):
         if len(yolo_items) < 4:
             raise ValueError("YOLO detection ZIP must contain at least 4 annotated images (images/*.png + labels/*.txt).")
@@ -292,7 +281,7 @@ def profile_vision_zip(zip_bytes: bytes, task_type: Optional[str] = None) -> Dic
             "qualityScore": 98.0,
         }
 
-    entries = _extract_class_and_bytes(zip_bytes)
+    entries = cls_entries
     if len(entries) < 6:
         raise ValueError(
             "Image ZIP must contain at least 6 valid images organized in labeled subfolders (e.g. class_a/img1.png)."

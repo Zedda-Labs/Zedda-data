@@ -281,16 +281,27 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
 
         columns_profile.append(col_profile)
 
-    # Duplicate columns detection (identical exact sequences)
+    # Duplicate columns detection using vectorized Polars hashing + exact series verification (no .to_list() copies)
     duplicate_col_count = 0
     if n_cols > 1:
-        seen_signatures = set()
+        hash_buckets: Dict[Tuple[str, int, int, int], List[pl.Series]] = {}
         for col in df.columns:
-            sig = tuple(df[col].to_list())
-            if sig in seen_signatures:
+            series = df[col]
+            try:
+                hashed = series.hash(seed=42)
+                h_sum = int(hashed.sum() or 0)
+                h_max = int(hashed.max() or 0)
+            except Exception:
+                h_sum = hash(tuple(series.to_list()))
+                h_max = 0
+            sig_key = (str(series.dtype), int(series.null_count()), h_sum, h_max)
+            candidates = hash_buckets.get(sig_key)
+            if candidates is None:
+                hash_buckets[sig_key] = [series]
+            elif any(series.equals(existing) for existing in candidates):
                 duplicate_col_count += 1
             else:
-                seen_signatures.add(sig)
+                candidates.append(series)
 
     # Overall stats
     total_cells = n_rows * n_cols
