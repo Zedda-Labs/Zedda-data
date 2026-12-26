@@ -117,14 +117,19 @@ def test_auth_rbac_tenant_isolation_and_api_key_rotation(isolated_env):
     assert up.status_code == 200, up.text
     ds_id = up.json()["id"]
 
-    # 4. Invite viewer, analyst, and data_scientist into Org A & verify RBAC on Governance
+    # 4. Invite viewer, analyst, and data_scientist into Org A via explicit token acceptance
     for email, role in [("viewer@orga.io", "viewer"), ("analyst@orga.io", "analyst"), ("ds@orga.io", "data_scientist")]:
         inv = client.post(
             "/api/v1/auth/orgs/invite",
             headers={"Authorization": f"Bearer {a_token}"},
-            json={"email": email, "password": "Password123!", "role": role},
+            json={"email": email, "role": role},
         )
         assert inv.status_code == 200, inv.text
+        acc = client.post(
+            "/api/v1/auth/orgs/invitations/accept",
+            json={"token": inv.json()["invite_token"], "password": "Password123!"},
+        )
+        assert acc.status_code == 200, acc.text
 
     viewer_tok = client.post("/api/v1/auth/login", json={"email": "viewer@orga.io", "password": "Password123!"}).json()["access_token"]
     analyst_tok = client.post("/api/v1/auth/login", json={"email": "analyst@orga.io", "password": "Password123!"}).json()["access_token"]
@@ -189,13 +194,25 @@ def test_auth_rbac_tenant_isolation_and_api_key_rotation(isolated_env):
     )
     assert prom.status_code == 200, prom.text
 
-    # 5. Multi-org invite & switch: Org B invites Alice as analyst, Alice switches to Org B
+    # 5. Multi-org invite & explicit consent acceptance -> switch: Org B invites Alice as analyst, Alice accepts, switches to Org B
     inv_ab = client.post(
         "/api/v1/auth/orgs/invite",
         headers={"Authorization": f"Bearer {b_token}"},
         json={"email": "alice@orga.io", "role": "analyst"},
     )
-    assert inv_ab.status_code == 200
+    assert inv_ab.status_code == 200, inv_ab.text
+    # Before explicit acceptance, Alice cannot switch into Org B
+    assert client.post(
+        "/api/v1/auth/orgs/switch",
+        headers={"Authorization": f"Bearer {a_token}"},
+        json={"org_id": b_org_id},
+    ).status_code == 403
+    acc_ab = client.post(
+        "/api/v1/auth/orgs/invitations/accept",
+        headers={"Authorization": f"Bearer {a_token}"},
+        json={"token": inv_ab.json()["invite_token"]},
+    )
+    assert acc_ab.status_code == 200, acc_ab.text
     sw = client.post(
         "/api/v1/auth/orgs/switch",
         headers={"Authorization": f"Bearer {a_token}"},
@@ -204,6 +221,7 @@ def test_auth_rbac_tenant_isolation_and_api_key_rotation(isolated_env):
     assert sw.status_code == 200
     assert sw.json()["org_id"] == b_org_id
     assert sw.json()["role"] == "analyst"
+    assert sw.json()["api_key"] is None
 
 
 def test_saas_plans_quotas_and_billing_webhook(isolated_env, monkeypatch):

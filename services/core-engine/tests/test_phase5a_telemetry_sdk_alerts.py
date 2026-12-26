@@ -412,13 +412,18 @@ def test_alert_channel_ssrf_and_rbac_isolation(isolated_env):
     assert org_a_ch.status_code == 200, org_a_ch.text
     org_a_ch_id = org_a_ch.json()["id"]
 
-    # Invite a read-only viewer into Org A -> cannot create, test, or delete org-wide or project channels
+    # Invite a read-only viewer into Org A -> accept invite -> cannot create, test, or delete org-wide or project channels
     inv = http_client.post(
         "/api/v1/auth/orgs/invite",
         headers=hdr_a,
-        json={"email": "viewer-a@zedda.dev", "password": "Password123!", "role": "viewer"},
+        json={"email": "viewer-a@zedda.dev", "role": "viewer"},
     )
     assert inv.status_code in (200, 201), inv.text
+    acc = http_client.post(
+        "/api/v1/auth/orgs/invitations/accept",
+        json={"token": inv.json()["invite_token"], "password": "Password123!"},
+    )
+    assert acc.status_code == 200, acc.text
     v_login = http_client.post(
         "/api/v1/auth/login",
         json={"email": "viewer-a@zedda.dev", "password": "Password123!"},

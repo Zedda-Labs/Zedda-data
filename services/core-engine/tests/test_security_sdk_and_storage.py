@@ -24,10 +24,14 @@ def test_sdk_runs_require_auth_and_enforce_project_tenant_isolation(isolated_env
     ).json()
     hdr_a = {"Authorization": f"Bearer {org_a['access_token']}"}
 
-    client.post(
+    inv = client.post(
         "/api/v1/auth/orgs/invite",
         headers=hdr_a,
-        json={"email": "viewer-a@example.com", "password": "Password123!", "role": "viewer"},
+        json={"email": "viewer-a@example.com", "role": "viewer"},
+    ).json()
+    client.post(
+        "/api/v1/auth/orgs/invitations/accept",
+        json={"token": inv["invite_token"], "password": "Password123!"},
     )
     viewer_tok = client.post(
         "/api/v1/auth/login",
