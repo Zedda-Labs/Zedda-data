@@ -140,30 +140,33 @@ class _InMemoryImageDataset(TorchDataset):
         return x, self.labels[idx]
 
 
+_VISION_ZIP_ALLOWED_EXTS = IMAGE_EXTENSIONS | {".txt", ".yaml", ".yml", ".json"}
+
+
 def _extract_class_and_bytes(zip_bytes: bytes) -> List[Tuple[str, str, bytes, Tuple[int, int]]]:
+    from services import upload_security
+
     entries: List[Tuple[str, str, bytes, Tuple[int, int]]] = []
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            parts = [p for p in info.filename.replace("\\", "/").split("/") if p]
-            if not parts or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts):
-                continue
-            fname = parts[-1]
-            ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
-            if ext not in IMAGE_EXTENSIONS:
-                continue
-            if len(parts) < 2:
-                continue
-            class_name = parts[-2].strip()
-            raw = zf.read(info)
-            try:
-                with Image.open(io.BytesIO(raw)) as im:
-                    rgb = im.convert("RGB")
-                    size = rgb.size
-            except Exception:
-                continue
-            entries.append((class_name, fname, raw, size))
+    safe_files = upload_security.safe_iter_zip_entries(
+        zip_bytes,
+        max_entries=5000,
+        max_file_bytes=20 * 1024 * 1024,
+        max_total_uncompressed_bytes=200 * 1024 * 1024,
+        max_compression_ratio=100.0,
+        allowed_extensions=_VISION_ZIP_ALLOWED_EXTS,
+    )
+    for parts, fname, raw in safe_files:
+        ext = "." + fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+        if ext not in IMAGE_EXTENSIONS or len(parts) < 2:
+            continue
+        class_name = parts[-2].strip()
+        try:
+            with Image.open(io.BytesIO(raw)) as im:
+                rgb = im.convert("RGB")
+                size = rgb.size
+        except Exception:
+            continue
+        entries.append((class_name, fname, raw, size))
     return entries
 
 
@@ -173,48 +176,48 @@ def _extract_yolo_dataset(zip_bytes: bytes) -> Tuple[List[Dict[str, Any]], List[
     - images/<stem>.png + labels/<stem>.txt (each line: `class_id cx cy w h` normalized 0..1)
     - optional classes.txt
     """
+    from services import upload_security
+
     images: Dict[str, Tuple[str, bytes, Tuple[int, int]]] = {}
     labels: Dict[str, List[Tuple[int, float, float, float, float]]] = {}
     class_names: List[str] = []
 
-    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            norm = info.filename.replace("\\", "/")
-            parts = [p for p in norm.split("/") if p]
-            if not parts or any(p.startswith("__MACOSX") or p.startswith(".") for p in parts):
-                continue
-            fname = parts[-1]
-            lower = fname.lower()
-            raw = zf.read(info)
+    safe_files = upload_security.safe_iter_zip_entries(
+        zip_bytes,
+        max_entries=5000,
+        max_file_bytes=20 * 1024 * 1024,
+        max_total_uncompressed_bytes=200 * 1024 * 1024,
+        max_compression_ratio=100.0,
+        allowed_extensions=_VISION_ZIP_ALLOWED_EXTS,
+    )
+    for parts, fname, raw in safe_files:
+        lower = fname.lower()
+        if lower == "classes.txt":
+            class_names = [line.strip() for line in raw.decode("utf-8", errors="ignore").splitlines() if line.strip()]
+            continue
 
-            if lower == "classes.txt":
-                class_names = [line.strip() for line in raw.decode("utf-8", errors="ignore").splitlines() if line.strip()]
+        ext = "." + lower.rsplit(".", 1)[-1] if "." in lower else ""
+        stem = fname.rsplit(".", 1)[0] if "." in fname else fname
+        if ext in IMAGE_EXTENSIONS:
+            try:
+                with Image.open(io.BytesIO(raw)) as im:
+                    size = im.convert("RGB").size
+                images[stem] = (fname, raw, size)
+            except Exception:
                 continue
-
-            ext = "." + lower.rsplit(".", 1)[-1] if "." in lower else ""
-            stem = fname.rsplit(".", 1)[0] if "." in fname else fname
-            if ext in IMAGE_EXTENSIONS:
-                try:
-                    with Image.open(io.BytesIO(raw)) as im:
-                        size = im.convert("RGB").size
-                    images[stem] = (fname, raw, size)
-                except Exception:
-                    continue
-            elif ext == ".txt" and ("labels" in [p.lower() for p in parts] or len(parts) >= 2):
-                boxes = []
-                for line in raw.decode("utf-8", errors="ignore").splitlines():
-                    toks = line.strip().split()
-                    if len(toks) >= 5:
-                        try:
-                            cid = int(float(toks[0]))
-                            cx, cy, w, h = (float(toks[1]), float(toks[2]), float(toks[3]), float(toks[4]))
-                            boxes.append((cid, cx, cy, w, h))
-                        except ValueError:
-                            continue
-                if boxes:
-                    labels[stem] = boxes
+        elif ext == ".txt" and ("labels" in [p.lower() for p in parts] or len(parts) >= 2):
+            boxes = []
+            for line in raw.decode("utf-8", errors="ignore").splitlines():
+                toks = line.strip().split()
+                if len(toks) >= 5:
+                    try:
+                        cid = int(float(toks[0]))
+                        cx, cy, w, h = (float(toks[1]), float(toks[2]), float(toks[3]), float(toks[4]))
+                        boxes.append((cid, cx, cy, w, h))
+                    except ValueError:
+                        continue
+            if boxes:
+                labels[stem] = boxes
 
     items: List[Dict[str, Any]] = []
     max_cid = -1
