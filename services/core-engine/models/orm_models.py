@@ -6,7 +6,7 @@ All persistent entities for the AutoSage Multi-Tenant SaaS & Enterprise AI Platf
 import uuid
 from datetime import datetime, timezone
 from sqlalchemy import (
-    Column, String, Integer, Float, Boolean, DateTime, Text, JSON, ForeignKey, UniqueConstraint,
+    Column, String, Integer, Float, Boolean, DateTime, Text, JSON, ForeignKey, UniqueConstraint, Index,
 )
 from sqlalchemy.orm import relationship
 from database import Base
@@ -169,6 +169,9 @@ class BillingWebhookEvent(Base):
 
 class UsageLedger(Base):
     __tablename__ = "usage_ledgers"
+    __table_args__ = (
+        Index("ix_usage_ledgers_org_period_metric", "org_id", "period_ym", "metric"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=False, index=True)
@@ -217,6 +220,10 @@ class Project(Base):
 
 class Dataset(Base):
     __tablename__ = "datasets"
+    __table_args__ = (
+        Index("ix_datasets_project_created", "project_id", "created_at"),
+        Index("ix_datasets_project_stage", "project_id", "stage"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
@@ -262,6 +269,11 @@ class DataConnection(Base):
 
 class TrainingRun(Base):
     __tablename__ = "training_runs"
+    __table_args__ = (
+        Index("ix_training_runs_project_started", "project_id", "started_at"),
+        Index("ix_training_runs_project_status", "project_id", "status"),
+        Index("ix_training_runs_dataset_id", "dataset_id"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
@@ -291,6 +303,9 @@ class TrainingRun(Base):
 
 class ModelArtifact(Base):
     __tablename__ = "model_artifacts"
+    __table_args__ = (
+        Index("ix_model_artifacts_run_best", "training_run_id", "is_best"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     training_run_id = Column(String, ForeignKey("training_runs.id", ondelete="CASCADE"), nullable=False)
@@ -329,6 +344,11 @@ class ModelArtifact(Base):
 
 class Deployment(Base):
     __tablename__ = "deployments"
+    __table_args__ = (
+        Index("ix_deployments_project_status_stage", "project_id", "status", "stage"),
+        Index("ix_deployments_project_created", "project_id", "created_at"),
+        Index("ix_deployments_artifact_id", "model_artifact_id"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
@@ -360,6 +380,9 @@ class Deployment(Base):
 
 class PredictionLog(Base):
     __tablename__ = "prediction_logs"
+    __table_args__ = (
+        Index("ix_prediction_logs_dep_created", "deployment_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
@@ -373,6 +396,9 @@ class PredictionLog(Base):
 
 class PredictionFeedback(Base):
     __tablename__ = "prediction_feedback"
+    __table_args__ = (
+        Index("ix_prediction_feedback_dep_created", "deployment_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
@@ -388,6 +414,9 @@ class PredictionFeedback(Base):
 
 class DriftReport(Base):
     __tablename__ = "drift_reports"
+    __table_args__ = (
+        Index("ix_drift_reports_dep_created", "deployment_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     deployment_id = Column(String, ForeignKey("deployments.id", ondelete="CASCADE"), nullable=False)
@@ -432,6 +461,9 @@ class ScheduledJob(Base):
 
 class RegisteredModel(Base):
     __tablename__ = "registered_models"
+    __table_args__ = (
+        Index("ix_registered_models_project_updated", "project_id", "updated_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
@@ -449,6 +481,10 @@ class RegisteredModel(Base):
 
 class ModelVersion(Base):
     __tablename__ = "model_versions"
+    __table_args__ = (
+        Index("ix_model_versions_reg_ver", "registered_model_id", "version"),
+        Index("ix_model_versions_project", "project_id"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     registered_model_id = Column(String, ForeignKey("registered_models.id", ondelete="CASCADE"), nullable=False)
@@ -477,6 +513,9 @@ class ModelVersion(Base):
 
 class GovernanceAuditLog(Base):
     __tablename__ = "governance_audit_logs"
+    __table_args__ = (
+        Index("ix_gov_audit_project_created", "project_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
@@ -498,6 +537,9 @@ class GovernanceAuditLog(Base):
 
 class BIDashboard(Base):
     __tablename__ = "bi_dashboards"
+    __table_args__ = (
+        Index("ix_bi_dashboards_project_updated", "project_id", "updated_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     project_id = Column(String, ForeignKey("projects.id"), nullable=False)
@@ -611,6 +653,9 @@ class OrgLLMBudget(Base):
 
 class LLMRequestLog(Base):
     __tablename__ = "llm_request_logs"
+    __table_args__ = (
+        Index("ix_llm_logs_org_created", "org_id", "created_at"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     org_id = Column(String, ForeignKey("organizations.id"), nullable=True, index=True)

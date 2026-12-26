@@ -262,6 +262,28 @@ async def logout(
     return {"logged_out": True}
 
 
+async def _fetch_user_orgs(db: AsyncSession, user_id: str, active_org_id: Optional[str]) -> list[dict]:
+    """Fetch a user's organization memberships via a single JOIN query (PERF-02)."""
+    rows = (
+        await db.execute(
+            select(OrgMembership, Organization)
+            .join(Organization, OrgMembership.org_id == Organization.id)
+            .where(OrgMembership.user_id == user_id)
+        )
+    ).all()
+    return [
+        {
+            "id": org.id,
+            "name": org.name,
+            "slug": org.slug,
+            "role": mem.role,
+            "plan_tier": org.plan_tier,
+            "active": org.id == active_org_id,
+        }
+        for mem, org in rows
+    ]
+
+
 @router.get("/me", response_model=UserMeResponse)
 async def get_me(
     user: auth_service.AuthContext = Depends(auth_service.get_current_user),
@@ -270,22 +292,7 @@ async def get_me(
     """Return current authenticated user, active organization, memberships, and plan tier."""
     org = await db.get(Organization, user.org_id) if user.org_id else None
     plan = await quota_service.get_org_plan(db, org.id) if org else None
-
-    mem_rows = (
-        await db.execute(select(OrgMembership).where(OrgMembership.user_id == user.id))
-    ).scalars().all()
-    orgs = []
-    for m in mem_rows:
-        o = await db.get(Organization, m.org_id)
-        if o:
-            orgs.append({
-                "id": o.id,
-                "name": o.name,
-                "slug": o.slug,
-                "role": m.role,
-                "plan_tier": o.plan_tier,
-                "active": o.id == user.org_id,
-            })
+    orgs = await _fetch_user_orgs(db, user.id, user.org_id)
 
     return UserMeResponse(
         user_id=user.id,
@@ -319,22 +326,7 @@ async def list_user_orgs(
     user: auth_service.AuthContext = Depends(auth_service.get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    mem_rows = (
-        await db.execute(select(OrgMembership).where(OrgMembership.user_id == user.id))
-    ).scalars().all()
-    out = []
-    for m in mem_rows:
-        o = await db.get(Organization, m.org_id)
-        if o:
-            out.append({
-                "id": o.id,
-                "name": o.name,
-                "slug": o.slug,
-                "role": m.role,
-                "plan_tier": o.plan_tier,
-                "active": o.id == user.org_id,
-            })
-    return out
+    return await _fetch_user_orgs(db, user.id, user.org_id)
 
 
 @router.post("/orgs/invite", response_model=dict)

@@ -11,6 +11,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from database import get_db
 from models.orm_models import (
@@ -122,16 +123,16 @@ async def get_project_detail(
     datasets = ds_result.scalars().all()
 
     runs_result = await db.execute(
-        select(TrainingRun).where(TrainingRun.project_id == project_id).order_by(TrainingRun.started_at.desc())
+        select(TrainingRun)
+        .where(TrainingRun.project_id == project_id)
+        .options(selectinload(TrainingRun.models))
+        .order_by(TrainingRun.started_at.desc())
     )
     runs = runs_result.scalars().all()
 
     hydrated_runs = []
     for run in runs:
-        models_result = await db.execute(
-            select(ModelArtifact).where(ModelArtifact.training_run_id == run.id)
-        )
-        artifacts = models_result.scalars().all()
+        artifacts = run.models or []
         hydrated_runs.append({
             "id": run.id,
             "projectId": run.project_id,
@@ -239,16 +240,17 @@ async def get_project_detail(
             })
 
     rm_result = await db.execute(
-        select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.updated_at.desc())
+        select(RegisteredModel)
+        .where(RegisteredModel.project_id == project_id)
+        .options(selectinload(RegisteredModel.versions))
+        .order_by(RegisteredModel.updated_at.desc())
     )
     reg_models = rm_result.scalars().all()
     hydrated_registered_models = []
     for rm in reg_models:
-        mv_res = await db.execute(
-            select(ModelVersion).where(ModelVersion.registered_model_id == rm.id).order_by(ModelVersion.version.desc())
-        )
+        versions = sorted(rm.versions or [], key=lambda v: v.version, reverse=True)
         hydrated_registered_models.append(
-            governance_service.serialize_registered_model(rm, mv_res.scalars().all())
+            governance_service.serialize_registered_model(rm, versions)
         )
 
     audit_result = await db.execute(
