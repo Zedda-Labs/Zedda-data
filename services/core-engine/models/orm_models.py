@@ -604,6 +604,8 @@ class OrgLLMBudget(Base):
     monthly_budget_usd = Column(Float, default=50.0)
     alert_threshold_pct = Column(Float, default=80.0)
     hard_cap_enabled = Column(Boolean, default=True)
+    last_budget_alert_at = Column(DateTime, nullable=True)
+    last_budget_alert_period = Column(String, nullable=True)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now)
 
 

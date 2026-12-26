@@ -9,6 +9,11 @@ import httpx
 
 from config import settings
 from services import network_security
+from services.http_safety import redact_sensitive_text
+
+
+class UpstreamLLMProviderError(RuntimeError):
+    """Controlled upstream error raised when an external LLM provider returns malformed/empty/error responses."""
 
 # Pricing per 1,000,000 tokens in USD (input, output)
 PRICING_REGISTRY: Dict[str, Dict[str, Dict[str, float]]] = {
@@ -160,23 +165,38 @@ async def invoke_llm_provider(
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
-            resp = await client.post(
-                endpoint,
-                headers=headers,
-                json={"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            usage = data.get("usage") or {}
+            try:
+                resp = await client.post(
+                    endpoint,
+                    headers=headers,
+                    json={"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:
+                raise UpstreamLLMProviderError(
+                    f"Provider '{prov}' request failed: {redact_sensitive_text(exc)}"
+                ) from exc
+
+            if not isinstance(data, dict):
+                raise UpstreamLLMProviderError(f"Provider '{prov}' returned non-object response payload")
+            choices = data.get("choices")
+            if not isinstance(choices, list) or len(choices) == 0 or not isinstance(choices[0], dict):
+                raise UpstreamLLMProviderError(f"Provider '{prov}' returned empty or invalid 'choices'")
+            msg = choices[0].get("message")
+            if not isinstance(msg, dict) or msg.get("content") is None:
+                raise UpstreamLLMProviderError(f"Provider '{prov}' returned choice without message content")
+            content = str(msg.get("content"))
+
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
             pt = int(usage.get("prompt_tokens") or est_prompt_tokens)
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
             ct = int(usage.get("completion_tokens") or estimate_tokens(content))
             return {
                 "id": data.get("id", f"chatcmpl-{int(time.time())}"),
                 "object": "chat.completion",
                 "model": model,
                 "provider": prov,
-                "choices": data.get("choices", [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}]),
+                "choices": choices,
                 "usage": {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct},
                 "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
                 "simulated": False,
@@ -197,20 +217,35 @@ async def invoke_llm_provider(
             }
             if sys_msgs:
                 body["system"] = "\n\n".join(sys_msgs)
-            resp = await client.post(
-                endpoint,
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "Content-Type": "application/json",
-                },
-                json=body,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            content_blocks = data.get("content", [])
-            content = "".join(b.get("text", "") for b in content_blocks if isinstance(b, dict))
-            usage = data.get("usage") or {}
+            try:
+                resp = await client.post(
+                    endpoint,
+                    headers={
+                        "x-api-key": api_key,
+                        "anthropic-version": "2023-06-01",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:
+                raise UpstreamLLMProviderError(
+                    f"Provider 'anthropic' request failed: {redact_sensitive_text(exc)}"
+                ) from exc
+
+            if not isinstance(data, dict):
+                raise UpstreamLLMProviderError("Provider 'anthropic' returned non-object response payload")
+            content_blocks = data.get("content")
+            if not isinstance(content_blocks, list) or len(content_blocks) == 0:
+                raise UpstreamLLMProviderError("Provider 'anthropic' returned empty 'content' blocks")
+            text_parts = [
+                str(b.get("text")) for b in content_blocks if isinstance(b, dict) and b.get("text") is not None
+            ]
+            if not text_parts:
+                raise UpstreamLLMProviderError("Provider 'anthropic' returned content blocks without text")
+            content = "".join(text_parts)
+            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
             pt = int(usage.get("input_tokens") or est_prompt_tokens)
             ct = int(usage.get("output_tokens") or estimate_tokens(content))
             return {
@@ -233,20 +268,36 @@ async def invoke_llm_provider(
                 }
                 for m in messages
             ]
-            resp = await client.post(
-                endpoint,
-                headers={
-                    "x-goog-api-key": api_key,
-                    "Content-Type": "application/json",
-                },
-                json={"contents": contents, "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            cands = data.get("candidates", [])
-            parts = cands[0].get("content", {}).get("parts", []) if cands else []
-            content = "".join(p.get("text", "") for p in parts)
-            um = data.get("usageMetadata") or {}
+            try:
+                resp = await client.post(
+                    endpoint,
+                    headers={
+                        "x-goog-api-key": api_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={"contents": contents, "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+            except Exception as exc:
+                raise UpstreamLLMProviderError(
+                    f"Provider 'gemini' request failed: {redact_sensitive_text(exc)}"
+                ) from exc
+
+            if not isinstance(data, dict):
+                raise UpstreamLLMProviderError("Provider 'gemini' returned non-object response payload")
+            cands = data.get("candidates")
+            if not isinstance(cands, list) or len(cands) == 0 or not isinstance(cands[0], dict):
+                raise UpstreamLLMProviderError("Provider 'gemini' returned empty or invalid 'candidates'")
+            content_obj = cands[0].get("content")
+            parts = content_obj.get("parts") if isinstance(content_obj, dict) else None
+            if not isinstance(parts, list) or len(parts) == 0:
+                raise UpstreamLLMProviderError("Provider 'gemini' returned candidate without content parts")
+            text_parts = [str(p.get("text")) for p in parts if isinstance(p, dict) and p.get("text") is not None]
+            if not text_parts:
+                raise UpstreamLLMProviderError("Provider 'gemini' returned candidate parts without text")
+            content = "".join(text_parts)
+            um = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
             pt = int(um.get("promptTokenCount") or est_prompt_tokens)
             ct = int(um.get("candidatesTokenCount") or estimate_tokens(content))
             return {

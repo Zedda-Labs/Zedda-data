@@ -125,6 +125,7 @@ class Settings(BaseSettings):
     # LLM Ops Gateway (Optional platform fallback keys; org keys stored encrypted in DB)
     ALLOW_PLATFORM_LLM_KEY_FALLBACK: bool = False
     DEFAULT_MONTHLY_LLM_BUDGET_USD: float = 50.0
+    LLM_BUDGET_ALERT_COOLDOWN_SECONDS: int = 3600
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     ANTHROPIC_API_KEY: str = ""
