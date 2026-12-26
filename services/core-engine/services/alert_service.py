@@ -39,7 +39,11 @@ def validate_webhook_url(url: str) -> str:
 
 def redact_webhook_url(url: str) -> str:
     parsed = urlparse(url or "")
-    return f"{parsed.scheme}://{parsed.netloc}/***"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else (host or parsed.netloc)
+    return f"{parsed.scheme}://{netloc}/***"
 
 
 def build_alert_payload(
@@ -116,6 +120,14 @@ async def send_channel_webhook(
     try:
         validate_webhook_url(url)
         if http_client is not None:
+            if isinstance(http_client, httpx.AsyncClient):
+                if getattr(http_client, "follow_redirects", False):
+                    raise ValueError("Caller-injected HTTP client cannot enable redirects")
+                transport = getattr(http_client, "_transport", None)
+                if isinstance(transport, httpx.AsyncHTTPTransport):
+                    backend = getattr(getattr(transport, "_pool", None), "_network_backend", None)
+                    if not isinstance(backend, network_security.SafeAsyncBackend):
+                        raise ValueError("Caller-injected AsyncClient must use SafeAsyncBackend outbound policy")
             resp = await http_client.post(url, json=payload, timeout=8.0)
         else:
             async with network_security.create_safe_async_client(

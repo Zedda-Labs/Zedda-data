@@ -70,6 +70,14 @@ def parse_ip_literal(host: str) -> Optional[ipaddress._BaseAddress]:
         return ipaddress.ip_address(clean)
     except ValueError:
         pass
+    if clean.lower().startswith("::ffff:"):
+        v4_suffix = clean[7:]
+        try:
+            packed = socket.inet_aton(v4_suffix)
+            v4 = ipaddress.IPv4Address(packed)
+            return ipaddress.IPv6Address(f"::ffff:{v4}")
+        except OSError:
+            return None
     try:
         packed = socket.inet_aton(clean)
         return ipaddress.IPv4Address(packed)
