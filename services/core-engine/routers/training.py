@@ -397,7 +397,12 @@ async def start_training_run(
             await task
             async with database.AsyncSessionLocal() as poll_db:
                 finished = await poll_db.get(TrainingRun, run_id)
-                if finished and finished.status == "failed":
+                if finished is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Training run was deleted during execution",
+                    )
+                if finished.status == "failed":
                     raise HTTPException(status_code=500, detail=f"AutoML training failed: {finished.error_message}")
                 arts_res = await poll_db.execute(
                     select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)

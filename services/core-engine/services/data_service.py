@@ -37,9 +37,51 @@ SUPPORTED_FORMATS = {
 }
 
 
+_ALLOWED_UPLOAD_SUFFIXES = frozenset({".csv", ".xlsx", ".xls", ".parquet", ".json", ".jsonl"})
+
+DATASET_STAGE_RAW = "raw"
+DATASET_STAGE_CLEAN = "clean"
+DATASET_STAGE_FEATURES = "features"
+DATASET_STAGE_JOINED = "joined"
+VALID_DATASET_STAGES = frozenset({
+    DATASET_STAGE_RAW,
+    DATASET_STAGE_CLEAN,
+    DATASET_STAGE_FEATURES,
+    DATASET_STAGE_JOINED,
+    "vision",
+})
+_LEGACY_STAGE_ALIASES = {
+    "cleaned": DATASET_STAGE_CLEAN,
+    "engineered": DATASET_STAGE_FEATURES,
+}
+
+
+def normalize_dataset_stage(stage: Optional[str]) -> str:
+    """Normalize canonical and legacy dataset stage identifiers cleanly."""
+    clean = (stage or DATASET_STAGE_RAW).strip().lower()
+    if not clean:
+        return DATASET_STAGE_RAW
+    return _LEGACY_STAGE_ALIASES.get(clean, clean)
+
+
+def _safe_temp_suffix(filename: str, fmt: str) -> str:
+    raw_ext = f".{filename.rsplit('.', 1)[-1].lower()}" if "." in (filename or "") else ""
+    if raw_ext in _ALLOWED_UPLOAD_SUFFIXES:
+        return raw_ext
+    fmt_default = {
+        "csv": ".csv",
+        "excel": ".xlsx",
+        "parquet": ".parquet",
+        "json": ".json",
+    }.get(fmt)
+    if fmt_default:
+        return fmt_default
+    raise ValueError(f"Unsupported upload suffix: {raw_ext or 'none'}")
+
+
 def detect_format(filename: str, content_type: str = "") -> str:
     """Detect file format from extension."""
-    ext = filename.rsplit(".", 1)[-1].lower()
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
     fmt_map = {
         "csv": "csv",
         "xlsx": "excel",
@@ -54,12 +96,13 @@ def detect_format(filename: str, content_type: str = "") -> str:
 def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
     """
     Load file bytes into a Polars DataFrame.
-    Supports CSV, Excel, Parquet, and JSON.
+    Supports CSV, Excel, Parquet, and JSON with strict temp suffix allowlisting.
     """
     fmt = detect_format(filename)
+    safe_suffix = _safe_temp_suffix(filename, fmt)
 
     with tempfile.NamedTemporaryFile(
-        suffix=f".{filename.rsplit('.', 1)[-1]}", delete=False
+        suffix=safe_suffix, delete=False
     ) as tmp:
         tmp.write(file_bytes)
         tmp_path = tmp.name

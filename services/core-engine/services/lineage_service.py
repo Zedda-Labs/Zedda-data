@@ -154,14 +154,16 @@ async def build_project_lineage(db: AsyncSession, project_id: str) -> Dict[str, 
             }
         )
 
-    # 1. Datasets (raw, cleaned, engineered, joined, vision)
+    # 1. Datasets (canonical: raw, clean, features, joined, vision + legacy aliases cleaned/engineered)
+    from services import data_service
+
     for d in datasets:
-        stage = d.stage or "raw"
+        stage = data_service.normalize_dataset_stage(d.stage)
         node_type = {
-            "raw": "dataset_raw",
-            "cleaned": "dataset_clean",
-            "engineered": "dataset_features",
-            "joined": "dataset_joined",
+            data_service.DATASET_STAGE_RAW: "dataset_raw",
+            data_service.DATASET_STAGE_CLEAN: "dataset_clean",
+            data_service.DATASET_STAGE_FEATURES: "dataset_features",
+            data_service.DATASET_STAGE_JOINED: "dataset_joined",
         }.get(stage, f"dataset_{stage}")
 
         add_node(
@@ -193,7 +195,10 @@ async def build_project_lineage(db: AsyncSession, project_id: str) -> Dict[str, 
             }
         )
         if d.parent_dataset_id:
-            edge_label = "features" if stage == "engineered" else ("clean" if stage == "cleaned" else stage)
+            edge_label = (
+                "features" if stage == data_service.DATASET_STAGE_FEATURES
+                else ("clean" if stage == data_service.DATASET_STAGE_CLEAN else stage)
+            )
             raw_edges.append((f"dataset:{d.parent_dataset_id}", f"dataset:{d.id}", edge_label))
 
         meta = d.metadata_json or {}

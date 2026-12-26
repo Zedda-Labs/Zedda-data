@@ -150,6 +150,32 @@ async def upload_dataset(
 
 
 @router.get("/{dataset_id}/profile", response_model=dict)
+async def get_dataset_profile(
+    dataset_id: str,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Read-only dataset profile endpoint; never mutates Dataset rows or cache state."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=False)
+
+    cache_key = dataset.cache_key or cache_service.compute_step_cache_key(
+        dataset.project_id,
+        "profile",
+        cache_service.dataset_fingerprint(dataset),
+        {"version": 1},
+    )
+    if dataset.profile_json:
+        return {**dataset.profile_json, "cached": True, "cacheKey": cache_key}
+
+    df = await _load_dataset_df(dataset)
+    profile = await asyncio.to_thread(data_service.profile_dataframe, df)
+    return {**profile, "cached": False, "cacheKey": cache_key}
+
+
 @router.post("/{dataset_id}/profile", response_model=dict)
 async def profile_dataset(
     dataset_id: str,
@@ -158,8 +184,7 @@ async def profile_dataset(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Compute a full dataset profile using DuckDB (with content-hash cache hit unless force=True).
-    Returns schema, types, quality score, missing rates, correlations, and target detection.
+    Compute and persist a full dataset profile using Polars/DuckDB (content-hash cached unless force=True).
     """
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
@@ -202,19 +227,60 @@ async def profile_dataset(
 @router.get("/{dataset_id}/preview", response_model=DataPreviewResponse)
 async def preview_dataset(
     dataset_id: str,
-    stage: str = "raw",
+    stage: Optional[str] = Query(default=None),
     max_rows: int = 50,
     user: Optional[User] = Depends(auth_service.get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return a paginated preview of the dataset (first N rows)."""
+    """Return a paginated preview of the dataset (honoring explicit stage selection when supplied)."""
+    from sqlalchemy import select as sa_select
+
     dataset = await db.get(Dataset, dataset_id)
     if not dataset:
         raise HTTPException(status_code=404, detail="Dataset not found")
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=False)
 
-    df = await _load_dataset_df(dataset)
+    target_dataset = dataset
+    if stage is not None and stage.strip():
+        requested_stage = data_service.normalize_dataset_stage(stage)
+        if requested_stage not in data_service.VALID_DATASET_STAGES:
+            raise HTTPException(status_code=422, detail=f"Invalid dataset stage: '{stage}'")
+
+        current_stage = data_service.normalize_dataset_stage(dataset.stage)
+        if requested_stage != current_stage:
+            proj_datasets = (
+                await db.execute(
+                    sa_select(Dataset)
+                    .where(Dataset.project_id == dataset.project_id)
+                    .order_by(Dataset.created_at.desc())
+                )
+            ).scalars().all()
+            direct_child = next(
+                (
+                    d
+                    for d in proj_datasets
+                    if d.parent_dataset_id == dataset.id
+                    and data_service.normalize_dataset_stage(d.stage) == requested_stage
+                ),
+                None,
+            )
+            matched = direct_child or next(
+                (
+                    d
+                    for d in proj_datasets
+                    if data_service.normalize_dataset_stage(d.stage) == requested_stage
+                ),
+                None,
+            )
+            if matched is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"No dataset found for requested stage '{requested_stage}'",
+                )
+            target_dataset = matched
+
+    df = await _load_dataset_df(target_dataset)
     preview = data_service.get_preview(df, max_rows=min(max_rows, 500))
 
     return DataPreviewResponse(
