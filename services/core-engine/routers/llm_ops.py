@@ -517,7 +517,7 @@ def _resolve_llm_read_org_id(user: Optional[User]) -> Optional[str]:
         if not user.org_id:
             raise HTTPException(status_code=403, detail="User is not attached to an organization")
         return user.org_id
-    if (settings.ENV or "").strip().lower() == "production":
+    if settings.is_production:
         raise HTTPException(status_code=401, detail="Authentication required")
     return None
 

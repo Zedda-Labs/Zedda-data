@@ -38,6 +38,7 @@ from routers import (
     vision,
 )
 from services import quota_service, scheduler_service
+from services.security_middleware import SecurityHardeningMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
@@ -73,11 +74,12 @@ async def lifespan(app: FastAPI):
     stop_scheduler = asyncio.Event()
     scheduler_task = None
     is_redis_worker = (settings.WORKER_MODE or "").strip().lower() == "redis"
-    if settings.ENABLE_SCHEDULER and settings.ENV != "test" and not is_redis_worker:
+    if settings.ENABLE_SCHEDULER and not settings.is_test and not is_redis_worker:
         scheduler_task = asyncio.create_task(scheduler_service.scheduler_background_loop(stop_scheduler, interval_seconds=60))
 
     logger.info(f"AutoSage Core Engine running — ENV: {settings.ENV}")
-    logger.info(f"API docs: http://{settings.HOST}:{settings.PORT}/docs")
+    if settings.docs_enabled:
+        logger.info(f"API docs: http://{settings.HOST}:{settings.PORT}/docs")
 
     yield
 
@@ -100,9 +102,9 @@ app = FastAPI(
         "Computer Vision, Model Governance & LLM Ops backend for AutoSage."
     ),
     version="0.4.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
     lifespan=lifespan,
 )
 
@@ -112,6 +114,7 @@ async def handle_storage_backend_error(_request, exc: StorageBackendError):
     logger.error("Controlled storage failure: %s", exc)
     return JSONResponse(status_code=503, content={"detail": "Object storage service unavailable"})
 
+app.add_middleware(SecurityHardeningMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -194,8 +197,10 @@ def mount_static_ui(target_app: FastAPI, ui_dir: str | pathlib.Path | None) -> b
 if not mount_static_ui(app, settings.STATIC_UI_DIR):
     @app.get("/", tags=["Root"])
     async def root():
-        return {
+        payload = {
             "message": "AutoSage Core Engine API",
-            "docs": "/docs",
             "health": "/health",
         }
+        if settings.docs_enabled:
+            payload["docs"] = "/docs"
+        return payload

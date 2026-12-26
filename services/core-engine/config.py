@@ -75,8 +75,27 @@ class Settings(BaseSettings):
     MLFLOW_TRACKING_URI: str = "http://localhost:5000"
     MLFLOW_EXPERIMENT_NAME: str = "autosage-automl"
 
-    # CORS
+    # CORS & Trusted Proxy / Docs / Rate Limiting (INFRA-07)
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    ENABLE_API_DOCS: bool | None = None
+    TRUSTED_PROXY_IPS: str = ""
+    CSP_POLICY: str = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self' https: http://localhost:* http://127.0.0.1:*; "
+        "frame-ancestors 'none'; "
+        "object-src 'none'; "
+        "base-uri 'self'"
+    )
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_FAIL_CLOSED_IN_PROD: bool = True
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 30
+    RATE_LIMIT_PREDICT_PER_MINUTE: int = 300
+    RATE_LIMIT_LLM_PER_MINUTE: int = 60
+    RATE_LIMIT_GENERAL_PER_MINUTE: int = 600
 
     # Auth / JWT / Multi-Tenant
     JWT_ALGORITHM: str = "HS256"
@@ -141,8 +160,22 @@ class Settings(BaseSettings):
         return (self.ENV or "").strip().lower() == "development"
 
     @property
+    def is_test(self) -> bool:
+        return (self.ENV or "").strip().lower() == "test"
+
+    @property
     def is_production(self) -> bool:
         return (self.ENV or "").strip().lower() == "production"
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_API_DOCS is not None:
+            return bool(self.ENABLE_API_DOCS)
+        return not self.is_production
+
+    @property
+    def trusted_proxy_ips_list(self) -> List[str]:
+        return [p.strip() for p in self.TRUSTED_PROXY_IPS.split(",") if p.strip()]
 
     @property
     def is_s3_strict(self) -> bool:
