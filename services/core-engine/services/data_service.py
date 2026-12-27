@@ -652,33 +652,58 @@ def generate_auto_cleaning_steps(profile: Dict[str, Any]) -> List[Dict[str, Any]
     for col in profile.get("columns", []):
         name = col["name"]
 
-        # Drop constant columns
+        # Suggest dropping constant columns — NEVER preselected without explicit approval
         if col.get("isConstant"):
-            steps.append({"type": "drop_column", "column": name, "params": {},
-                          "reason": "Constant column has no variance"})
+            steps.append({
+                "type": "drop_column",
+                "column": name,
+                "params": {},
+                "preselected": False,
+                "reason": "Constant column has no variance",
+            })
             continue
 
-        # Drop columns with >80% missing
+        # Suggest dropping columns with >80% missing — NEVER preselected without explicit approval
         if col.get("nullPct", 0) > 0.8:
-            steps.append({"type": "drop_column", "column": name, "params": {},
-                          "reason": f"{col['nullPct']:.1%} missing — too high to impute"})
+            steps.append({
+                "type": "drop_column",
+                "column": name,
+                "params": {},
+                "preselected": False,
+                "reason": f"{col['nullPct']:.1%} missing — too high to impute",
+            })
             continue
 
         # Fill missing values for numeric columns
         if col.get("nullPct", 0) > 0 and col.get("type") in ("integer", "float"):
             strategy = "median" if col.get("nullPct", 0) < 0.3 else "mean"
-            steps.append({"type": "fill_missing", "column": name,
-                          "params": {"strategy": strategy}, "reason": f"Fill {col['nullPct']:.1%} missing values"})
+            steps.append({
+                "type": "fill_missing",
+                "column": name,
+                "params": {"strategy": strategy},
+                "preselected": True,
+                "reason": f"Fill {col['nullPct']:.1%} missing values",
+            })
 
         # Fill missing values for categorical columns
         if col.get("nullPct", 0) > 0 and col.get("type") == "categorical":
-            steps.append({"type": "fill_missing", "column": name,
-                          "params": {"strategy": "mode"}, "reason": "Fill categorical missing with mode"})
+            steps.append({
+                "type": "fill_missing",
+                "column": name,
+                "params": {"strategy": "mode"},
+                "preselected": True,
+                "reason": "Fill categorical missing with mode",
+            })
 
-    # Always add remove_duplicates if any exist
+    # Always suggest remove_duplicates if any exist
     if profile.get("duplicateRowCount", 0) > 0:
-        steps.append({"type": "remove_duplicates", "column": None, "params": {},
-                      "reason": f"Remove {profile['duplicateRowCount']} duplicate rows"})
+        steps.append({
+            "type": "remove_duplicates",
+            "column": None,
+            "params": {},
+            "preselected": True,
+            "reason": f"Remove {profile['duplicateRowCount']} duplicate rows",
+        })
 
     return steps
 

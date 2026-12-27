@@ -297,7 +297,7 @@ export async function approveDatasetTypes(
 
 export async function getAutoCleanSteps(
   datasetId: string
-): Promise<{ steps: Array<{ type: string; column?: string; params?: Record<string, any>; reason?: string }>; count: number }> {
+): Promise<{ steps: Array<{ type: string; column?: string; params?: Record<string, any>; reason?: string; preselected?: boolean }>; count: number }> {
   return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/auto-clean-steps`);
 }
 
