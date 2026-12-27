@@ -2,9 +2,11 @@ include README.md
 recursive-include zedda_data/_web_dist *
 recursive-include zedda_data/_engine *
 recursive-include autosage *.py
-global-exclude __pycache__ *.py[cod] *.db *.db-* *.sqlite* *.duckdb* *.env* .DS_Store .pytest_cache .ruff_cache .mypy_cache *.log
+global-exclude __pycache__ *.py[cod] *.db *.db-* *.sqlite* *.duckdb* *.env* *.pem *.key .DS_Store .pytest_cache .ruff_cache .mypy_cache *.log
 prune zedda_data/_engine/.venv
 prune zedda_data/_engine/venv
 prune zedda_data/_engine/tests
 prune zedda_data/_engine/storage_data
+prune zedda_data/_engine/local_storage
+prune zedda_data/_engine/artifacts
 prune zedda_data/_engine/mlruns

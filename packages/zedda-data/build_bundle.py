@@ -38,6 +38,7 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     ".pytest_cache",
     ".ruff_cache",
     ".mypy_cache",
+    ".git",
     ".venv",
     "venv",
     "env",
@@ -47,6 +48,8 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     "build",
     "tests",
     "storage_data",
+    "local_storage",
+    "artifacts",
     "mlruns",
     "mlartifacts",
     ".env",
@@ -55,6 +58,8 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     "*.db-*",
     "*.sqlite*",
     "*.duckdb*",
+    "*.pem",
+    "*.key",
     "*.log",
 )
 
@@ -80,9 +85,13 @@ def build_static_ui() -> None:
     env = os.environ.copy()
     env["NEXT_OUTPUT_MODE"] = "export"
     env["NEXT_PUBLIC_EMBEDDED_UI"] = "1"
-    npm_cmd = "npm.cmd" if os.name == "nt" else "npm"
-    print("[build_bundle] Building static Next.js UI export (`apps/web/out`)...")
-    subprocess.run([npm_cmd, "run", "build:export"], cwd=str(WEB_SRC), env=env, check=True)
+    pnpm_bin = shutil.which("pnpm")
+    if pnpm_bin and (WEB_SRC / "pnpm-lock.yaml").is_file():
+        runner = pnpm_bin
+    else:
+        runner = "npm.cmd" if os.name == "nt" else "npm"
+    print(f"[build_bundle] Building static Next.js UI export (`apps/web/out`) using {runner}...")
+    subprocess.run([runner, "run", "build:export"], cwd=str(WEB_SRC), env=env, check=True)
 
 
 def stage_bundles(build_ui: bool = False, require_ui: bool = True) -> dict[str, int]:
