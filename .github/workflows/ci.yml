@@ -1,0 +1,157 @@
+name: AutoSage CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-tests:
+    name: Backend Tests (Postgres 16 + Redis 7 + Migrations)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: autosage_ci
+          POSTGRES_PASSWORD: ci_strong_password_123456
+          POSTGRES_DB: autosage_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        command: redis-server --requirepass ci_redis_pass_987654
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli -a ci_redis_pass_987654 ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      ENV: test
+      REQUIRE_AUTH: "false"
+      SECRET_KEY: "ci-jwt-signing-secret-must-be-at-least-thirty-two-chars"
+      ENCRYPTION_KEY: "ci-data-encryption-key-must-be-at-least-thirty-two-chars"
+      ARTIFACT_SIGNING_KEY: "ci-artifact-signing-key-at-least-thirty-two-chars"
+      DATABASE_URL: "postgresql+asyncpg://autosage_ci:ci_strong_password_123456@127.0.0.1:5432/autosage_ci"
+      REDIS_URL: "redis://:ci_redis_pass_987654@127.0.0.1:6379/0"
+      PYTHONPATH: "packages/sdk-python:packages/zedda-data"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Core Engine + SDK + CLI dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/core-engine/requirements.lock pytest pytest-asyncio httpx websockets build
+          pip install -e packages/sdk-python
+          pip install -e packages/zedda-data
+
+      - name: Run Alembic migrations on PostgreSQL 16
+        working-directory: services/core-engine
+        run: alembic upgrade head
+
+      - name: Run security, multi-tenant, RBAC, LLM, perf & medium regression tests
+        working-directory: services/core-engine
+        run: |
+          pytest -v --tb=short \
+            tests/test_medium_test_infrastructure.py \
+            tests/test_medium_auth_hardening.py \
+            tests/test_medium_quota_atomic.py \
+            tests/test_medium_llm_stability.py \
+            tests/test_medium_data_semantics.py \
+            tests/test_medium_api_safety.py \
+            tests/test_medium_perf_async_loop.py \
+            tests/test_medium_perf_db_queries.py \
+            tests/test_medium_perf_memory.py \
+            tests/test_medium_ml_metrics_drift.py \
+            tests/test_medium_ml_pipeline_consistency.py \
+            tests/test_medium_sdk_telemetry_params.py \
+            tests/test_medium_sdk_onnx_dag.py \
+            tests/test_medium_cli_packaging.py \
+            tests/test_medium_infra_storage_worker.py \
+            tests/test_medium_infra_docker_deps.py \
+            tests/test_medium_infra_api_hardening.py
+
+  cli-packaging:
+    name: SDK & Zedda CLI Packaging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheels and verify packaging metadata
+        run: |
+          python -m pip install --upgrade pip build pytest httpx websockets
+          python packages/zedda-data/build_bundle.py --allow-missing-ui
+          python -m build --wheel packages/sdk-python
+          python -m build --wheel packages/zedda-data
+          pip check
+
+      - name: Run CLI packaging tests
+        working-directory: services/core-engine
+        run: |
+          pip install -r requirements.lock
+          pytest tests/test_medium_cli_packaging.py tests/test_phased_cli_packaging.py -v --tb=short
+
+  frontend-quality:
+    name: Frontend Typecheck, Lint, Unit Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck, Lint, Unit Tests & Static Export Build
+        working-directory: apps/web
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+          npm run build:export
+          npm run build
+
+  docker-compose-check:
+    name: Docker Compose & Multi-Stage Image Verification
+    runs-on: ubuntu-latest
+    env:
+      ENV: production
+      REQUIRE_AUTH: "true"
+      SECRET_KEY: "ci-production-jwt-signing-secret-must-be-32-chars"
+      ENCRYPTION_KEY: "ci-production-encryption-secret-must-be-32-chars"
+      ARTIFACT_SIGNING_KEY: "ci-production-artifact-signing-secret-32-chars"
+      POSTGRES_USER: autosage_prod
+      POSTGRES_PASSWORD: ci_prod_postgres_password_123
+      POSTGRES_DB: autosage
+      REDIS_PASSWORD: ci_prod_redis_password_123
+      MINIO_ROOT_USER: ci_minio_admin
+      MINIO_ROOT_PASSWORD: ci_prod_minio_password_123
+      CORS_ORIGINS: "https://app.example.com"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate docker compose config
+        run: docker compose config -q
+      - name: Build production Docker images
+        run: |
+          docker build -f services/core-engine/Dockerfile services/core-engine
+          docker build -f services/ml-worker/Dockerfile services
+          docker build -f apps/web/Dockerfile apps/web

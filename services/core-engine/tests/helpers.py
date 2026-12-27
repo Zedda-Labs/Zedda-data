@@ -35,6 +35,9 @@ def isolated_app_client(monkeypatch, prefix: str = "autosage_p2_"):
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
     monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
     monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")
+    monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
+    monkeypatch.setattr(settings, "WORKER_MODE", "inline")
+    monkeypatch.setattr(settings, "REDIS_URL", "")
 
     import database
     import main as main_mod
