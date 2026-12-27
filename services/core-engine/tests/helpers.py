@@ -56,6 +56,7 @@ def isolated_app_client(monkeypatch, prefix: str = "autosage_p2_"):
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     from config import settings
+    monkeypatch.setattr(settings, "HOST", "127.0.0.1")
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
     monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
     monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")

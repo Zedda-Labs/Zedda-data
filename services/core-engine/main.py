@@ -50,6 +50,8 @@ logger = logging.getLogger("autosage.core")
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context — runs setup on startup and tears down cleanly."""
     logger.info("AutoSage Core Engine starting up...")
+    if (settings.ENV or "").strip().lower() != "test":
+        settings.validate_network_security()
     settings.validate_production_security()
 
     try:

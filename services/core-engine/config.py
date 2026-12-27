@@ -35,9 +35,17 @@ _WEAK_SERVICE_PASSWORDS = frozenset({
 })
 
 
+_LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def is_local_bind_host(host: str) -> bool:
+    """Return True only when the configured bind host is strictly local loopback."""
+    return (host or "").strip().lower() in _LOCAL_BIND_HOSTS
+
+
 class Settings(BaseSettings):
     # Server
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     PORT: int = 8000
     ENV: str = "development"
     PUBLIC_API_URL: str = "http://localhost:8000"
@@ -134,6 +142,22 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return (self.ENV or "").strip().lower() == "production"
+
+    def validate_network_security(self) -> None:
+        """Refuse to expose any non-local bind host unless login and strong JWT secret are enabled."""
+        if is_local_bind_host(self.HOST):
+            return
+        if not self.REQUIRE_AUTH:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}' without authentication: "
+                "set REQUIRE_AUTH=true or bind HOST=127.0.0.1."
+            )
+        secret_key = (self.SECRET_KEY or "").strip()
+        if not secret_key or secret_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(secret_key) < 32:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}': "
+                "SECRET_KEY must be set to a strong non-placeholder secret (>= 32 characters)."
+            )
 
     def validate_production_security(self) -> None:
         """Fail fast on insecure defaults or missing secrets when running in production."""

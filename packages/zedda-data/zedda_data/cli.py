@@ -82,12 +82,20 @@ def resolve_data_dir(cli_data_dir: Optional[str] = None) -> pathlib.Path:
     return data_dir
 
 
+_LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def is_local_host(host: str) -> bool:
+    return (host or "").strip().lower() in _LOCAL_BIND_HOSTS
+
+
 def ensure_secret_key(data_dir: pathlib.Path) -> str:
     """Return stable Fernet/JWT secret key persisted inside `data_dir/.secret_key`."""
     existing = (os.environ.get("SECRET_KEY") or "").strip()
     if existing and existing not in (
         "change-this-in-production-use-strong-random-key",
         "change-me-to-a-long-random-secret-key",
+        "autosage-production-secret-key-change-me",
     ):
         return existing
 
@@ -138,8 +146,23 @@ def configure_environment(
     storage_dir = data_dir / "storage"
     mlruns_dir = data_dir / "mlruns"
 
+    os.environ["HOST"] = host
+    os.environ["PORT"] = str(port)
     os.environ["ZEDDA_DATA_DIR"] = str(data_dir)
     os.environ["ENV"] = os.environ.get("ENV") or "local"
+
+    if not is_local_host(host):
+        raw_req_auth = (os.environ.get("REQUIRE_AUTH") or "").strip().lower()
+        if raw_req_auth in {"0", "false", "no", "off"}:
+            raise RuntimeError(
+                f"Refusing to bind non-local host '{host}' with REQUIRE_AUTH=false. "
+                "Use --host 127.0.0.1 for local unauthenticated access or enable REQUIRE_AUTH=true."
+            )
+        os.environ["REQUIRE_AUTH"] = "true"
+        print(
+            f"[zedda] Network bind '{host}' detected — authentication enforcement (REQUIRE_AUTH=true) enabled.",
+            flush=True,
+        )
     if explicit_data_dir or not os.environ.get("DATABASE_URL"):
         os.environ["DATABASE_URL"] = db_url
     if explicit_data_dir or not os.environ.get("LOCAL_STORAGE_DIR"):
@@ -240,14 +263,18 @@ def _cmd_start(args: argparse.Namespace) -> int:
         )
         return 1
 
-    cfg_info = configure_environment(
-        data_dir=data_dir,
-        engine_dir=engine_dir,
-        web_dir=web_dir,
-        host=args.host,
-        port=args.port,
-        explicit_data_dir=bool(args.data_dir),
-    )
+    try:
+        cfg_info = configure_environment(
+            data_dir=data_dir,
+            engine_dir=engine_dir,
+            web_dir=web_dir,
+            host=args.host,
+            port=args.port,
+            explicit_data_dir=bool(args.data_dir),
+        )
+    except RuntimeError as exc:
+        print(f"[zedda] Error: {exc}", file=sys.stderr)
+        return 1
 
     try:
         run_migrations(engine_dir, cfg_info["database_url"])
