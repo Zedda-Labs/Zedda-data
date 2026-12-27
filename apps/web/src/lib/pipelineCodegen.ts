@@ -30,7 +30,7 @@ export function generatePipelineSdkCode(project: Project, lineage?: ProjectLinea
 
   return `"""
 Auto-generated ZenML-style Reproducible Pipeline for Project: ${project.name}
-Nodes tracked in Zedda Studio: ${nodeCount}
+Nodes tracked in AutoSage Data Studio: ${nodeCount}
 Run with: pip install -e packages/sdk-python && python ${slug}_pipeline.py
 """
 

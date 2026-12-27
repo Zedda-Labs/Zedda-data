@@ -952,7 +952,7 @@ async def list_prompt_evals(
 def _build_studio_system_prompt(context: Any) -> str:
     ctx = context.model_dump() if hasattr(context, "model_dump") else (context or {})
     lines = [
-        "You are Zedda Cortex, an AI Data Scientist assistant integrated into Zedda Data Studio.",
+        "You are AutoSage Cortex, an AI Data Scientist assistant integrated into AutoSage Data.",
         "Answer in the user's language using concrete numbers, column names, and metrics from context below.",
         "",
         f"CURRENT PROJECT: {ctx.get('projectName') or 'Unknown'} | Stage: {ctx.get('currentStage') or 'Unknown'}",

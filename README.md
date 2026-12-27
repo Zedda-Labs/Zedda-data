@@ -51,7 +51,7 @@ Zedda-data/
 
 ### Zero-Ops Local CLI (`zedda start`)
 
-Run Zedda Data locally without Docker, Postgres, Redis, or MinIO (uses embedded SQLite, DuckDB federation, inline worker, and the static Studio bundle when staged):
+Run AutoSage Data locally without Docker, Postgres, Redis, or MinIO (uses embedded SQLite, DuckDB federation, inline worker, and the static Studio bundle when staged):
 
 ```bash
 pip install -e packages/zedda-data

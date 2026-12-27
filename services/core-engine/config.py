@@ -3,10 +3,25 @@ AutoSage Core Engine — Configuration
 Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
+import os
 import pathlib
 from typing import List
 from urllib.parse import urlparse
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def get_app_version() -> str:
+    """Resolve the single canonical product version from the repository/bundle VERSION file."""
+    here = pathlib.Path(__file__).resolve()
+    candidates = [here.parent / "VERSION"]  # Packaged inside zedda_data/_engine/VERSION
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "VERSION")  # Monorepo root VERSION
+    for path in candidates:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return (os.getenv("APP_VERSION") or "").strip() or "0.5.0"
 
 
 _WEAK_PLACEHOLDER_SECRETS = frozenset({

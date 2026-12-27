@@ -64,11 +64,11 @@ export function HomeDashboard({
             </span>
             <span className="text-slate-300">•</span>
             <Badge variant="outline" className="text-[10px] font-mono border-slate-300 text-slate-700 bg-white">
-              Zedda Data v0.4.0
+              AutoSage Data v{process.env.NEXT_PUBLIC_APP_VERSION || "0.5.0"}
             </Badge>
           </div>
           <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-slate-900 flex items-center gap-2 flex-wrap">
-            Zedda Studio
+            AutoSage Data Studio
             <span className="text-sm font-normal text-slate-500 tracking-normal border-l border-slate-200 pl-2 ml-1">
               Lineage DAGs, Experiment Compare, Batch Serving & AI Security
             </span>

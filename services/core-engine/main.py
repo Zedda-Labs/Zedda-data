@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 import database
-from config import settings
+from config import get_app_version, settings
 from database import create_tables
 from storage import ensure_buckets_exist
 from routers import (
@@ -93,13 +93,16 @@ async def lifespan(app: FastAPI):
     logger.info("AutoSage Core Engine shutting down.")
 
 
+APP_VERSION = get_app_version()
+
+
 app = FastAPI(
     title="AutoSage Core Engine",
     description=(
         "Multi-tenant Enterprise Data Intelligence, AutoML, Deep Learning, "
-        "Computer Vision, Model Governance & LLM Ops backend for AutoSage."
+        "Computer Vision, Model Governance & LLM Ops backend for AutoSage Data."
     ),
-    version="0.4.0",
+    version=APP_VERSION,
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -141,7 +144,7 @@ async def health_check():
     return {
         "status": "ok",
         "service": "autosage-core-engine",
-        "version": "0.4.0",
+        "version": APP_VERSION,
         "environment": settings.ENV,
         "worker_mode": settings.WORKER_MODE,
     }

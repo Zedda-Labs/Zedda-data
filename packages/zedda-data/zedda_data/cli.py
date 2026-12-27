@@ -1,5 +1,5 @@
 """
-zedda CLI — Boot Zedda Data Studio + Core Engine + SQLite + DuckDB in one command.
+zedda CLI — Boot AutoSage Data Studio + Core Engine + SQLite + DuckDB in one command.
 """
 
 from __future__ import annotations
@@ -291,7 +291,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
     ui_status = f"Embedded Studio ({web_dir})" if web_dir else "API-only (no _web_dist bundle found)"
     print(
         "\n"
-        f"  Zedda Data v{__version__}\n"
+        f"  AutoSage Data v{__version__}\n"
         f"  Data Dir : {data_dir}\n"
         f"  Database : {cfg_info['database_url']}\n"
         f"  Web UI   : {ui_status}\n"
@@ -353,7 +353,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zedda",
-        description="Zedda Data CLI — Local MLOps Studio, Federation Engine & Feature Store",
+        description="AutoSage Data CLI (zedda) — Local MLOps Studio, Federation Engine & Feature Store",
     )
     parser.add_argument("-V", "--version", action="store_true", help="Show version and exit")
     sub = parser.add_subparsers(dest="command")

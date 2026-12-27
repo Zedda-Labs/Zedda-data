@@ -96,9 +96,14 @@ def stage_bundles(build_ui: bool = False, require_ui: bool = True) -> dict[str, 
 
     _reset_dir(ENGINE_DST)
     shutil.copytree(ENGINE_SRC, ENGINE_DST, ignore=ENGINE_IGNORE)
+    version_src = REPO_ROOT / "VERSION"
+    if version_src.is_file():
+        shutil.copy2(version_src, ENGINE_DST / "VERSION")
 
     _reset_dir(SDK_DST)
     shutil.copytree(SDK_SRC, SDK_DST, ignore=COMMON_IGNORE)
+    if version_src.is_file():
+        shutil.copy2(version_src, SDK_DST / "VERSION")
 
     _reset_dir(WEB_DST)
     if (WEB_OUT / "index.html").is_file():
