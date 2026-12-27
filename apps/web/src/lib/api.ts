@@ -15,10 +15,28 @@ export function getApiBase(): string {
   if (process.env.NEXT_PUBLIC_EMBEDDED_UI === "1") {
     return "";
   }
+  if (typeof window !== "undefined") {
+    const runtimeUrl = ((window as any).__AUTOSAGE_API_URL__ || "").trim().replace(/\/$/, "");
+    if (runtimeUrl && runtimeUrl !== "__SAME_ORIGIN__") return runtimeUrl;
+    const metaTag = typeof document !== "undefined"
+      ? document.querySelector('meta[name="autosage-api-url"]')?.getAttribute("content")
+      : null;
+    const metaUrl = (metaTag || "").trim().replace(/\/$/, "");
+    if (metaUrl && metaUrl !== "__SAME_ORIGIN__") return metaUrl;
+  }
   const configured = (process.env.NEXT_PUBLIC_API_URL || "").trim().replace(/\/$/, "");
   if (configured && configured !== "__SAME_ORIGIN__") return configured;
   if (typeof window !== "undefined") {
     return window.location.port === "3000" ? "http://localhost:8000" : "";
+  }
+  return "http://localhost:8000";
+}
+
+export function getPublicApiOrigin(): string {
+  const base = getApiBase();
+  if (base) return base;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
   }
   return "http://localhost:8000";
 }

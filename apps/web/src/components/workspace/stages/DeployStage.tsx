@@ -26,8 +26,8 @@ export function DeployStage() {
   const [exporting, setExporting] = useState(false);
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
   const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
-  const [thresholdDraft, setThresholdDraft] = useState<number>(0.5);
-  const [labelMapJson, setLabelMapJson] = useState<string>('{\n  "0": "0",\n  "1": "1"\n}');
+  const [thresholdOverrides, setThresholdOverrides] = useState<Record<string, number>>({});
+  const [labelMapOverrides, setLabelMapOverrides] = useState<Record<string, string>>({});
   const [savingPostProc, setSavingPostProc] = useState(false);
 
   const handleTestImageChange = (file: File | null) => {
@@ -45,15 +45,19 @@ export function DeployStage() {
   }, [testImageUrl]);
 
   const activeDeployment = project?.deployments.find(d => d.status === "active");
-  useEffect(() => {
-    if (!activeDeployment) return;
-    if (typeof activeDeployment.decisionThreshold === "number") {
-      setThresholdDraft(activeDeployment.decisionThreshold);
-    }
-    if (activeDeployment.labelMap && Object.keys(activeDeployment.labelMap).length > 0) {
-      setLabelMapJson(JSON.stringify(activeDeployment.labelMap, null, 2));
-    }
-  }, [activeDeployment?.id, activeDeployment?.decisionThreshold, activeDeployment?.labelMap]);
+  const activeDepKey = activeDeployment?.id || "__default__";
+  const thresholdDraft =
+    thresholdOverrides[activeDepKey] ??
+    (typeof activeDeployment?.decisionThreshold === "number" ? activeDeployment.decisionThreshold : 0.5);
+  const setThresholdDraft = (val: number) =>
+    setThresholdOverrides(prev => ({ ...prev, [activeDepKey]: val }));
+  const labelMapJson =
+    labelMapOverrides[activeDepKey] ??
+    (activeDeployment?.labelMap && Object.keys(activeDeployment.labelMap).length > 0
+      ? JSON.stringify(activeDeployment.labelMap, null, 2)
+      : '{\n  "0": "0",\n  "1": "1"\n}');
+  const setLabelMapJson = (val: string) =>
+    setLabelMapOverrides(prev => ({ ...prev, [activeDepKey]: val }));
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -455,6 +459,7 @@ export function DeployStage() {
           {(() => {
             const latestDep = backendDeps[0];
             const regName = project.registeredModels?.[0]?.name || "ChurnChampion";
+            const publicOrigin = api.getPublicApiOrigin();
             const featSample = (project.trainingRun?.featureColumns || []).slice(0, 4).reduce((acc, col) => {
               acc[col] = 0;
               return acc;
@@ -463,7 +468,7 @@ export function DeployStage() {
               ? `from autosage import AutoSageClient
 
 client = AutoSageClient(
-    base_url="http://localhost:8000",
+    base_url="${publicOrigin}",
     api_key="${latestDep?.apiKey || "sec_live_your_key"}",
     project_id="${project.id}",
 )
@@ -481,7 +486,7 @@ client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=
               : `from autosage import AutoSageClient
 
 client = AutoSageClient(
-    base_url="http://localhost:8000",
+    base_url="${publicOrigin}",
     api_key="${latestDep?.apiKey || "sec_live_your_key"}",
     project_id="${project.id}",
 )

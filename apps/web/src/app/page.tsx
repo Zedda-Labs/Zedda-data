@@ -76,10 +76,14 @@ export default function Home() {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    let active = true;
     const modal = new URLSearchParams(window.location.search).get("modal");
     if (modal === "billing" || modal === "orgs" || modal === "account") {
-      setAuthModalTab(modal);
-      setAuthModalOpen(true);
+      queueMicrotask(() => {
+        if (!active) return;
+        setAuthModalTab(modal);
+        setAuthModalOpen(true);
+      });
     }
     const handleOpenBilling = () => {
       setAuthModalTab("billing");
@@ -93,6 +97,7 @@ export default function Home() {
     window.addEventListener("autosage:open-billing", handleOpenBilling);
     window.addEventListener("autosage:auth-expired", handleAuthExpired);
     return () => {
+      active = false;
       window.removeEventListener("autosage:open-billing", handleOpenBilling);
       window.removeEventListener("autosage:auth-expired", handleAuthExpired);
     };
