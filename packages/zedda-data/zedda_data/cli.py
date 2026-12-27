@@ -215,7 +215,9 @@ def run_migrations(engine_dir: pathlib.Path, db_url: str) -> None:
     alembic_ini = engine_dir / "alembic.ini"
     alembic_dir = engine_dir / "alembic"
     if not alembic_ini.is_file() or not alembic_dir.is_dir():
-        return
+        raise FileNotFoundError(
+            f"Alembic configuration not found under '{engine_dir}' (expected alembic.ini and alembic/)"
+        )
 
     from alembic import command
     from alembic.config import Config
@@ -279,7 +281,8 @@ def _cmd_start(args: argparse.Namespace) -> int:
     try:
         run_migrations(engine_dir, cfg_info["database_url"])
     except Exception as exc:
-        print(f"[zedda] Warning: Alembic migration step reported: {exc}", file=sys.stderr)
+        print(f"[zedda] Error: Database migration failed: {exc}", file=sys.stderr)
+        return 1
 
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     url = f"http://{display_host}:{args.port}"

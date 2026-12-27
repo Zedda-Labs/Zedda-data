@@ -61,7 +61,8 @@ async def lifespan(app: FastAPI):
             await db.commit()
         logger.info("Database tables and default SaaS plans initialized.")
     except Exception as e:
-        logger.warning(f"Database setup warning (may already exist): {e}")
+        logger.exception("Database setup failed during startup")
+        raise RuntimeError(f"Database setup failed during startup: {e}") from e
 
     try:
         await asyncio.to_thread(ensure_buckets_exist)
