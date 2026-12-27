@@ -67,23 +67,13 @@ jobs:
         working-directory: services/core-engine
         run: |
           pytest -v --tb=short \
-            tests/test_medium_test_infrastructure.py \
-            tests/test_medium_auth_hardening.py \
-            tests/test_medium_quota_atomic.py \
-            tests/test_medium_llm_stability.py \
-            tests/test_medium_data_semantics.py \
-            tests/test_medium_api_safety.py \
-            tests/test_medium_perf_async_loop.py \
-            tests/test_medium_perf_db_queries.py \
-            tests/test_medium_perf_memory.py \
-            tests/test_medium_ml_metrics_drift.py \
-            tests/test_medium_ml_pipeline_consistency.py \
-            tests/test_medium_sdk_telemetry_params.py \
-            tests/test_medium_sdk_onnx_dag.py \
-            tests/test_medium_cli_packaging.py \
-            tests/test_medium_infra_storage_worker.py \
-            tests/test_medium_infra_docker_deps.py \
-            tests/test_medium_infra_api_hardening.py
+            tests/test_medium_*.py \
+            tests/test_phase1_1_projects_storage.py \
+            tests/test_phase1_3_automl_explain_export.py \
+            tests/test_phase1_4_serving_drift.py \
+            tests/test_phase2_4_sdk.py \
+            tests/test_phase3a_2_lineage_pipelines.py \
+            tests/test_phase5a_telemetry_sdk_alerts.py
 
   cli-packaging:
     name: SDK & Zedda CLI Packaging
