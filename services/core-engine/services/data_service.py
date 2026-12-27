@@ -7,12 +7,14 @@ This service completely replaces the browser-side Pyodide WASM engine.
 """
 
 import io
+import json
 import os
 import re
 import uuid
 import tempfile
 import logging
 import math
+from datetime import datetime, date as dt_date
 from typing import Optional, List, Dict, Any, Tuple
 
 import duckdb
@@ -51,40 +53,181 @@ def detect_format(filename: str, content_type: str = "") -> str:
     return fmt_map.get(ext, "csv")
 
 
+def _excel_cell_to_raw(cell: Any) -> Any:
+    """Extract Excel cell value without stripping fixed-width zero-padded numeric formats."""
+    val = cell.value
+    if val is None:
+        return None
+    if isinstance(val, datetime):
+        return val.isoformat(sep=" ")
+    if isinstance(val, dt_date):
+        return val.isoformat()
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int):
+        fmt = str(getattr(cell, "number_format", "") or "").strip()
+        if fmt and re.fullmatch(r"0+", fmt) and val >= 0:
+            return str(val).zfill(len(fmt))
+        return val
+    return val
+
+
+def _records_to_safe_polars(columns: List[str], col_values: Dict[str, List[Any]]) -> pl.DataFrame:
+    """Build a Polars DataFrame preserving raw strings whenever a column has mixed scalar types or leading-zero text."""
+    series_list: List[pl.Series] = []
+    for col in columns:
+        vals = col_values.get(col, [])
+        non_null = [v for v in vals if v is not None]
+        if not non_null:
+            series_list.append(pl.Series(col, vals, dtype=pl.String))
+            continue
+
+        # Treat bool separately from int (isinstance(True, int) is True in Python)
+        kinds = {
+            "bool" if isinstance(v, bool)
+            else "int" if isinstance(v, int)
+            else "float" if isinstance(v, float)
+            else "str"
+            for v in non_null
+        }
+        has_leading_zero_str = any(isinstance(v, str) and _is_leading_zero_code(v.strip()) for v in non_null)
+
+        if len(kinds) == 1 and not has_leading_zero_str:
+            kind = next(iter(kinds))
+            if kind == "bool":
+                series_list.append(pl.Series(col, vals, dtype=pl.Boolean))
+            elif kind == "int":
+                series_list.append(pl.Series(col, vals, dtype=pl.Int64))
+            elif kind == "float":
+                series_list.append(pl.Series(col, [float(v) if v is not None else None for v in vals], dtype=pl.Float64))
+            else:
+                series_list.append(pl.Series(col, [str(v) if v is not None else None for v in vals], dtype=pl.String))
+        elif kinds <= {"int", "float"} and not has_leading_zero_str:
+            series_list.append(pl.Series(col, [float(v) if v is not None else None for v in vals], dtype=pl.Float64))
+        else:
+            # Mixed scalar types (e.g. ints + 'abc', dates + '05/01/2026', or leading-zero codes): preserve text safely
+            str_vals = [
+                None if v is None else (json.dumps(v) if isinstance(v, (dict, list)) else str(v))
+                for v in vals
+            ]
+            series_list.append(pl.Series(col, str_vals, dtype=pl.String))
+
+    return pl.DataFrame(series_list)
+
+
+def _load_json_to_polars(raw_bytes: bytes, *, is_jsonl: bool) -> pl.DataFrame:
+    text = raw_bytes.decode("utf-8-sig", errors="replace")
+    if is_jsonl:
+        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    else:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            records = parsed
+        elif isinstance(parsed, dict):
+            # Columnar dict {"a": [...], "b": [...]}
+            if parsed and all(isinstance(v, list) for v in parsed.values()):
+                cols = list(parsed.keys())
+                return _records_to_safe_polars(cols, {c: list(parsed[c]) for c in cols})
+            records = [parsed]
+        else:
+            raise ValueError("JSON dataset must be an array of objects or a columnar object")
+
+    if not records:
+        return pl.DataFrame()
+    if not all(isinstance(r, dict) for r in records):
+        raise ValueError("JSON records must be objects")
+
+    columns: List[str] = []
+    seen_cols = set()
+    for rec in records:
+        for k in rec.keys():
+            ks = str(k)
+            if ks not in seen_cols:
+                seen_cols.add(ks)
+                columns.append(ks)
+    col_values = {c: [rec.get(c) for rec in records] for c in columns}
+    return _records_to_safe_polars(columns, col_values)
+
+
+def _load_excel_to_polars(tmp_path: str, ext: str) -> pl.DataFrame:
+    if ext == "xlsx":
+        import openpyxl
+
+        wb = openpyxl.load_workbook(tmp_path, read_only=True, data_only=True)
+        try:
+            ws = wb.active
+            rows_iter = ws.iter_rows(values_only=False)
+            header_cells = next(rows_iter, None)
+            if header_cells is None:
+                return pl.DataFrame()
+            columns = [
+                (str(c.value).strip() if c.value is not None and str(c.value).strip() else f"column_{idx + 1}")
+                for idx, c in enumerate(header_cells)
+            ]
+            col_values: Dict[str, List[Any]] = {c: [] for c in columns}
+            # Deduplicate raw Excel header collisions before building Polars columns cleanly
+            if len(set(columns)) != len(columns):
+                seen_h: Dict[str, int] = {}
+                uniq_cols: List[str] = []
+                for c in columns:
+                    cnt = seen_h.get(c, 0) + 1
+                    seen_h[c] = cnt
+                    uniq_cols.append(c if cnt == 1 else f"{c}_{cnt}")
+                columns = uniq_cols
+                col_values = {c: [] for c in columns}
+
+            n_cols = len(columns)
+            for row_cells in rows_iter:
+                for idx in range(n_cols):
+                    val = _excel_cell_to_raw(row_cells[idx]) if idx < len(row_cells) else None
+                    col_values[columns[idx]].append(val)
+            return _records_to_safe_polars(columns, col_values)
+        finally:
+            wb.close()
+    return pl.read_excel(tmp_path, engine="openpyxl")
+
+
 def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
     """
-    Load file bytes into a Polars DataFrame.
-    Supports CSV, Excel, Parquet, and JSON.
+    Load file bytes into a Polars DataFrame without guessing CSV schemas.
+    Supports CSV, Excel, Parquet, JSON, and JSONL.
     """
     fmt = detect_format(filename)
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "csv"
 
-    with tempfile.NamedTemporaryFile(
-        suffix=f".{filename.rsplit('.', 1)[-1]}", delete=False
-    ) as tmp:
+    with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
         tmp.write(file_bytes)
         tmp_path = tmp.name
 
     try:
         if fmt == "csv":
             try:
-                df = pl.read_csv(tmp_path, infer_schema_length=10000, try_parse_dates=True)
+                df = pl.read_csv(tmp_path, infer_schema=False)
             except UnicodeDecodeError:
                 df = pl.read_csv(
                     tmp_path,
-                    infer_schema_length=10000,
-                    try_parse_dates=True,
+                    infer_schema=False,
+                    encoding="utf8-lossy",
+                )
+            except pl.exceptions.ComputeError as exc:
+                if "utf-8" not in str(exc).lower() and "utf8" not in str(exc).lower():
+                    raise
+                df = pl.read_csv(
+                    tmp_path,
+                    infer_schema=False,
                     encoding="utf8-lossy",
                 )
         elif fmt == "excel":
-            df = pl.read_excel(tmp_path, engine="openpyxl")
+            df = _load_excel_to_polars(tmp_path, ext)
         elif fmt == "parquet":
             df = pl.read_parquet(tmp_path)
         elif fmt == "json":
-            df = pl.read_json(tmp_path)
+            df = _load_json_to_polars(file_bytes, is_jsonl=(ext == "jsonl"))
         else:
             raise ValueError(f"Unsupported format: {fmt}")
     finally:
-        os.unlink(tmp_path)
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
     # Normalize and deduplicate column names safely
     seen: Dict[str, int] = {}
@@ -257,6 +400,15 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
 
     # Correlations (numeric columns only, pairwise without fake 0 fill)
     correlations = _compute_correlations(df, max_cols=20)
+    suggestions = suggest_type_conversions(df)
+
+    # Mark leading-zero identifiers cleanly on column profile issues without auto-converting
+    for c_prof in columns_profile:
+        col_s = df[c_prof["name"]]
+        if col_s.dtype in (pl.Utf8, pl.String):
+            non_null_strs = [str(v).strip() for v in col_s.drop_nulls().to_list()]
+            if any(_is_leading_zero_code(v) for v in non_null_strs):
+                c_prof["issues"].append("Leading zeros detected — preserved as text identifier")
 
     # Detect target column and problem type
     target_col, problem_type = _detect_target(columns_profile, df)
@@ -272,6 +424,7 @@ def profile_dataframe(df: pl.DataFrame) -> Dict[str, Any]:
         "overallCompleteness": round(completeness, 4),
         "qualityScore": round(quality_score, 1),
         "columns": columns_profile,
+        "suggestedTypeConversions": suggestions,
         "detectedTargetColumn": target_col,
         "detectedProblemType": problem_type,
         "detectedPrimaryKey": next(
@@ -382,23 +535,32 @@ def apply_cleaning_steps(
 
             elif step_type == "convert_type":
                 new_type = str(params.get("new_type", "float")).lower()
+                date_format = params.get("date_format")
+                dayfirst = params.get("dayfirst")
+                on_error = str(params.get("on_error", "fail")).lower()
                 if col and col in df.columns:
-                    type_map = {
-                        "float": pl.Float64,
-                        "int": pl.Int64,
-                        "integer": pl.Int64,
-                        "str": pl.Utf8,
-                        "string": pl.Utf8,
-                        "bool": pl.Boolean,
-                        "boolean": pl.Boolean,
-                    }
-                    target_dtype = type_map.get(new_type, pl.Float64)
-                    df = df.with_columns(pl.col(col).cast(target_dtype, strict=False).alias(col))
+                    converted = _convert_column_strict(
+                        df[col],
+                        new_type,
+                        date_format=date_format,
+                        dayfirst=dayfirst,
+                        on_error=on_error,
+                    )
+                    df = df.with_columns(converted.alias(col))
                     log.append(f"Converted '{col}' to {new_type}")
 
             elif step_type == "parse_datetime":
+                date_format = params.get("date_format")
+                dayfirst = params.get("dayfirst")
+                on_error = str(params.get("on_error", "fail")).lower()
                 if col and col in df.columns:
-                    parsed = _coerce_datetime_series(df[col])
+                    parsed = _convert_column_strict(
+                        df[col],
+                        "datetime",
+                        date_format=date_format,
+                        dayfirst=dayfirst,
+                        on_error=on_error,
+                    )
                     df = df.with_columns(parsed.alias(col))
                     log.append(f"Parsed '{col}' as datetime")
 
@@ -471,6 +633,8 @@ def apply_cleaning_steps(
                     )
                     log.append(f"Replaced invalid values in '{col}' with null")
 
+        except ValueError:
+            raise
         except Exception as e:
             log.append(f"Error in step '{step_type}' on '{col}': {str(e)}")
             logger.warning(f"Cleaning step failed: {step_type} / {col} — {e}")
@@ -567,17 +731,505 @@ def compute_time_series(
 
 
 # ============================================================
-# HELPERS
+# HELPERS & STRICT TYPE CONVERSION SUGGESTIONS (F1-F3)
 # ============================================================
 
+_INT_TEXT_RE = re.compile(r"^[+-]?(?:0|[1-9]\d*)$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$")
+_SLASH_OR_DASH_DATE_RE = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$")
+
+
+def _is_leading_zero_code(val: str) -> bool:
+    """Return True for digit strings with leading zeros (e.g. '00123', '09876543210')."""
+    s = (val or "").strip()
+    return len(s) > 1 and s[0] == "0" and s.isdigit()
+
+
+def _parse_int_strict_val(raw: Any) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid integer value: {raw!r}")
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    if not _INT_TEXT_RE.fullmatch(s):
+        raise ValueError(f"Invalid integer value: {raw!r}")
+    return int(s)
+
+
+def _parse_float_strict_val(raw: Any) -> float:
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid float value: {raw!r}")
+    if isinstance(raw, (int, float)):
+        f = float(raw)
+        if not math.isfinite(f):
+            raise ValueError(f"Non-finite float value: {raw!r}")
+        return f
+    s = str(raw).strip()
+    if not s:
+        raise ValueError("Empty string is not a valid float")
+    try:
+        f = float(s)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid float value: {raw!r}") from exc
+    if not math.isfinite(f):
+        raise ValueError(f"Non-finite float value: {raw!r}")
+    return f
+
+
+def _parse_bool_strict_val(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw).strip().lower()
+    if s in {"true", "1", "yes"}:
+        return True
+    if s in {"false", "0", "no"}:
+        return False
+    raise ValueError(f"Invalid boolean value: {raw!r}")
+
+
+def _classify_date_tokens(values: List[str]) -> Dict[str, Any]:
+    """Inspect string values as dates without ever guessing ambiguous DD/MM vs MM/DD."""
+    iso_date = 0
+    iso_dt = 0
+    slash_sep: Optional[str] = None
+    mixed_seps = False
+    dmy_only = 0
+    mdy_only = 0
+    ambiguous_slash = 0
+    invalid: List[str] = []
+
+    for raw in values:
+        s = raw.strip()
+        if _ISO_DATE_RE.fullmatch(s):
+            try:
+                datetime.strptime(s, "%Y-%m-%d")
+                iso_date += 1
+                continue
+            except ValueError:
+                pass
+        if _ISO_DATETIME_RE.fullmatch(s):
+            norm = s.replace("T", " ")
+            matched = False
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    datetime.strptime(norm, fmt)
+                    matched = True
+                    break
+                except ValueError:
+                    continue
+            if matched:
+                iso_dt += 1
+                continue
+
+        m = _SLASH_OR_DASH_DATE_RE.fullmatch(s)
+        if m:
+            p1, sep, p2, yr = int(m.group(1)), m.group(2), int(m.group(3)), int(m.group(4))
+            if slash_sep is None:
+                slash_sep = sep
+            elif slash_sep != sep:
+                mixed_seps = True
+            can_dmy = 1 <= p2 <= 12 and 1 <= p1 <= 31
+            can_mdy = 1 <= p1 <= 12 and 1 <= p2 <= 31
+            if can_dmy:
+                try:
+                    datetime(yr, p2, p1)
+                except ValueError:
+                    can_dmy = False
+            if can_mdy:
+                try:
+                    datetime(yr, p1, p2)
+                except ValueError:
+                    can_mdy = False
+
+            if can_dmy and can_mdy:
+                ambiguous_slash += 1
+                continue
+            if can_dmy:
+                dmy_only += 1
+                continue
+            if can_mdy:
+                mdy_only += 1
+                continue
+
+        invalid.append(s)
+
+    valid_count = iso_date + iso_dt + dmy_only + mdy_only + ambiguous_slash
+    has_iso = (iso_date + iso_dt) > 0
+    has_slash = (dmy_only + mdy_only + ambiguous_slash) > 0
+    is_mixed = (has_iso and has_slash) or mixed_seps or (dmy_only > 0 and mdy_only > 0)
+
+    ambiguous_order = False
+    suggested_format: Optional[str] = None
+    format_options: List[str] = []
+
+    if valid_count > 0:
+        if has_iso and not has_slash:
+            suggested_format = "%Y-%m-%d" if iso_dt == 0 else "iso"
+            format_options = [suggested_format]
+        elif has_slash and not is_mixed:
+            sep = slash_sep or "/"
+            dmy_fmt = f"%d{sep}%m{sep}%Y"
+            mdy_fmt = f"%m{sep}%d{sep}%Y"
+            if dmy_only > 0 and mdy_only == 0:
+                suggested_format = dmy_fmt
+                format_options = [dmy_fmt]
+            elif mdy_only > 0 and dmy_only == 0:
+                suggested_format = mdy_fmt
+                format_options = [mdy_fmt]
+            else:
+                # All slash dates have p1 <= 12 and p2 <= 12: NEVER guess!
+                ambiguous_order = True
+                suggested_format = None
+                format_options = [dmy_fmt, mdy_fmt]
+        elif has_slash:
+            ambiguous_order = True
+            suggested_format = None
+            format_options = ["iso_and_dmy", "iso_and_mdy"] if has_iso else ["%d/%m/%Y", "%m/%d/%Y"]
+
+    return {
+        "valid_count": valid_count,
+        "invalid": invalid,
+        "ambiguous_order": ambiguous_order,
+        "is_mixed": is_mixed,
+        "suggested_format": suggested_format,
+        "format_options": format_options,
+    }
+
+
+def suggest_type_conversions(df: pl.DataFrame) -> List[Dict[str, Any]]:
+    """Inspect String columns and propose type conversions requiring explicit user approval."""
+    suggestions: List[Dict[str, Any]] = []
+    for col in df.columns:
+        s = df[col]
+        if s.dtype not in (pl.Utf8, pl.String):
+            continue
+        non_null = [str(v).strip() for v in s.drop_nulls().to_list()]
+        non_empty = [v for v in non_null if v != ""]
+        if not non_empty:
+            continue
+
+        # Never suggest numeric conversion for leading-zero identifier strings ('00123', '09876543210')
+        if any(_is_leading_zero_code(v) for v in non_empty):
+            continue
+
+        total = len(non_empty)
+        sample_vals = non_empty[:5]
+
+        # 1. Integer check
+        int_bad: List[str] = []
+        int_ok = 0
+        for v in non_empty:
+            try:
+                _parse_int_strict_val(v)
+                int_ok += 1
+            except ValueError:
+                if len(int_bad) < 5:
+                    int_bad.append(v)
+
+        if int_ok == total:
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "integer",
+                "suggestedFormat": None,
+                "formatOptions": [],
+                "ambiguousDateOrder": False,
+                "mixedDateFormats": False,
+                "validCount": int_ok,
+                "invalidCount": 0,
+                "invalidSamples": [],
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": "All values match whole integers cleanly",
+            })
+            continue
+
+        # 2. Float check
+        flt_bad: List[str] = []
+        flt_ok = 0
+        for v in non_empty:
+            try:
+                _parse_float_strict_val(v)
+                flt_ok += 1
+            except ValueError:
+                if len(flt_bad) < 5:
+                    flt_bad.append(v)
+
+        if flt_ok == total:
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "float",
+                "suggestedFormat": None,
+                "formatOptions": [],
+                "ambiguousDateOrder": False,
+                "mixedDateFormats": False,
+                "validCount": flt_ok,
+                "invalidCount": 0,
+                "invalidSamples": [],
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": "All values match finite numbers cleanly",
+            })
+            continue
+
+        # 3. Boolean check (strictly true/false literals; keep 'yes'/'no' categorical labels intact)
+        lowers = {v.lower() for v in non_empty}
+        if lowers <= {"true", "false"}:
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "boolean",
+                "suggestedFormat": None,
+                "formatOptions": [],
+                "ambiguousDateOrder": False,
+                "mixedDateFormats": False,
+                "validCount": total,
+                "invalidCount": 0,
+                "invalidSamples": [],
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": "All values are boolean literals",
+            })
+            continue
+
+        # 4. Datetime check (strict, never guesses DD/MM vs MM/DD)
+        dt_info = _classify_date_tokens(non_empty)
+        if dt_info["valid_count"] > 0 and dt_info["valid_count"] / total >= 0.8:
+            inv = dt_info["invalid"]
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "datetime",
+                "suggestedFormat": dt_info["suggested_format"],
+                "formatOptions": dt_info["format_options"],
+                "ambiguousDateOrder": dt_info["ambiguous_order"],
+                "mixedDateFormats": dt_info["is_mixed"],
+                "validCount": dt_info["valid_count"],
+                "invalidCount": len(inv),
+                "invalidSamples": inv[:5],
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": (
+                    "Ambiguous day/month order or mixed date formats — choose date format explicitly"
+                    if dt_info["ambiguous_order"]
+                    else "Values match explicit date format"
+                ),
+            })
+            continue
+
+        # 5. Partially numeric column (e.g. 20,000 numbers + 'abc') — flag invalid values clearly
+        if int_ok / total >= 0.8:
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "integer",
+                "suggestedFormat": None,
+                "formatOptions": [],
+                "ambiguousDateOrder": False,
+                "mixedDateFormats": False,
+                "validCount": int_ok,
+                "invalidCount": total - int_ok,
+                "invalidSamples": int_bad,
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": f"{total - int_ok} non-integer value(s) detected (e.g. {int_bad[0]!r}); keep as text or fix invalid rows first",
+            })
+        elif flt_ok / total >= 0.8:
+            suggestions.append({
+                "column": col,
+                "currentDtype": str(s.dtype),
+                "suggestedType": "float",
+                "suggestedFormat": None,
+                "formatOptions": [],
+                "ambiguousDateOrder": False,
+                "mixedDateFormats": False,
+                "validCount": flt_ok,
+                "invalidCount": total - flt_ok,
+                "invalidSamples": flt_bad,
+                "sampleValues": sample_vals,
+                "requiresApproval": True,
+                "reason": f"{total - flt_ok} non-numeric value(s) detected (e.g. {flt_bad[0]!r}); keep as text or fix invalid rows first",
+            })
+
+    return suggestions
+
+
+def _parse_single_date_strict(
+    raw: str,
+    *,
+    date_format: Optional[str],
+    dayfirst: Optional[bool],
+) -> datetime:
+    s = raw.strip()
+    if date_format == "iso":
+        if _ISO_DATE_RE.fullmatch(s):
+            return datetime.strptime(s, "%Y-%m-%d")
+        if _ISO_DATETIME_RE.fullmatch(s):
+            norm = s.replace("T", " ")
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    return datetime.strptime(norm, fmt)
+                except ValueError:
+                    continue
+        raise ValueError(f"Value {raw!r} does not match ISO date/datetime format")
+
+    if date_format in ("iso_and_dmy", "iso_and_mdy") or dayfirst is not None:
+        use_dmy = (date_format == "iso_and_dmy") if date_format in ("iso_and_dmy", "iso_and_mdy") else bool(dayfirst)
+        if _ISO_DATE_RE.fullmatch(s):
+            return datetime.strptime(s, "%Y-%m-%d")
+        if _ISO_DATETIME_RE.fullmatch(s):
+            norm = s.replace("T", " ")
+            for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+                try:
+                    return datetime.strptime(norm, fmt)
+                except ValueError:
+                    continue
+        m = _SLASH_OR_DASH_DATE_RE.fullmatch(s)
+        if m:
+            sep = m.group(2)
+            fmt = f"%d{sep}%m{sep}%Y" if use_dmy else f"%m{sep}%d{sep}%Y"
+            return datetime.strptime(s, fmt)
+        raise ValueError(f"Value {raw!r} does not match ISO or {'DD/MM/YYYY' if use_dmy else 'MM/DD/YYYY'}")
+
+    if date_format:
+        return datetime.strptime(s, date_format)
+
+    # No explicit format supplied: allow ONLY unambiguous ISO dates; never guess slash DD/MM vs MM/DD
+    if _ISO_DATE_RE.fullmatch(s):
+        return datetime.strptime(s, "%Y-%m-%d")
+    if _ISO_DATETIME_RE.fullmatch(s):
+        norm = s.replace("T", " ")
+        for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.strptime(norm, fmt)
+            except ValueError:
+                continue
+    raise ValueError(f"Ambiguous or unrecognized date value {raw!r}: explicit date_format is required")
+
+
+def _convert_column_strict(
+    series: pl.Series,
+    target_type: str,
+    *,
+    date_format: Optional[str] = None,
+    dayfirst: Optional[bool] = None,
+    on_error: str = "fail",
+) -> pl.Series:
+    """Strictly convert a Polars Series without silent nulls or ambiguous date guessing."""
+    t = (target_type or "").strip().lower()
+    if t in ("int", "integer"):
+        t = "integer"
+    elif t in ("float", "double"):
+        t = "float"
+    elif t in ("str", "string", "utf8"):
+        t = "string"
+    elif t in ("bool", "boolean"):
+        t = "boolean"
+    elif t in ("datetime", "date"):
+        t = "datetime"
+    else:
+        raise ValueError(f"Unsupported target type: {target_type!r}")
+
+    err_mode = (on_error or "fail").strip().lower()
+    if err_mode not in ("fail", "null"):
+        raise ValueError(f"Invalid on_error policy: {on_error!r}")
+
+    if t == "string":
+        return series.cast(pl.String)
+
+    raw_vals = series.to_list()
+    if t == "datetime":
+        if series.dtype in (pl.Datetime, pl.Date):
+            return series.cast(pl.Datetime)
+        # Check ambiguity across all non-null strings before converting unless format/dayfirst is explicit
+        if not date_format and dayfirst is None:
+            non_null_strs = [str(v).strip() for v in raw_vals if v is not None]
+            info = _classify_date_tokens(non_null_strs)
+            if info["ambiguous_order"] or info["is_mixed"]:
+                raise ValueError(
+                    f"Column '{series.name}' has ambiguous day/month order or mixed date formats; "
+                    f"specify an explicit date_format (e.g. '%d/%m/%Y', '%m/%d/%Y', 'iso_and_dmy', or 'iso_and_mdy')."
+                )
+            if info["suggested_format"]:
+                date_format = info["suggested_format"]
+
+    out: List[Any] = []
+    bad: List[str] = []
+    for v in raw_vals:
+        if v is None:
+            out.append(None)
+            continue
+        try:
+            if t == "integer":
+                out.append(_parse_int_strict_val(v))
+            elif t == "float":
+                out.append(_parse_float_strict_val(v))
+            elif t == "boolean":
+                out.append(_parse_bool_strict_val(v))
+            elif t == "datetime":
+                out.append(_parse_single_date_strict(str(v), date_format=date_format, dayfirst=dayfirst))
+        except ValueError:
+            if err_mode == "fail":
+                bad.append(str(v))
+            else:
+                out.append(None)
+
+    if bad:
+        samples = ", ".join(repr(x) for x in bad[:5])
+        raise ValueError(
+            f"Column '{series.name}' cannot convert cleanly to {t}: "
+            f"{len(bad)} invalid value(s) (samples: {samples}). Set on_error='null' explicitly to replace with null."
+        )
+
+    dtype_map = {
+        "integer": pl.Int64,
+        "float": pl.Float64,
+        "boolean": pl.Boolean,
+        "datetime": pl.Datetime,
+    }
+    return pl.Series(series.name, out, dtype=dtype_map[t])
+
+
+def apply_approved_type_conversions(
+    df: pl.DataFrame,
+    conversions: List[Dict[str, Any]],
+) -> Tuple[pl.DataFrame, List[str], List[str]]:
+    """Apply user-approved column conversions strictly without silent nulls or guessing."""
+    converted_cols: List[str] = []
+    logs: List[str] = []
+    for item in conversions:
+        col = item.get("column")
+        if not col or col not in df.columns:
+            raise ValueError(f"Column '{col}' not found in dataset")
+        target_type = item.get("target_type")
+        date_format = item.get("date_format")
+        dayfirst = item.get("dayfirst")
+        on_error = item.get("on_error", "fail")
+
+        converted_series = _convert_column_strict(
+            df[col],
+            str(target_type),
+            date_format=date_format,
+            dayfirst=dayfirst,
+            on_error=on_error,
+        )
+        df = df.with_columns(converted_series.alias(col))
+        converted_cols.append(col)
+        fmt_note = f" (format={date_format})" if date_format else ""
+        err_note = " [invalid->null]" if on_error == "null" else ""
+        logs.append(f"Approved conversion: '{col}' -> {target_type}{fmt_note}{err_note}")
+    return df, converted_cols, logs
+
+
 def _coerce_datetime_series(series: pl.Series) -> pl.Series:
-    """Convert Datetime/Date/Utf8 strings into a Polars Datetime series cleanly."""
+    """Convert Datetime/Date/ISO strings strictly without guessing ambiguous DD/MM vs MM/DD or silently nulling bad dates."""
     if series.dtype in (pl.Datetime, pl.Date):
         return series.cast(pl.Datetime)
     if series.dtype in (pl.Utf8, pl.String):
-        parsed = pd.to_datetime(series.to_pandas(), errors="coerce", format="mixed")
-        return pl.Series(series.name, parsed).cast(pl.Datetime, strict=False)
-    return pl.Series(series.name, [None] * len(series), dtype=pl.Datetime)
+        return _convert_column_strict(series, "datetime", on_error="fail")
+    raise ValueError(f"Column '{series.name}' dtype {series.dtype} cannot be parsed as datetime")
 
 
 def _infer_column_type(series: pl.Series, dtype: str, unique_count: int, n_rows: int) -> str:
@@ -593,15 +1245,6 @@ def _infer_column_type(series: pl.Series, dtype: str, unique_count: int, n_rows:
     if "date" in dtype_str or "time" in dtype_str:
         return "datetime"
     if "str" in dtype_str or "utf" in dtype_str:
-        valid = series.drop_nulls().head(100)
-        if len(valid) > 0:
-            sample_vals = valid.to_list()
-            # Heuristic: check date-like characters before trying heavy datetime parser
-            date_like = sum(1 for v in sample_vals if isinstance(v, str) and ("-" in v or "/" in v) and any(ch.isdigit() for ch in v))
-            if date_like / len(sample_vals) >= 0.8:
-                parsed = pd.to_datetime(pd.Series(sample_vals), errors="coerce", format="mixed")
-                if parsed.notna().mean() >= 0.8:
-                    return "datetime"
         name_lower = series.name.lower()
         looks_like_id = name_lower == "id" or name_lower.endswith("_id") or "uuid" in name_lower
         if unique_count == n_rows and (n_rows >= 20 or looks_like_id):

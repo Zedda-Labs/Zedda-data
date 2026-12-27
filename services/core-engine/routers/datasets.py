@@ -18,6 +18,7 @@ from database import get_db
 from models.orm_models import Dataset, Project, User, utc_now
 from schemas import (
     DatasetResponse, ProfileResponse, DataPreviewResponse,
+    ApproveTypeConversionsRequest, ApproveTypeConversionsResponse,
     CleaningRequest, CleaningResponse,
     FeatureEngineeringRequest, FeatureEngineeringResponse,
     VisualJoinCompileRequest,
@@ -170,7 +171,7 @@ async def profile_dataset(
         dataset.project_id,
         "profile",
         cache_service.dataset_fingerprint(dataset),
-        {"version": 1},
+        {"version": 2},
     )
     if not force and dataset.profile_json:
         hit = await cache_service.get_cache_entry(db, cache_key)
@@ -281,9 +282,12 @@ async def clean_dataset(
     df = await _load_dataset_df(dataset)
     profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
 
-    cleaned_df, log = await asyncio.to_thread(
-        data_service.apply_cleaning_steps, df, steps_dicts
-    )
+    try:
+        cleaned_df, log = await asyncio.to_thread(
+            data_service.apply_cleaning_steps, df, steps_dicts
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, cleaned_df)
     duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -353,6 +357,77 @@ async def clean_dataset(
         cached=False,
         cache_key=cache_key,
         duration_ms=duration_ms,
+        profile=profile_after,
+    )
+
+
+@router.post("/{dataset_id}/approve-types", response_model=ApproveTypeConversionsResponse)
+async def approve_dataset_type_conversions(
+    dataset_id: str,
+    request: ApproveTypeConversionsRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Apply user-approved column type conversions strictly without guessing dates or nulling bad values."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
+    df = await _load_dataset_df(dataset)
+    conv_dicts = [c.model_dump() for c in request.conversions]
+    t0 = time.perf_counter()
+    try:
+        typed_df, converted_cols, log = await asyncio.to_thread(
+            data_service.apply_approved_type_conversions, df, conv_dicts
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    profile_after = await asyncio.to_thread(data_service.profile_dataframe, typed_df)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    typed_id = str(uuid.uuid4())
+    typed_key = f"projects/{dataset.project_id}/datasets/{typed_id}/typed.parquet"
+    try:
+        buf = io.BytesIO()
+        typed_df.write_parquet(buf)
+        await asyncio.to_thread(
+            s3.upload_file,
+            buf.getvalue(),
+            settings.S3_BUCKET_DATASETS,
+            typed_key,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to persist typed dataset: {str(e)}")
+
+    typed_dataset = Dataset(
+        id=typed_id,
+        project_id=dataset.project_id,
+        name=f"{dataset.name} (typed)",
+        original_filename=dataset.original_filename,
+        format="parquet",
+        stage="typed",
+        parent_dataset_id=dataset.id,
+        duration_ms=duration_ms,
+        file_size_bytes=typed_df.estimated_size(),
+        row_count=typed_df.shape[0],
+        col_count=typed_df.shape[1],
+        storage_key=typed_key,
+        profile_json=profile_after,
+        cleaning_log_json={"steps": conv_dicts, "log": log},
+    )
+    db.add(typed_dataset)
+    if project:
+        project.updated_at = utc_now()
+    await db.flush()
+
+    return ApproveTypeConversionsResponse(
+        success=True,
+        dataset_id=typed_id,
+        converted_columns=converted_cols,
+        log=log,
         profile=profile_after,
     )
 

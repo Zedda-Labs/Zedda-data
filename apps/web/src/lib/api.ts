@@ -265,6 +265,36 @@ export async function cleanDataset(
   });
 }
 
+export interface ApprovedTypeConversionInput {
+  column: string;
+  target_type: "integer" | "float" | "boolean" | "datetime" | "string";
+  date_format?: string | null;
+  dayfirst?: boolean | null;
+  on_error?: "fail" | "null";
+}
+
+export interface ApproveTypeConversionsResponse {
+  success: boolean;
+  dataset_id: string;
+  converted_columns: string[];
+  log: string[];
+  profile: DatasetProfile;
+}
+
+export async function approveDatasetTypes(
+  datasetId: string,
+  conversions: ApprovedTypeConversionInput[]
+): Promise<ApproveTypeConversionsResponse> {
+  return requestJson<ApproveTypeConversionsResponse>(
+    `/api/v1/datasets/${encodeURIComponent(datasetId)}/approve-types`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversions }),
+    }
+  );
+}
+
 export async function getAutoCleanSteps(
   datasetId: string
 ): Promise<{ steps: Array<{ type: string; column?: string; params?: Record<string, any>; reason?: string }>; count: number }> {

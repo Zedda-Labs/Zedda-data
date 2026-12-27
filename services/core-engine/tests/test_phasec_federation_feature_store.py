@@ -9,7 +9,7 @@ import fakeredis
 import pytest
 
 from autosage import UnifiedClient
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 from services import connector_service, feature_store_service
 
 
@@ -58,6 +58,7 @@ def test_cross_db_federation_duckdb_attach_and_materialize(isolated_env, tmp_pat
         data={"project_id": pid},
         files={"file": ("customers.csv", cust_csv.encode("utf-8"), "text/csv")},
     ).json()
+    cust_typed_id = approve_suggested_types(http_client, cust_ds["id"])
 
     # Register both external SQLite connectors
     conn_orders = http_client.post(
@@ -77,14 +78,14 @@ def test_cross_db_federation_duckdb_attach_and_materialize(isolated_env, tmp_pat
     # Check federation source discovery lists both Datasets & Connections
     sources = http_client.get(f"/api/v1/projects/{pid}/federation/sources")
     assert sources.status_code == 200, sources.text
-    assert len(sources.json()["datasets"]) == 1
+    assert any(d["id"] == cust_typed_id for d in sources.json()["datasets"])
     assert len(sources.json()["connections"]) == 2
 
     # 3. Live 3-way Cross-DB federated dry-run preview (CSV Dataset + Orders SQLite + Scores SQLite)
     fed_payload = {
         "project_id": pid,
         "nodes": [
-            {"source_type": "dataset", "dataset_id": cust_ds["id"], "alias": "cust"},
+            {"source_type": "dataset", "dataset_id": cust_typed_id, "alias": "cust"},
             {"source_type": "connection", "connection_id": cid_orders, "table_name": "orders", "alias": "ord"},
             {"source_type": "connection", "connection_id": cid_scores, "table_name": "risk_scores", "alias": "scr"},
         ],
@@ -282,7 +283,7 @@ def test_redis_online_feature_store_sub5ms_and_inference_hydration(isolated_env)
         data={"project_id": pid},
         files={"file": ("entities.csv", ("\n".join(lines) + "\n").encode("utf-8"), "text/csv")},
     ).json()
-    did = ds["id"]
+    did = approve_suggested_types(http_client, ds["id"])
 
     tr = http_client.post(
         f"/api/v1/training/{pid}/run",

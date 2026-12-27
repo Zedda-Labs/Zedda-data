@@ -1,7 +1,7 @@
 import polars as pl
 import pytest
 
-from helpers import isolated_app_client
+from helpers import approve_suggested_types, isolated_app_client
 
 
 @pytest.fixture()
@@ -31,7 +31,7 @@ def test_profile_histograms_correlations_datetimes_and_dup_cols(isolated_client)
         files={"file": ("events.csv", "\n".join(csv_lines).encode(), "text/csv")},
     )
     assert up.status_code == 200, up.text
-    ds_id = up.json()["id"]
+    ds_id = approve_suggested_types(client, up.json()["id"])
 
     prof_res = client.post(f"/api/v1/datasets/{ds_id}/profile")
     assert prof_res.status_code == 200, prof_res.text

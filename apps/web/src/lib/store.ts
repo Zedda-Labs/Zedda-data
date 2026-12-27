@@ -488,6 +488,9 @@ interface AutoSageStore {
 
   // profile
   runProfile: (options?: { force?: boolean; stayOnStage?: boolean }) => Promise<void>;
+  approveTypeConversions: (
+    conversions: api.ApprovedTypeConversionInput[]
+  ) => Promise<api.ApproveTypeConversionsResponse | null>;
 
   // refine
   applyCleaning: (steps: CleaningStep[]) => Promise<CleaningResult | null>;
@@ -1340,6 +1343,41 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       await get().refreshInsights();
     } catch (e: any) {
       await get().log("error", "profile", `Profiling failed: ${e?.message || e}`);
+      throw e;
+    }
+  },
+
+  approveTypeConversions: async (conversions) => {
+    const pid = get().currentProjectId;
+    if (!pid || conversions.length === 0) return null;
+    const project = get().projects.find(p => p.id === pid);
+    const datasetId = resolveDatasetId(project, get().backendDatasetIds);
+    if (!datasetId) {
+      throw new Error("Backend dataset ID not found — re-upload the dataset.");
+    }
+
+    try {
+      const result = await api.approveDatasetTypes(datasetId, conversions);
+      set(state => ({
+        backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.dataset_id },
+        projects: state.projects.map(p =>
+          p.id === pid
+            ? {
+                ...p,
+                activeDatasetId: result.dataset_id,
+                profile: result.profile,
+                updatedAt: now(),
+              }
+            : p
+        ),
+      }));
+      const updated = get().projects.find(p => p.id === pid);
+      if (updated) await db.saveProject(updated);
+      await get().log("audit", "profile", `Approved type conversions: ${result.converted_columns.join(", ")}`);
+      await get().refreshInsights();
+      return result;
+    } catch (e: any) {
+      await get().log("error", "profile", `Type conversion failed: ${e?.message || e}`);
       throw e;
     }
   },

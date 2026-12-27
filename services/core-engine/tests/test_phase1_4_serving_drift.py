@@ -3,7 +3,7 @@ import re
 
 import numpy as np
 import pytest
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -28,11 +28,12 @@ def test_cached_serving_label_decode_missing_feature_and_real_drift(isolated_cli
         label = "yes" if (seg == "vip" and fare > 70) else "no"
         lines.append(f"{age},{fare:.2f},{seg},{label}")
 
-    ds_id = client.post(
+    raw_ds_id = client.post(
         "/api/v1/datasets/upload",
         data={"project_id": proj_id},
         files={"file": ("train.csv", "\n".join(lines).encode(), "text/csv")},
     ).json()["id"]
+    ds_id = approve_suggested_types(client, raw_ds_id)
 
     train_res = client.post(
         f"/api/v1/training/{proj_id}/run",
