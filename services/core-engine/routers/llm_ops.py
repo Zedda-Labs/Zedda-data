@@ -86,24 +86,21 @@ async def _dispatch_budget_alert_with_cooldown(
 
     lock = _get_budget_alert_lock(budget.id)
     async with lock:
-        async with database.AsyncSessionLocal() as adb:
-            upd = (
-                update(OrgLLMBudget)
-                .where(OrgLLMBudget.id == budget.id)
-                .where(
-                    (OrgLLMBudget.last_budget_alert_at.is_(None))
-                    | (OrgLLMBudget.last_budget_alert_at < cutoff)
-                    | (OrgLLMBudget.last_budget_alert_period.is_(None))
-                    | (OrgLLMBudget.last_budget_alert_period != period_ym)
-                )
-                .values(last_budget_alert_at=now, last_budget_alert_period=period_ym)
+        upd = (
+            update(OrgLLMBudget)
+            .where(OrgLLMBudget.id == budget.id)
+            .where(
+                (OrgLLMBudget.last_budget_alert_at.is_(None))
+                | (OrgLLMBudget.last_budget_alert_at < cutoff)
+                | (OrgLLMBudget.last_budget_alert_period.is_(None))
+                | (OrgLLMBudget.last_budget_alert_period != period_ym)
             )
-            res = await adb.execute(upd)
-            claimed = bool(res.rowcount and res.rowcount > 0)
-            if claimed:
-                await adb.commit()
-            else:
-                await adb.rollback()
+            .values(last_budget_alert_at=now, last_budget_alert_period=period_ym)
+        )
+        res = await db.execute(upd)
+        claimed = bool(res.rowcount and res.rowcount > 0)
+        if claimed:
+            await db.flush()
 
     if not claimed:
         return False
