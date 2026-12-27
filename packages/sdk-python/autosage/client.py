@@ -496,6 +496,19 @@ class LoadedModel:
                     probabilities = decoded
                     if decoded:
                         probability = max(decoded.values())
+                elif hasattr(prob_obj, "__len__") and not isinstance(prob_obj, (str, bytes, dict)):
+                    decoded_vec: Dict[str, float] = {}
+                    for i, v in enumerate(prob_obj):
+                        ckey = (
+                            str(self.target_classes[i])
+                            if self.target_classes and i < len(self.target_classes)
+                            else str(i)
+                        )
+                        v_num = float(v.item() if hasattr(v, "item") else v)
+                        decoded_vec[ckey] = round(v_num, 4)
+                    probabilities = decoded_vec
+                    if decoded_vec:
+                        probability = max(decoded_vec.values())
 
         final_pred = self._apply_post_processing(raw_pred, probabilities)
         return final_pred, probability, probabilities, latency_ms

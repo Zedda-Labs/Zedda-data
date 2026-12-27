@@ -10,22 +10,30 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import platform
 import subprocess
 import sys
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+
+logger = logging.getLogger("autosage.pipeline")
 
 
 _ACTIVE_PIPELINE: contextvars.ContextVar[Optional["_PipelineContext"]] = contextvars.ContextVar(
     "_autosage_active_pipeline", default=None
 )
 
-# Bounded per-project in-process artifact cache: (scope_key, cache_key) -> value
-_STEP_ARTIFACT_CACHE: Dict[Tuple[str, str], Any] = {}
+# Thread-safe bounded per-project in-process artifact cache: (scope_key, cache_key) -> value
+_STEP_ARTIFACT_CACHE: "OrderedDict[Tuple[str, str], Any]" = OrderedDict()
+_STEP_CACHE_LOCK = threading.Lock()
 _MAX_CACHE_ENTRIES = 512
+_TRIVIAL_SCALARS = frozenset({-1, 0, 1, 2, 0.0, 1.0, ""})
 
 
 def _canonicalize_for_hash(value: Any, depth: int = 0) -> Any:
@@ -48,12 +56,52 @@ def _canonicalize_for_hash(value: Any, depth: int = 0) -> Any:
         }
     if isinstance(value, set):
         return sorted([_canonicalize_for_hash(v, depth + 1) for v in value], key=lambda x: repr(x))
-    # NumPy / Pandas / arbitrary objects
+    # Pandas / Polars DataFrames & NumPy ndarrays — hash full shape, schema/dtype, and data bytes
+    if hasattr(value, "hash_rows") and hasattr(value, "schema") and hasattr(value, "shape"):
+        try:
+            row_hashes = value.hash_rows().to_numpy().tobytes()
+            h = hashlib.sha256()
+            h.update(repr(getattr(value, "shape", None)).encode("utf-8"))
+            h.update(repr(getattr(value, "schema", None)).encode("utf-8"))
+            h.update(row_hashes)
+            return {"__polars_shape__": str(value.shape), "__hash__": h.hexdigest()}
+        except Exception:
+            pass
+    if hasattr(value, "to_dict") and hasattr(value, "shape") and hasattr(value, "columns") and hasattr(value, "dtypes"):
+        try:
+            import pandas as pd  # type: ignore
+
+            h = hashlib.sha256()
+            h.update(str(getattr(value, "shape", None)).encode("utf-8"))
+            h.update(str(list(getattr(value, "columns", []))).encode("utf-8"))
+            h.update(str([str(dt) for dt in getattr(value, "dtypes", [])]).encode("utf-8"))
+            try:
+                row_bytes = pd.util.hash_pandas_object(value, index=True).to_numpy().tobytes()
+                h.update(row_bytes)
+            except Exception:
+                h.update(value.to_csv(index=True).encode("utf-8"))
+            return {"__shape__": str(value.shape), "__hash__": h.hexdigest()}
+        except Exception:
+            pass
+    if hasattr(value, "tobytes") and hasattr(value, "shape") and hasattr(value, "dtype"):
+        try:
+            import numpy as np  # type: ignore
+
+            h = hashlib.sha256()
+            h.update(str(getattr(value, "shape", None)).encode("utf-8"))
+            h.update(str(getattr(value, "dtype", None)).encode("utf-8"))
+            if getattr(value.dtype, "kind", None) == "O":
+                h.update(json.dumps(_canonicalize_for_hash(value.tolist(), depth + 1), sort_keys=True).encode("utf-8"))
+            else:
+                h.update(np.ascontiguousarray(value).tobytes())
+            return {"__ndarray_shape__": str(value.shape), "__hash__": h.hexdigest()}
+        except Exception:
+            pass
     if hasattr(value, "to_dict") and hasattr(value, "shape"):
         try:
             shape = getattr(value, "shape", None)
-            sample = str(value)[:512]
-            return {"__shape__": str(shape), "__hash__": hashlib.sha256(sample.encode("utf-8")).hexdigest()}
+            payload_json = json.dumps(_canonicalize_for_hash(value.to_dict(), depth + 1), sort_keys=True)
+            return {"__shape__": str(shape), "__hash__": hashlib.sha256(payload_json.encode("utf-8")).hexdigest()}
         except Exception:
             pass
     return {"__type__": type(value).__name__, "__repr__": repr(value)[:256]}
@@ -168,8 +216,14 @@ class _PipelineContext:
                     seen.add(sid)
                     upstream_ids.append(sid)
                 return
-            # 2. Scalar fallback ONLY if equal to a prior step's output and distinct from pipeline inputs
-            if oid not in self.top_arg_ids and isinstance(val, (int, float, str, bytes)) and not isinstance(val, bool):
+            # 2. Scalar fallback ONLY for explicitly passed, non-trivial scalars equal to a prior step's output
+            if (
+                oid not in self.top_arg_ids
+                and isinstance(val, (int, float, str, bytes))
+                and not isinstance(val, bool)
+                and val not in _TRIVIAL_SCALARS
+                and not (isinstance(val, (str, bytes)) and len(val) <= 3)
+            ):
                 for prev_sid, prev_out in reversed(self._produced_values):
                     if type(prev_out) is type(val) and prev_out == val:
                         if prev_sid not in seen:
@@ -215,10 +269,11 @@ class StepWrapper:
             return self.fn(*args, **kwargs)
 
         bound = self.sig.bind(*args, **kwargs)
+        explicit_args = dict(bound.arguments)
         bound.apply_defaults()
         arguments = dict(bound.arguments)
 
-        upstream_ids, upstream_keys = ctx.resolve_upstream(arguments)
+        upstream_ids, upstream_keys = ctx.resolve_upstream(explicit_args)
         key_payload = {
             "step": self.step_name,
             "code": self.code_digest,
@@ -234,24 +289,30 @@ class StepWrapper:
         use_cache = ctx.cache_enabled and self.cache_enabled
         full_cache_key = (ctx.scope_key, cache_key)
 
-        if use_cache and full_cache_key in _STEP_ARTIFACT_CACHE:
-            result = _STEP_ARTIFACT_CACHE[full_cache_key]
-            ctx.record_output(step_id, cache_key, result)
-            ctx.steps.append(
-                _RecordedStep(
-                    id=step_id,
-                    step_name=self.step_name,
-                    execution_order=order,
-                    status="cached",
-                    cache_key=cache_key,
-                    cache_hit=True,
-                    duration_ms=0.0,
-                    inputs=_summarize_inputs(arguments),
-                    outputs=_summarize_value(result),
-                    upstream_step_ids=upstream_ids,
+        if use_cache:
+            with _STEP_CACHE_LOCK:
+                if full_cache_key in _STEP_ARTIFACT_CACHE:
+                    result = _STEP_ARTIFACT_CACHE[full_cache_key]
+                    _STEP_ARTIFACT_CACHE.move_to_end(full_cache_key)
+                else:
+                    result = inspect.Parameter.empty
+            if result is not inspect.Parameter.empty:
+                ctx.record_output(step_id, cache_key, result)
+                ctx.steps.append(
+                    _RecordedStep(
+                        id=step_id,
+                        step_name=self.step_name,
+                        execution_order=order,
+                        status="cached",
+                        cache_key=cache_key,
+                        cache_hit=True,
+                        duration_ms=0.0,
+                        inputs=_summarize_inputs(arguments),
+                        outputs=_summarize_value(result),
+                        upstream_step_ids=upstream_ids,
+                    )
                 )
-            )
-            return result
+                return result
 
         t0 = time.perf_counter()
         try:
@@ -277,10 +338,12 @@ class StepWrapper:
 
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if use_cache:
-            if len(_STEP_ARTIFACT_CACHE) >= _MAX_CACHE_ENTRIES:
-                oldest_key = next(iter(_STEP_ARTIFACT_CACHE))
-                _STEP_ARTIFACT_CACHE.pop(oldest_key, None)
-            _STEP_ARTIFACT_CACHE[full_cache_key] = result
+            with _STEP_CACHE_LOCK:
+                if full_cache_key in _STEP_ARTIFACT_CACHE:
+                    _STEP_ARTIFACT_CACHE.move_to_end(full_cache_key)
+                elif len(_STEP_ARTIFACT_CACHE) >= _MAX_CACHE_ENTRIES:
+                    _STEP_ARTIFACT_CACHE.popitem(last=False)
+                _STEP_ARTIFACT_CACHE[full_cache_key] = result
 
         ctx.record_output(step_id, cache_key, result)
         ctx.steps.append(
@@ -395,13 +458,21 @@ class PipelineWrapper:
             ],
         }
 
-        persisted_run = run_payload
+        persisted_run: Dict[str, Any] = {**run_payload, "persisted": False}
         if self._client is not None and pid:
             try:
                 persisted_run = self._client._request("POST", "/api/v1/sdk/pipelines", json=run_payload)
-            except Exception:
+                if isinstance(persisted_run, dict):
+                    persisted_run.setdefault("persisted", True)
+            except Exception as persist_exc:
+                logger.warning("Failed to persist pipeline run '%s': %s", self.pipeline_name, persist_exc)
                 if err is None:
                     raise
+        else:
+            logger.warning(
+                "Pipeline '%s' executed locally without server persistence (client or project_id not configured).",
+                self.pipeline_name,
+            )
         self.last_run = persisted_run
 
         if err is not None:
