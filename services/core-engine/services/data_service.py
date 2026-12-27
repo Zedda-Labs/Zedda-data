@@ -115,12 +115,16 @@ def _records_to_safe_polars(columns: List[str], col_values: Dict[str, List[Any]]
     return pl.DataFrame(series_list)
 
 
-def _load_json_to_polars(raw_bytes: bytes, *, is_jsonl: bool) -> pl.DataFrame:
-    text = raw_bytes.decode("utf-8-sig", errors="replace")
+def _load_json_to_polars_path(tmp_path: str, *, is_jsonl: bool) -> pl.DataFrame:
     if is_jsonl:
-        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+        records = []
+        with open(tmp_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            for line in fh:
+                if line.strip():
+                    records.append(json.loads(line))
     else:
-        parsed = json.loads(text)
+        with open(tmp_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+            parsed = json.load(fh)
         if isinstance(parsed, list):
             records = parsed
         elif isinstance(parsed, dict):
@@ -147,6 +151,17 @@ def _load_json_to_polars(raw_bytes: bytes, *, is_jsonl: bool) -> pl.DataFrame:
                 columns.append(ks)
     col_values = {c: [rec.get(c) for rec in records] for c in columns}
     return _records_to_safe_polars(columns, col_values)
+
+
+def _load_json_to_polars(raw_bytes: bytes, *, is_jsonl: bool) -> pl.DataFrame:
+    with tempfile.NamedTemporaryFile(suffix=".jsonl" if is_jsonl else ".json", delete=False) as tmp:
+        tmp.write(raw_bytes)
+        tmp_path = tmp.name
+    try:
+        return _load_json_to_polars_path(tmp_path, is_jsonl=is_jsonl)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 def _load_excel_to_polars(tmp_path: str, ext: str) -> pl.DataFrame:
@@ -187,49 +202,7 @@ def _load_excel_to_polars(tmp_path: str, ext: str) -> pl.DataFrame:
     return pl.read_excel(tmp_path, engine="openpyxl")
 
 
-def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
-    """
-    Load file bytes into a Polars DataFrame without guessing CSV schemas.
-    Supports CSV, Excel, Parquet, JSON, and JSONL.
-    """
-    fmt = detect_format(filename)
-    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "csv"
-
-    with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
-        tmp.write(file_bytes)
-        tmp_path = tmp.name
-
-    try:
-        if fmt == "csv":
-            try:
-                df = pl.read_csv(tmp_path, infer_schema=False)
-            except UnicodeDecodeError:
-                df = pl.read_csv(
-                    tmp_path,
-                    infer_schema=False,
-                    encoding="utf8-lossy",
-                )
-            except pl.exceptions.ComputeError as exc:
-                if "utf-8" not in str(exc).lower() and "utf8" not in str(exc).lower():
-                    raise
-                df = pl.read_csv(
-                    tmp_path,
-                    infer_schema=False,
-                    encoding="utf8-lossy",
-                )
-        elif fmt == "excel":
-            df = _load_excel_to_polars(tmp_path, ext)
-        elif fmt == "parquet":
-            df = pl.read_parquet(tmp_path)
-        elif fmt == "json":
-            df = _load_json_to_polars(file_bytes, is_jsonl=(ext == "jsonl"))
-        else:
-            raise ValueError(f"Unsupported format: {fmt}")
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-
-    # Normalize and deduplicate column names safely
+def _normalize_dataframe_columns(df: pl.DataFrame) -> pl.DataFrame:
     seen: Dict[str, int] = {}
     new_names: List[str] = []
     for col in df.columns:
@@ -240,6 +213,54 @@ def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
         new_names.append(unique_name)
     df.columns = new_names
     return df
+
+
+def load_to_polars_from_path(file_path: str | os.PathLike[str], filename: str) -> pl.DataFrame:
+    """
+    Load a dataset file on disk into a Polars DataFrame without guessing CSV schemas
+    or duplicating raw file bytes in Python memory.
+    """
+    fmt = detect_format(filename)
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "csv"
+    path_str = os.fspath(file_path)
+
+    if fmt == "csv":
+        try:
+            df = pl.read_csv(path_str, infer_schema=False)
+        except UnicodeDecodeError:
+            df = pl.read_csv(path_str, infer_schema=False, encoding="utf8-lossy")
+        except pl.exceptions.ComputeError as exc:
+            if "utf-8" not in str(exc).lower() and "utf8" not in str(exc).lower():
+                raise
+            df = pl.read_csv(path_str, infer_schema=False, encoding="utf8-lossy")
+    elif fmt == "excel":
+        df = _load_excel_to_polars(path_str, ext)
+    elif fmt == "parquet":
+        df = pl.read_parquet(path_str)
+    elif fmt == "json":
+        df = _load_json_to_polars_path(path_str, is_jsonl=(ext == "jsonl"))
+    else:
+        raise ValueError(f"Unsupported format: {fmt}")
+
+    return _normalize_dataframe_columns(df)
+
+
+def load_to_polars(file_bytes: bytes, filename: str) -> pl.DataFrame:
+    """
+    Load file bytes into a Polars DataFrame without guessing CSV schemas.
+    Supports CSV, Excel, Parquet, JSON, and JSONL.
+    """
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "csv"
+
+    with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
+        tmp.write(file_bytes)
+        tmp_path = tmp.name
+
+    try:
+        return load_to_polars_from_path(tmp_path, filename)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
 
 
 # ============================================================

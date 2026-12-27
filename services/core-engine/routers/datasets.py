@@ -61,7 +61,8 @@ async def upload_dataset(
             detail=f"Unsupported file format: '{ext}'. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
         )
 
-    # Stream uploaded bytes up to effective limit (plan quota or platform 500MB cap)
+    # Stream uploaded bytes directly to a temporary file on disk (keeping plan & 500MB limits)
+    import tempfile
     from services import upload_security
 
     max_read_bytes = MAX_FILE_SIZE_BYTES
@@ -69,53 +70,63 @@ async def upload_dataset(
         plan = await quota_service.get_org_plan(db, project.org_id)
         max_read_bytes = min(MAX_FILE_SIZE_BYTES, max(1, int(plan.max_csv_size_mb)) * 1024 * 1024)
 
+    upload_tmp_path = None
+    parquet_tmp_path = None
     try:
-        file_bytes = await upload_security.read_upload_bounded(
-            file,
-            max_bytes=max_read_bytes,
-            label=f"Dataset '{filename}'",
-        )
-    except HTTPException as exc:
-        if exc.status_code == 413 and project.org_id and max_read_bytes < MAX_FILE_SIZE_BYTES:
-            await quota_service.enforce_quota(
-                db, project.org_id, "csv_size", file_size_bytes=max_read_bytes + 1
+        try:
+            upload_tmp_path, file_size = await upload_security.stream_upload_to_tempfile(
+                file,
+                max_bytes=max_read_bytes,
+                suffix=ext,
+                label=f"Dataset '{filename}'",
             )
-        raise
+        except HTTPException as exc:
+            if exc.status_code == 413 and project.org_id and max_read_bytes < MAX_FILE_SIZE_BYTES:
+                await quota_service.enforce_quota(
+                    db, project.org_id, "csv_size", file_size_bytes=max_read_bytes + 1
+                )
+            raise
 
-    file_size = len(file_bytes)
-    await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
-    if file_size > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large: {file_size / 1024 / 1024:.1f}MB (max 500MB)"
-        )
+        await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
+        if file_size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large: {file_size / 1024 / 1024:.1f}MB (max 500MB)"
+            )
 
-    # Parse to Polars DataFrame
-    try:
-        df = await asyncio.to_thread(data_service.load_to_polars, file_bytes, filename)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Failed to parse file: {str(e)}")
+        # Parse from disk path to Polars DataFrame without keeping duplicate raw bytes in RAM
+        try:
+            df = await asyncio.to_thread(data_service.load_to_polars_from_path, upload_tmp_path, filename)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Failed to parse file: {str(e)}")
 
-    n_rows, n_cols = df.shape
-    fmt = data_service.detect_format(filename)
+        n_rows, n_cols = df.shape
+        fmt = data_service.detect_format(filename)
 
-    # Store as Parquet in S3/MinIO (more efficient than storing the original)
-    dataset_id = str(uuid.uuid4())
-    storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
+        # Write Parquet directly to disk and stream to storage (no BytesIO/getvalue RAM copies)
+        dataset_id = str(uuid.uuid4())
+        storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
 
-    try:
-        parquet_bytes = io.BytesIO()
-        df.write_parquet(parquet_bytes)
-        parquet_data = parquet_bytes.getvalue()
-        await asyncio.to_thread(
-            s3.upload_file,
-            parquet_data,
-            settings.S3_BUCKET_DATASETS,
-            storage_key,
-            "application/octet-stream",
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to persist dataset to storage: {str(e)}")
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".parquet", delete=False) as pq_tmp:
+                parquet_tmp_path = pq_tmp.name
+            await asyncio.to_thread(df.write_parquet, parquet_tmp_path)
+            await asyncio.to_thread(
+                s3.upload_local_file,
+                parquet_tmp_path,
+                settings.S3_BUCKET_DATASETS,
+                storage_key,
+                "application/octet-stream",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to persist dataset to storage: {str(e)}")
+    finally:
+        for p in (upload_tmp_path, parquet_tmp_path):
+            if p is not None and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
     # Persist Dataset record in DB
     dataset = Dataset(

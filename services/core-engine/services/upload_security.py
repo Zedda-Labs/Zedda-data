@@ -4,7 +4,9 @@ AutoSage Core Engine — Bounded Upload Streaming & Bomb-Safe Decompression (SEC
 
 import io
 import ntpath
+import pathlib
 import posixpath
+import tempfile
 from typing import Iterable, List, Optional, Tuple
 import zipfile
 import zlib
@@ -46,6 +48,55 @@ async def read_upload_bounded(
     return b"".join(chunks)
 
 
+async def stream_upload_to_tempfile(
+    upload: UploadFile,
+    *,
+    max_bytes: int,
+    suffix: str = "",
+    label: str = "Uploaded file",
+    quota_exceeded_status: int = 413,
+) -> Tuple[pathlib.Path, int]:
+    """Stream multipart UploadFile directly to a temporary file on disk, enforcing `max_bytes`.
+
+    Deletes the temporary file immediately if the limit is exceeded or an error occurs.
+    """
+    declared_size = getattr(upload, "size", None)
+    if isinstance(declared_size, int) and declared_size > max_bytes:
+        raise HTTPException(
+            status_code=quota_exceeded_status,
+            detail=f"{label} exceeds maximum allowed size of {max(1, max_bytes // (1024 * 1024))} MB",
+        )
+
+    tmp = tempfile.NamedTemporaryFile(mode="wb", suffix=suffix, delete=False)
+    tmp_path = pathlib.Path(tmp.name)
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(_DEFAULT_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=quota_exceeded_status,
+                    detail=f"{label} exceeds maximum allowed size of {max(1, max_bytes // (1024 * 1024))} MB",
+                )
+            tmp.write(chunk)
+        tmp.close()
+        return tmp_path, total
+    except BaseException:
+        try:
+            tmp.close()
+        except OSError:
+            pass
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
 async def read_request_body_bounded(
     request: Request,
     *,
@@ -73,6 +124,55 @@ async def read_request_body_bounded(
             )
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+async def stream_upload_to_tempfile(
+    upload: UploadFile,
+    *,
+    max_bytes: int,
+    suffix: str = "",
+    label: str = "Uploaded file",
+    quota_exceeded_status: int = 413,
+) -> Tuple[pathlib.Path, int]:
+    """Stream multipart UploadFile directly to a temporary file on disk, enforcing `max_bytes`.
+
+    Deletes the temporary file immediately if the limit is exceeded or an error occurs.
+    """
+    declared_size = getattr(upload, "size", None)
+    if isinstance(declared_size, int) and declared_size > max_bytes:
+        raise HTTPException(
+            status_code=quota_exceeded_status,
+            detail=f"{label} exceeds maximum allowed size of {max(1, max_bytes // (1024 * 1024))} MB",
+        )
+
+    tmp = tempfile.NamedTemporaryFile(mode="wb", suffix=suffix, delete=False)
+    tmp_path = pathlib.Path(tmp.name)
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(_DEFAULT_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=quota_exceeded_status,
+                    detail=f"{label} exceeds maximum allowed size of {max(1, max_bytes // (1024 * 1024))} MB",
+                )
+            tmp.write(chunk)
+        tmp.close()
+        return tmp_path, total
+    except BaseException:
+        try:
+            tmp.close()
+        except OSError:
+            pass
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def decompress_gzip_bounded(
