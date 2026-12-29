@@ -4,7 +4,7 @@ Used by FastAPI routes for request validation and response serialization.
 """
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
-from typing import Optional, List, Dict, Any, Union
+from typing import Optional, List, Dict, Any, Union, Literal
 from datetime import datetime
 
 
@@ -236,6 +236,26 @@ class DataPreviewResponse(BaseModel):
     columns: List[str]
     rows: List[Dict[str, Any]]
     total_rows: int
+
+
+class ApprovedTypeConversionItem(BaseModel):
+    column: str = Field(..., min_length=1, max_length=200)
+    target_type: Literal["integer", "float", "boolean", "datetime", "string"]
+    date_format: Optional[str] = Field(default=None, max_length=64)
+    dayfirst: Optional[bool] = None
+    on_error: Literal["fail", "null"] = "fail"
+
+
+class ApproveTypeConversionsRequest(BaseModel):
+    conversions: List[ApprovedTypeConversionItem] = Field(..., min_length=1)
+
+
+class ApproveTypeConversionsResponse(BaseModel):
+    success: bool
+    dataset_id: str
+    converted_columns: List[str]
+    log: List[str]
+    profile: Dict[str, Any]
 
 
 # ============================================================

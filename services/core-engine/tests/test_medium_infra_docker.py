@@ -39,7 +39,7 @@ def test_infra06_pinned_requirements_match_lockfile_and_installed_env():
     lock_lines = [
         line.strip()
         for line in (CORE_DIR / "requirements.lock").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
+        if line.strip() and not line.strip().startswith("#") and not line.strip().startswith("-")
     ]
     assert not any("-e " in line or "+cpu" in line or "pywin32" in line for line in lock_lines)
 

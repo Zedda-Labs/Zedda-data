@@ -362,6 +362,26 @@ def test_zedda_start_cli_subprocess_boot_ui_and_api_smoke(tmp_path):
             assert r_up.status_code in (200, 201), r_up.text
             ds_id = r_up.json()["id"]
 
+            r_prof = hc.post(f"{base_url}/api/v1/datasets/{ds_id}/profile", timeout=15.0)
+            assert r_prof.status_code == 200, r_prof.text
+            convs = [
+                {
+                    "column": s["column"],
+                    "target_type": s["suggestedType"],
+                    "date_format": s.get("suggestedFormat"),
+                }
+                for s in (r_prof.json().get("suggestedTypeConversions") or [])
+                if not s.get("ambiguousDateOrder") and int(s.get("invalidCount") or 0) == 0
+            ]
+            if convs:
+                r_app = hc.post(
+                    f"{base_url}/api/v1/datasets/{ds_id}/approve-types",
+                    json={"conversions": convs},
+                    timeout=15.0,
+                )
+                assert r_app.status_code == 200, r_app.text
+                ds_id = r_app.json()["dataset_id"]
+
             r_fed = hc.post(
                 f"{base_url}/api/v1/federation/query",
                 json={

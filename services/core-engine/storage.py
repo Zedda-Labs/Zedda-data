@@ -302,6 +302,39 @@ def upload_file(
     return clean_key
 
 
+def upload_local_file(
+    src_path: str | pathlib.Path,
+    bucket: str,
+    object_key: str,
+    content_type: str = "application/octet-stream",
+) -> str:
+    """Stream an existing file on disk directly to S3/MinIO or local storage without buffering it in RAM."""
+    import shutil
+
+    clean_bucket, clean_key = validate_storage_key(bucket, object_key)
+    local_path = resolve_safe_local_path(clean_bucket, clean_key)
+    src = pathlib.Path(src_path)
+
+    if _s3_configured():
+        try:
+            client = _get_s3_client()
+            client.upload_file(
+                str(src),
+                clean_bucket,
+                clean_key,
+                ExtraArgs={"ContentType": content_type},
+            )
+            logger.info(f"Uploaded object to S3 from disk: s3://{clean_bucket}/{clean_key}")
+            return clean_key
+        except Exception:
+            pass
+
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, local_path)
+    logger.info(f"Uploaded object to local storage from disk: {local_path}")
+    return clean_key
+
+
 def download_file(bucket: str, object_key: str) -> bytes:
     """Download file bytes from S3/MinIO (strict in production) or local disk fallback in dev mode."""
     clean_bucket, clean_key = validate_storage_key(bucket, object_key)

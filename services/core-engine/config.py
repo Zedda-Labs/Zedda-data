@@ -3,10 +3,25 @@ AutoSage Core Engine — Configuration
 Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
+import os
 import pathlib
 from typing import List
 from urllib.parse import urlparse
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def get_app_version() -> str:
+    """Resolve the single canonical product version from the repository/bundle VERSION file."""
+    here = pathlib.Path(__file__).resolve()
+    candidates = [here.parent / "VERSION"]  # Packaged inside zedda_data/_engine/VERSION
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "VERSION")  # Monorepo root VERSION
+    for path in candidates:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return (os.getenv("APP_VERSION") or "").strip() or "0.5.0"
 
 
 _WEAK_PLACEHOLDER_SECRETS = frozenset({
@@ -35,9 +50,17 @@ _WEAK_SERVICE_PASSWORDS = frozenset({
 })
 
 
+_LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def is_local_bind_host(host: str) -> bool:
+    """Return True only when the configured bind host is strictly local loopback."""
+    return (host or "").strip().lower() in _LOCAL_BIND_HOSTS
+
+
 class Settings(BaseSettings):
     # Server
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     PORT: int = 8000
     ENV: str = "development"
     PUBLIC_API_URL: str = "http://localhost:8000"
@@ -188,6 +211,22 @@ class Settings(BaseSettings):
         if self.S3_STRICT_MODE is not None:
             return bool(self.S3_STRICT_MODE)
         return bool(self.is_production and (self.S3_ENDPOINT_URL or "").strip())
+
+    def validate_network_security(self) -> None:
+        """Refuse to expose any non-local bind host unless login and strong JWT secret are enabled."""
+        if is_local_bind_host(self.HOST):
+            return
+        if not self.REQUIRE_AUTH:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}' without authentication: "
+                "set REQUIRE_AUTH=true or bind HOST=127.0.0.1."
+            )
+        secret_key = (self.SECRET_KEY or "").strip()
+        if not secret_key or secret_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(secret_key) < 32:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}': "
+                "SECRET_KEY must be set to a strong non-placeholder secret (>= 32 characters)."
+            )
 
     def validate_production_security(self) -> None:
         """Fail fast on insecure defaults or missing secrets when running in production."""

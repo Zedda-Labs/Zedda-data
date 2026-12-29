@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import database
-from config import settings
+from config import get_app_version, settings
 from database import create_tables
 from storage import StorageBackendError, ensure_buckets_exist
 from routers import (
@@ -54,6 +54,8 @@ logger = logging.getLogger("autosage.core")
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context — runs setup on startup and tears down cleanly."""
     logger.info("AutoSage Core Engine starting up...")
+    if (settings.ENV or "").strip().lower() != "test":
+        settings.validate_network_security()
     settings.validate_production_security()
 
     try:
@@ -63,7 +65,8 @@ async def lifespan(app: FastAPI):
             await db.commit()
         logger.info("Database tables and default SaaS plans initialized.")
     except Exception as e:
-        logger.warning(f"Database setup warning (may already exist): {e}")
+        logger.exception("Database setup failed during startup")
+        raise RuntimeError(f"Database setup failed during startup: {e}") from e
 
     try:
         await asyncio.to_thread(ensure_buckets_exist)
@@ -98,13 +101,16 @@ async def lifespan(app: FastAPI):
     logger.info("AutoSage Core Engine shutting down.")
 
 
+APP_VERSION = get_app_version()
+
+
 app = FastAPI(
     title="AutoSage Core Engine",
     description=(
         "Multi-tenant Enterprise Data Intelligence, AutoML, Deep Learning, "
-        "Computer Vision, Model Governance & LLM Ops backend for AutoSage."
+        "Computer Vision, Model Governance & LLM Ops backend for AutoSage Data."
     ),
-    version="0.4.0",
+    version=APP_VERSION,
     docs_url="/docs" if settings.docs_enabled else None,
     redoc_url="/redoc" if settings.docs_enabled else None,
     openapi_url="/openapi.json" if settings.docs_enabled else None,
@@ -164,7 +170,7 @@ async def health_check():
     return {
         "status": "ok",
         "service": "autosage-core-engine",
-        "version": "0.4.0",
+        "version": APP_VERSION,
         "environment": settings.ENV,
         "worker_mode": settings.WORKER_MODE,
     }

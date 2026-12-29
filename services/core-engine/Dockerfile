@@ -1,5 +1,5 @@
-# AutoSage Core Engine — Multi-Stage Non-Root Production Image (INFRA-06)
-FROM python:3.12-slim AS builder
+# AutoSage Core Engine — Multi-Stage Non-Root Production Image (INFRA-06 + F9)
+FROM python:3.12.16-slim AS builder
 
 WORKDIR /build
 
@@ -12,12 +12,12 @@ ENV PATH="/opt/venv/bin:$PATH"
 
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-    torch==2.15.0 torchvision==0.29.2
+    torch==2.15.0+cpu torchvision==0.29.2+cpu
 
 COPY requirements.txt requirements.lock ./
-RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock
+RUN pip install --no-cache-dir -r requirements.lock
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12.16-slim AS runtime
 
 WORKDIR /app
 

@@ -41,10 +41,10 @@ def test_cli01_info_is_read_only_and_does_not_create_data_dir(tmp_path):
 
 
 def test_cli01_non_loopback_bind_requires_auth_or_explicit_unsafe_opt_in(tmp_path):
-    """Verify binding 0.0.0.0 without auth or --unsafe-no-auth fails closed."""
+    """Verify binding 0.0.0.0 with REQUIRE_AUTH=false without --unsafe-no-auth fails closed."""
     data_dir = tmp_path / "non_loopback"
     env = _cli_env()
-    env.pop("REQUIRE_AUTH", None)
+    env["REQUIRE_AUTH"] = "false"
 
     res = subprocess.run(
         [

@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -33,7 +33,7 @@ def test_governance_registry_gates_stage_predict_rollback_and_feedback(isolated_
         files={"file": ("churn.csv", _build_classification_csv(), "text/csv")},
     )
     assert up.status_code == 200, up.text
-    dataset_id = up.json()["id"]
+    dataset_id = approve_suggested_types(client, up.json()["id"])
 
     start_res = client.post(
         f"/api/v1/training/{project_id}/run",

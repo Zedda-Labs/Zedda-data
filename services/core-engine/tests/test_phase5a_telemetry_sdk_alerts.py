@@ -7,7 +7,7 @@ import types
 import pytest
 
 from autosage import UnifiedClient
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -41,7 +41,7 @@ def test_unified_sdk_load_model_local_onnx_and_gzip_telemetry_flush(isolated_env
         files={"file": ("edge.csv", ("\n".join(csv_lines) + "\n").encode("utf-8"), "text/csv")},
     )
     assert up.status_code in (200, 201), up.text
-    did = up.json()["id"]
+    did = approve_suggested_types(http_client, up.json()["id"])
 
     tr = http_client.post(
         f"/api/v1/training/{pid}/run",

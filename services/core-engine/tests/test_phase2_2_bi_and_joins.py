@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import isolated_app_client
+from helpers import approve_suggested_types, isolated_app_client
 
 
 @pytest.fixture()
@@ -37,7 +37,7 @@ def test_bi_query_slicing_multi_table_join_and_dashboard_persistence(isolated_cl
         files={"file": ("orders.csv", orders_csv, "text/csv")},
     )
     assert up1.status_code == 200, up1.text
-    orders_id = up1.json()["id"]
+    orders_id = approve_suggested_types(client, up1.json()["id"])
 
     up2 = client.post(
         "/api/v1/datasets/upload",
@@ -45,7 +45,7 @@ def test_bi_query_slicing_multi_table_join_and_dashboard_persistence(isolated_cl
         files={"file": ("customers.csv", customers_csv, "text/csv")},
     )
     assert up2.status_code == 200, up2.text
-    customers_id = up2.json()["id"]
+    customers_id = approve_suggested_types(client, up2.json()["id"])
 
     # 1. DuckDB BI group-by query with filter
     bi_res = client.post(

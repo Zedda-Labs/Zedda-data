@@ -6,6 +6,30 @@ import time
 from contextlib import contextmanager
 
 from fastapi.testclient import TestClient
+
+
+def approve_suggested_types(client, dataset_id: str) -> str:
+    """Profile a raw dataset and explicitly approve all unambiguous suggested conversions."""
+    prof_res = client.post(f"/api/v1/datasets/{dataset_id}/profile")
+    assert prof_res.status_code == 200, prof_res.text
+    suggestions = prof_res.json().get("suggestedTypeConversions") or []
+    convs = [
+        {
+            "column": s["column"],
+            "target_type": s["suggestedType"],
+            "date_format": s.get("suggestedFormat"),
+        }
+        for s in suggestions
+        if not s.get("ambiguousDateOrder") and int(s.get("invalidCount") or 0) == 0
+    ]
+    if not convs:
+        return dataset_id
+    app_res = client.post(
+        f"/api/v1/datasets/{dataset_id}/approve-types",
+        json={"conversions": convs},
+    )
+    assert app_res.status_code == 200, app_res.text
+    return app_res.json()["dataset_id"]
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
@@ -32,6 +56,7 @@ def isolated_app_client(monkeypatch, prefix: str = "autosage_p2_"):
     storage_dir.mkdir(parents=True, exist_ok=True)
 
     from config import settings
+    monkeypatch.setattr(settings, "HOST", "127.0.0.1")
     monkeypatch.setattr(settings, "DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
     monkeypatch.setattr(settings, "LOCAL_STORAGE_DIR", str(storage_dir))
     monkeypatch.setattr(settings, "S3_ENDPOINT_URL", "")

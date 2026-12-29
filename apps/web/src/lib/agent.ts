@@ -95,28 +95,24 @@ export function generateProfileInsights(profile: DatasetProfile): Omit<AgentInsi
     );
   }
 
-  // Missing values per column
-  const highMissingCols = profile.columns.filter(c => c.nullPct > 0.3);
+  // Missing values flagged by backend profile
+  const highMissingCols = profile.columns.filter(c =>
+    (c.issues || []).some(iss => iss.toLowerCase().includes("missing"))
+  );
   if (highMissingCols.length > 0) {
     insights.push(
       makeInsight(
         "cleaning_suggestion",
         "warning",
         "profile",
-        `${highMissingCols.length} column(s) have over 30% missing values`,
-        `Columns: ${highMissingCols.map(c => c.name).join(", ")}. Consider dropping these or using advanced imputation.`,
-        "Columns with excessive missingness add noise and rarely contribute signal. Dropping them often improves model quality.",
+        `${highMissingCols.length} column(s) have missingness issues`,
+        `Columns: ${highMissingCols.map(c => c.name).join(", ")}. Review backend cleaning recommendations in Refine.`,
+        "Columns with high missingness add noise; inspect backend recommendations before approving any column removal.",
         { columns: highMissingCols.map(c => ({ name: c.name, nullPct: c.nullPct })) },
         {
-          label: "Drop high-missing columns",
-          action: "apply_cleaning",
-          payload: {
-            steps: highMissingCols.map(c => ({
-              type: "drop_column",
-              column: c.name,
-              reason: `${(c.nullPct * 100).toFixed(1)}% missing`,
-            })),
-          },
+          label: "Review in Refine",
+          action: "navigate",
+          payload: { stage: "refine" },
         }
       )
     );
@@ -131,19 +127,13 @@ export function generateProfileInsights(profile: DatasetProfile): Omit<AgentInsi
         "warning",
         "profile",
         `${constantCols.length} constant column(s) detected`,
-        `Columns: ${constantCols.map(c => c.name).join(", ")} have no variance and add no signal.`,
-        "Constant columns cannot influence predictions and waste memory. They should be dropped before training.",
+        `Columns: ${constantCols.map(c => c.name).join(", ")} have no variance. Review backend cleaning recommendations in Refine.`,
+        "Constant columns carry zero predictive variance; confirm any column removal explicitly in Refine.",
         { columns: constantCols.map(c => c.name) },
         {
-          label: "Drop constant columns",
-          action: "apply_cleaning",
-          payload: {
-            steps: constantCols.map(c => ({
-              type: "drop_column",
-              column: c.name,
-              reason: "Constant column (no variance)",
-            })),
-          },
+          label: "Review in Refine",
+          action: "navigate",
+          payload: { stage: "refine" },
         }
       )
     );
@@ -158,19 +148,13 @@ export function generateProfileInsights(profile: DatasetProfile): Omit<AgentInsi
         "warning",
         "profile",
         `${idCols.length} ID column(s) detected`,
-        `Columns: ${idCols.map(c => c.name).join(", ")} appear to be unique identifiers and should not be used as features.`,
-        "ID columns leak row identity into the model and cause severe overfitting. They must be excluded from training.",
+        `Columns: ${idCols.map(c => c.name).join(", ")} appear to be unique identifiers. Exclude from training features or review in Refine.`,
+        "ID columns leak row identity into the model and cause severe overfitting if used as features.",
         { columns: idCols.map(c => c.name) },
         {
-          label: "Drop ID columns",
-          action: "apply_cleaning",
-          payload: {
-            steps: idCols.map(c => ({
-              type: "drop_column",
-              column: c.name,
-              reason: "ID column — not a predictive feature",
-            })),
-          },
+          label: "Review in Refine",
+          action: "navigate",
+          payload: { stage: "refine" },
         }
       )
     );
@@ -361,57 +345,25 @@ export function generateRefineInsights(
   const insights: Omit<AgentInsight, "id" | "createdAt" | "status">[] = [];
 
   if (!cleaning) {
-    // suggest cleaning steps
-    const steps: any[] = [];
+    const hasQualityIssues =
+      profile.totalNullCells > 0 ||
+      profile.duplicateRowCount > 0 ||
+      profile.columns.some(c => c.isConstant || c.role === "id");
 
-    profile.columns.filter(c => c.isConstant).forEach(c => {
-      steps.push({ type: "drop_column", column: c.name, reason: "Constant column" });
-    });
-
-    profile.columns.filter(c => c.role === "id").forEach(c => {
-      steps.push({ type: "drop_column", column: c.name, reason: "ID column" });
-    });
-
-    profile.columns.filter(c => c.nullPct > 0.3).forEach(c => {
-      steps.push({ type: "drop_column", column: c.name, reason: "Too many missing values" });
-    });
-
-    if (profile.duplicateRowCount > 0) {
-      steps.push({ type: "remove_duplicates", reason: "Duplicate rows" });
-    }
-
-    profile.columns.filter(c => c.nullPct > 0 && c.nullPct < 0.3 && c.type === "float").forEach(c => {
-      steps.push({
-        type: "fill_missing",
-        column: c.name,
-        params: { strategy: "median" },
-        reason: "Fill missing numeric values with median",
-      });
-    });
-
-    profile.columns.filter(c => c.nullPct > 0 && c.nullPct < 0.3 && c.type === "categorical").forEach(c => {
-      steps.push({
-        type: "fill_missing",
-        column: c.name,
-        params: { strategy: "mode" },
-        reason: "Fill missing categorical values with mode",
-      });
-    });
-
-    if (steps.length > 0) {
+    if (hasQualityIssues) {
       insights.push(
         makeInsight(
           "cleaning_suggestion",
           "info",
           "refine",
-          `AutoSage recommends ${steps.length} cleaning step(s)`,
-          `Run auto-cleaning to apply: ${steps.slice(0, 5).map(s => s.type.replace(/_/g, " ")).join(", ")}${steps.length > 5 ? `, +${steps.length - 5} more` : ""}.`,
-          "These steps address quality issues detected during profiling. They are reversible — you can review and undo any step.",
-          { stepCount: steps.length, steps },
+          "Backend cleaning recommendations available",
+          "Review backend-generated cleaning steps in Refine. Column removals are never preselected.",
+          "Cleaning rules are authored exclusively by the Core Engine so previewed recommendations match execution.",
+          {},
           {
-            label: "Run auto-cleaning",
-            action: "auto_clean",
-            payload: { steps },
+            label: "Open Refine recommendations",
+            action: "navigate",
+            payload: { stage: "refine" },
           }
         )
       );
@@ -1099,13 +1051,13 @@ export function answerQuestion(
 
   if (q.includes("should") && q.includes("remove") && q.includes("column")) {
     if (!project.profile) return "Profile the dataset first.";
-    const remove: string[] = [];
+    const flagged: string[] = [];
     project.profile.columns.forEach(c => {
-      if (c.role === "id") remove.push(`${c.name} (ID column)`);
-      else if (c.isConstant) remove.push(`${c.name} (constant)`);
-      else if (c.nullPct > 0.5) remove.push(`${c.name} (>50% missing)`);
+      if ((c.issues || []).length > 0) flagged.push(`${c.name} (${c.issues[0]})`);
     });
-    return remove.length > 0 ? `Consider removing: ${remove.join(", ")}.` : "No columns need removal based on current analysis.";
+    return flagged.length > 0
+      ? `Backend profile flagged: ${flagged.join(", ")}. Review recommendations in the Refine stage before approving any column removal.`
+      : "No columns flagged for removal by backend analysis.";
   }
 
   if (q.includes("sql")) {

@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from autosage import AutoSageClient
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -41,11 +41,12 @@ def test_optuna_mlflow_and_onnx_export_inference(isolated_env, monkeypatch, tmp_
         data={"project_id": pid},
         files={"file": ("tab.csv", _build_tabular_csv(), "text/csv")},
     ).json()
+    typed_did = approve_suggested_types(client, up["id"])
 
     tr = client.post(
         f"/api/v1/training/{pid}/run",
         json={
-            "dataset_id": up["id"],
+            "dataset_id": typed_did,
             "target_column": "label",
             "problem_type": "classification",
             "test_size": 0.2,

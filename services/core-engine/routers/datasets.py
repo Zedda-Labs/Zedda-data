@@ -18,6 +18,7 @@ from database import get_db
 from models.orm_models import Dataset, Project, User, utc_now
 from schemas import (
     DatasetResponse, ProfileResponse, DataPreviewResponse,
+    ApproveTypeConversionsRequest, ApproveTypeConversionsResponse,
     CleaningRequest, CleaningResponse,
     FeatureEngineeringRequest, FeatureEngineeringResponse,
     VisualJoinCompileRequest,
@@ -62,7 +63,8 @@ async def upload_dataset(
             detail=f"Unsupported file format: '{ext}'. Supported: {', '.join(SUPPORTED_EXTENSIONS)}"
         )
 
-    # Stream uploaded bytes up to effective limit (plan quota or platform 500MB cap)
+    # Stream uploaded bytes directly to a temporary file on disk (keeping plan & 500MB limits)
+    import tempfile
     from services import upload_security
 
     max_read_bytes = MAX_FILE_SIZE_BYTES
@@ -70,51 +72,63 @@ async def upload_dataset(
         plan = await quota_service.get_org_plan(db, project.org_id)
         max_read_bytes = min(MAX_FILE_SIZE_BYTES, max(1, int(plan.max_csv_size_mb)) * 1024 * 1024)
 
+    upload_tmp_path = None
+    parquet_tmp_path = None
     try:
-        file_bytes = await upload_security.read_upload_bounded(
-            file,
-            max_bytes=max_read_bytes,
-            label=f"Dataset '{filename}'",
-        )
-    except HTTPException as exc:
-        if exc.status_code == 413 and project.org_id and max_read_bytes < MAX_FILE_SIZE_BYTES:
-            await quota_service.enforce_quota(
-                db, project.org_id, "csv_size", file_size_bytes=max_read_bytes + 1
+        try:
+            upload_tmp_path, file_size = await upload_security.stream_upload_to_tempfile(
+                file,
+                max_bytes=max_read_bytes,
+                suffix=ext,
+                label=f"Dataset '{filename}'",
             )
-        raise
+        except HTTPException as exc:
+            if exc.status_code == 413 and project.org_id and max_read_bytes < MAX_FILE_SIZE_BYTES:
+                await quota_service.enforce_quota(
+                    db, project.org_id, "csv_size", file_size_bytes=max_read_bytes + 1
+                )
+            raise
 
-    file_size = len(file_bytes)
-    await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
-    if file_size > MAX_FILE_SIZE_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File too large: {file_size / 1024 / 1024:.1f}MB (max 500MB)"
-        )
+        await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=file_size)
+        if file_size > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File too large: {file_size / 1024 / 1024:.1f}MB (max 500MB)"
+            )
 
-    # Parse to Polars DataFrame
-    try:
-        df = await asyncio.to_thread(data_service.load_to_polars, file_bytes, filename)
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Failed to parse file: {redact_sensitive_text(e)}")
+        # Parse from disk path to Polars DataFrame without keeping duplicate raw bytes in RAM
+        try:
+            df = await asyncio.to_thread(data_service.load_to_polars_from_path, upload_tmp_path, filename)
+        except Exception as e:
+            raise HTTPException(status_code=422, detail=f"Failed to parse file: {redact_sensitive_text(e)}")
 
-    n_rows, n_cols = df.shape
-    fmt = data_service.detect_format(filename)
+        n_rows, n_cols = df.shape
+        fmt = data_service.detect_format(filename)
 
-    # Store as Parquet in S3/MinIO (more efficient than storing the original)
-    dataset_id = str(uuid.uuid4())
-    storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
+        # Write Parquet directly to disk and stream to storage (no BytesIO/getvalue RAM copies)
+        dataset_id = str(uuid.uuid4())
+        storage_key = f"projects/{project_id}/datasets/{dataset_id}/raw.parquet"
 
-    try:
-        parquet_data = await asyncio.to_thread(df_to_parquet_bytes, df)
-        await asyncio.to_thread(
-            s3.upload_file,
-            parquet_data,
-            settings.S3_BUCKET_DATASETS,
-            storage_key,
-            "application/octet-stream",
-        )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to persist dataset to storage", e))
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".parquet", delete=False) as pq_tmp:
+                parquet_tmp_path = pq_tmp.name
+            await asyncio.to_thread(df.write_parquet, parquet_tmp_path)
+            await asyncio.to_thread(
+                s3.upload_local_file,
+                parquet_tmp_path,
+                settings.S3_BUCKET_DATASETS,
+                storage_key,
+                "application/octet-stream",
+            )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=safe_internal_error_detail("Failed to persist dataset to storage", e))
+    finally:
+        for p in (upload_tmp_path, parquet_tmp_path):
+            if p is not None and os.path.exists(p):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
 
     # Persist Dataset record in DB
     dataset = Dataset(
@@ -195,7 +209,7 @@ async def profile_dataset(
         dataset.project_id,
         "profile",
         cache_service.dataset_fingerprint(dataset),
-        {"version": 1},
+        {"version": 2},
     )
     if not force and dataset.profile_json:
         hit = await cache_service.get_cache_entry(db, cache_key)
@@ -347,9 +361,12 @@ async def clean_dataset(
     df = await _load_dataset_df(dataset)
     profile_before = dataset.profile_json or await asyncio.to_thread(data_service.profile_dataframe, df)
 
-    cleaned_df, log = await asyncio.to_thread(
-        data_service.apply_cleaning_steps, df, steps_dicts
-    )
+    try:
+        cleaned_df, log = await asyncio.to_thread(
+            data_service.apply_cleaning_steps, df, steps_dicts
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     profile_after = await asyncio.to_thread(data_service.profile_dataframe, cleaned_df)
     duration_ms = round((time.perf_counter() - t0) * 1000, 2)
 
@@ -417,6 +434,77 @@ async def clean_dataset(
         cached=False,
         cache_key=cache_key,
         duration_ms=duration_ms,
+        profile=profile_after,
+    )
+
+
+@router.post("/{dataset_id}/approve-types", response_model=ApproveTypeConversionsResponse)
+async def approve_dataset_type_conversions(
+    dataset_id: str,
+    request: ApproveTypeConversionsRequest,
+    user: Optional[User] = Depends(auth_service.get_optional_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Apply user-approved column type conversions strictly without guessing dates or nulling bad values."""
+    dataset = await db.get(Dataset, dataset_id)
+    if not dataset:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    project = await db.get(Project, dataset.project_id)
+    auth_service.enforce_project_access(project, user, require_write=True)
+
+    df = await _load_dataset_df(dataset)
+    conv_dicts = [c.model_dump() for c in request.conversions]
+    t0 = time.perf_counter()
+    try:
+        typed_df, converted_cols, log = await asyncio.to_thread(
+            data_service.apply_approved_type_conversions, df, conv_dicts
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+    profile_after = await asyncio.to_thread(data_service.profile_dataframe, typed_df)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    typed_id = str(uuid.uuid4())
+    typed_key = f"projects/{dataset.project_id}/datasets/{typed_id}/typed.parquet"
+    try:
+        buf = io.BytesIO()
+        typed_df.write_parquet(buf)
+        await asyncio.to_thread(
+            s3.upload_file,
+            buf.getvalue(),
+            settings.S3_BUCKET_DATASETS,
+            typed_key,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to persist typed dataset: {str(e)}")
+
+    typed_dataset = Dataset(
+        id=typed_id,
+        project_id=dataset.project_id,
+        name=f"{dataset.name} (typed)",
+        original_filename=dataset.original_filename,
+        format="parquet",
+        stage="typed",
+        parent_dataset_id=dataset.id,
+        duration_ms=duration_ms,
+        file_size_bytes=typed_df.estimated_size(),
+        row_count=typed_df.shape[0],
+        col_count=typed_df.shape[1],
+        storage_key=typed_key,
+        profile_json=profile_after,
+        cleaning_log_json={"steps": conv_dicts, "log": log},
+    )
+    db.add(typed_dataset)
+    if project:
+        project.updated_at = utc_now()
+    await db.flush()
+
+    return ApproveTypeConversionsResponse(
+        success=True,
+        dataset_id=typed_id,
+        converted_columns=converted_cols,
+        log=log,
         profile=profile_after,
     )
 

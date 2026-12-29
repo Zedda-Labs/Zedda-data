@@ -1,5 +1,5 @@
 """
-zedda CLI — Boot Zedda Data Studio + Core Engine + SQLite + DuckDB in one command.
+zedda CLI — Boot AutoSage Data Studio + Core Engine + SQLite + DuckDB in one command.
 """
 
 from __future__ import annotations
@@ -89,6 +89,7 @@ _WEAK_SECRET_VALUES = frozenset(
     {
         "change-this-in-production-use-strong-random-key",
         "change-me-to-a-long-random-secret-key",
+        "autosage-production-secret-key-change-me",
         "dev-secret-key",
         "secret",
         "password",
@@ -105,6 +106,9 @@ def _is_loopback_host(host: str) -> bool:
         return ipaddress.ip_address(cleaned).is_loopback
     except ValueError:
         return False
+
+
+is_local_host = _is_loopback_host
 
 
 def ensure_secret_key(data_dir: pathlib.Path) -> str:
@@ -168,8 +172,23 @@ def configure_environment(
     storage_dir = data_dir / "storage"
     mlruns_dir = data_dir / "mlruns"
 
+    os.environ["HOST"] = host
+    os.environ["PORT"] = str(port)
     os.environ["ZEDDA_DATA_DIR"] = str(data_dir)
     os.environ["ENV"] = os.environ.get("ENV") or "local"
+
+    if not is_local_host(host):
+        raw_req_auth = (os.environ.get("REQUIRE_AUTH") or "").strip().lower()
+        if raw_req_auth in {"0", "false", "no", "off"}:
+            raise RuntimeError(
+                f"Refusing to bind non-local host '{host}' with REQUIRE_AUTH=false. "
+                "Use --host 127.0.0.1 for local unauthenticated access or enable REQUIRE_AUTH=true."
+            )
+        os.environ["REQUIRE_AUTH"] = "true"
+        print(
+            f"[zedda] Network bind '{host}' detected — authentication enforcement (REQUIRE_AUTH=true) enabled.",
+            flush=True,
+        )
     if explicit_data_dir or not os.environ.get("DATABASE_URL"):
         os.environ["DATABASE_URL"] = db_url
     if explicit_data_dir or not os.environ.get("LOCAL_STORAGE_DIR"):
@@ -222,7 +241,9 @@ def run_migrations(engine_dir: pathlib.Path, db_url: str) -> None:
     alembic_ini = engine_dir / "alembic.ini"
     alembic_dir = engine_dir / "alembic"
     if not alembic_ini.is_file() or not alembic_dir.is_dir():
-        return
+        raise FileNotFoundError(
+            f"Alembic configuration not found under '{engine_dir}' (expected alembic.ini and alembic/)"
+        )
 
     from alembic import command
     from alembic.config import Config
@@ -260,21 +281,21 @@ def _cmd_start(args: argparse.Namespace) -> int:
     started_at = time.perf_counter()
 
     if not _is_loopback_host(args.host):
-        require_auth_env = os.environ.get("REQUIRE_AUTH", "").strip().lower() in {"1", "true", "yes"}
+        raw_req_auth = os.environ.get("REQUIRE_AUTH", "").strip().lower()
         if getattr(args, "require_auth", False):
             os.environ["REQUIRE_AUTH"] = "true"
-            require_auth_env = True
-        if not require_auth_env and not getattr(args, "unsafe_no_auth", False):
+            raw_req_auth = "true"
+        if raw_req_auth in {"0", "false", "no", "off"} and not getattr(args, "unsafe_no_auth", False):
             print(
-                f"[zedda] Error: Refusing to bind unauthenticated server to non-loopback host '{args.host}'.\n"
-                "        Use --host 127.0.0.1 for local mode, pass --require-auth to enforce authentication,\n"
+                f"[zedda] Error: Refusing to bind unauthenticated server to non-loopback host '{args.host}' with REQUIRE_AUTH=false.\n"
+                "        Use --host 127.0.0.1 for local mode, unset/enable REQUIRE_AUTH=true (--require-auth),\n"
                 "        or pass --unsafe-no-auth to explicitly acknowledge unauthenticated network exposure.",
                 file=sys.stderr,
             )
             return 1
-        if getattr(args, "unsafe_no_auth", False) and not require_auth_env:
+        if getattr(args, "unsafe_no_auth", False) and raw_req_auth in {"0", "false", "no", "off"}:
             print(
-                f"[zedda] Security Warning: Exposing unauthenticated Zedda Studio on non-loopback host '{args.host}'.",
+                f"[zedda] Security Warning: Exposing unauthenticated AutoSage Data Studio on non-loopback host '{args.host}'.",
                 file=sys.stderr,
             )
     elif getattr(args, "require_auth", False):
@@ -301,7 +322,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
             port=args.port,
             explicit_data_dir=bool(args.data_dir),
         )
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:
         print(f"[zedda] Error: Invalid security configuration: {exc}", file=sys.stderr)
         return 1
 
@@ -318,7 +339,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
     ui_status = f"Embedded Studio ({web_dir})" if web_dir else "API-only (no _web_dist bundle found)"
     print(
         "\n"
-        f"  Zedda Data v{__version__}\n"
+        f"  AutoSage Data v{__version__}\n"
         f"  Data Dir : {data_dir}\n"
         f"  Database : {cfg_info['database_url']}\n"
         f"  Web UI   : {ui_status}\n"
@@ -380,7 +401,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zedda",
-        description="Zedda Data CLI — Local MLOps Studio, Federation Engine & Feature Store",
+        description="AutoSage Data CLI (zedda) — Local MLOps Studio, Federation Engine & Feature Store",
     )
     parser.add_argument("-V", "--version", action="store_true", help="Show version and exit")
     sub = parser.add_subparsers(dest="command")
