@@ -13,6 +13,7 @@ export function InterpretStage() {
   const project = projects.find(p => p.id === currentProjectId);
   const [selectedModelId, setSelectedModelId] = useState<string>("");
   const [fetchingModelId, setFetchingModelId] = useState<string | null>(null);
+  const [explainError, setExplainError] = useState<string | null>(null);
   const attemptedRef = useRef<Set<string>>(new Set());
 
   const training = project?.trainingRun;
@@ -33,11 +34,22 @@ export function InterpretStage() {
     if (!model) return;
     attemptedRef.current.add(activeModelId);
     let active = true;
-    Promise.resolve().then(async () => {
-      if (active) setFetchingModelId(activeModelId);
-      await runExplainability(model.id, model.modelKey, training.problemType);
-      if (active) setFetchingModelId(prev => (prev === activeModelId ? null : prev));
-    });
+    Promise.resolve()
+      .then(async () => {
+        if (active) {
+          setExplainError(null);
+          setFetchingModelId(activeModelId);
+        }
+        await runExplainability(model.id, model.modelKey, training.problemType);
+      })
+      .catch((err: any) => {
+        if (active) {
+          setExplainError(err?.message || "Failed to compute explainability");
+        }
+      })
+      .finally(() => {
+        if (active) setFetchingModelId(prev => (prev === activeModelId ? null : prev));
+      });
     return () => {
       active = false;
     };
@@ -104,6 +116,29 @@ export function InterpretStage() {
       {loading && (
         <div className="text-xs text-stone-400 flex items-center gap-2 py-8 justify-center">
           <Loader2 className="w-4 h-4 animate-spin" /> Computing explanations…
+        </div>
+      )}
+
+      {!loading && explainError && !explainability && (
+        <div className="border border-red-200 bg-red-50 text-red-700 rounded-md p-4 text-xs flex items-center justify-between">
+          <span>Failed to compute explainability: {explainError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              attemptedRef.current.delete(activeModelId);
+              setExplainError(null);
+              const m = (training.models || []).find(item => item.id === activeModelId);
+              if (m) {
+                setFetchingModelId(activeModelId);
+                void runExplainability(m.id, m.modelKey, training.problemType)
+                  .catch((e: any) => setExplainError(e?.message || "Retry failed"))
+                  .finally(() => setFetchingModelId(prev => (prev === activeModelId ? null : prev)));
+              }
+            }}
+            className="px-2.5 py-1 bg-stone-900 text-white rounded hover:bg-stone-800 shrink-0 ml-3"
+          >
+            Retry
+          </button>
         </div>
       )}
 

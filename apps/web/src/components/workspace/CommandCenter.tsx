@@ -107,7 +107,7 @@ export function CommandCenter({
     <CommandDialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Zedda Studio Command Palette"
+      title="AutoSage Data Command Palette"
       description="Jump between workspaces, pipeline stages, projects, and live MLOps actions"
       className="sm:max-w-xl"
     >

@@ -1,14 +1,16 @@
 """
-zedda CLI — Boot Zedda Data Studio + Core Engine + SQLite + DuckDB in one command.
+zedda CLI — Boot AutoSage Data Studio + Core Engine + SQLite + DuckDB in one command.
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import ipaddress
 import os
 import pathlib
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -72,29 +74,58 @@ def resolve_web_dir() -> Optional[pathlib.Path]:
     return None
 
 
-def resolve_data_dir(cli_data_dir: Optional[str] = None) -> pathlib.Path:
+def resolve_data_dir(cli_data_dir: Optional[str] = None, *, create: bool = True) -> pathlib.Path:
     """Resolve `~/.zedda` or custom `--data-dir` / `ZEDDA_DATA_DIR`."""
     raw = (cli_data_dir or os.environ.get("ZEDDA_DATA_DIR") or "").strip()
     data_dir = pathlib.Path(raw).expanduser().resolve() if raw else (pathlib.Path.home() / ".zedda").resolve()
-    data_dir.mkdir(parents=True, exist_ok=True)
-    (data_dir / "storage").mkdir(parents=True, exist_ok=True)
-    (data_dir / "mlruns").mkdir(parents=True, exist_ok=True)
+    if create:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "storage").mkdir(parents=True, exist_ok=True)
+        (data_dir / "mlruns").mkdir(parents=True, exist_ok=True)
     return data_dir
+
+
+_WEAK_SECRET_VALUES = frozenset(
+    {
+        "change-this-in-production-use-strong-random-key",
+        "change-me-to-a-long-random-secret-key",
+        "autosage-production-secret-key-change-me",
+        "dev-secret-key",
+        "secret",
+        "password",
+        "autosage-secret",
+    }
+)
+
+
+def _is_loopback_host(host: str) -> bool:
+    cleaned = (host or "").strip().strip("[]").lower()
+    if cleaned in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    try:
+        return ipaddress.ip_address(cleaned).is_loopback
+    except ValueError:
+        return False
+
+
+is_local_host = _is_loopback_host
 
 
 def ensure_secret_key(data_dir: pathlib.Path) -> str:
     """Return stable Fernet/JWT secret key persisted inside `data_dir/.secret_key`."""
     existing = (os.environ.get("SECRET_KEY") or "").strip()
-    if existing and existing not in (
-        "change-this-in-production-use-strong-random-key",
-        "change-me-to-a-long-random-secret-key",
-    ):
+    if existing:
+        if existing.lower() in _WEAK_SECRET_VALUES or len(existing) < 32:
+            raise ValueError(
+                "Configured SECRET_KEY is too weak: must be at least 32 characters and not a default placeholder."
+            )
         return existing
 
+    data_dir.mkdir(parents=True, exist_ok=True)
     key_file = data_dir / ".secret_key"
     if key_file.is_file():
         stored = key_file.read_text(encoding="utf-8").strip()
-        if len(stored) >= 32:
+        if len(stored) >= 32 and stored.lower() not in _WEAK_SECRET_VALUES:
             return stored
 
     generated = secrets.token_urlsafe(48)
@@ -110,7 +141,10 @@ def ensure_secret_key(data_dir: pathlib.Path) -> str:
 def is_port_available(host: str, port: int) -> bool:
     """Verify whether `host:port` is free before starting Uvicorn."""
     check_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    if host == "::":
+        check_host = "::1"
+    family = socket.AF_INET6 if ":" in check_host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
         if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             try:
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
@@ -138,8 +172,23 @@ def configure_environment(
     storage_dir = data_dir / "storage"
     mlruns_dir = data_dir / "mlruns"
 
+    os.environ["HOST"] = host
+    os.environ["PORT"] = str(port)
     os.environ["ZEDDA_DATA_DIR"] = str(data_dir)
     os.environ["ENV"] = os.environ.get("ENV") or "local"
+
+    if not is_local_host(host):
+        raw_req_auth = (os.environ.get("REQUIRE_AUTH") or "").strip().lower()
+        if raw_req_auth in {"0", "false", "no", "off"}:
+            raise RuntimeError(
+                f"Refusing to bind non-local host '{host}' with REQUIRE_AUTH=false. "
+                "Use --host 127.0.0.1 for local unauthenticated access or enable REQUIRE_AUTH=true."
+            )
+        os.environ["REQUIRE_AUTH"] = "true"
+        print(
+            f"[zedda] Network bind '{host}' detected — authentication enforcement (REQUIRE_AUTH=true) enabled.",
+            flush=True,
+        )
     if explicit_data_dir or not os.environ.get("DATABASE_URL"):
         os.environ["DATABASE_URL"] = db_url
     if explicit_data_dir or not os.environ.get("LOCAL_STORAGE_DIR"):
@@ -151,7 +200,7 @@ def configure_environment(
     os.environ.setdefault("WORKER_MODE", "inline")
     os.environ["SECRET_KEY"] = secret_key
     os.environ["STATIC_UI_DIR"] = str(web_dir) if web_dir else ""
-    os.environ.setdefault("MLFLOW_TRACKING_URI", f"file:///{mlruns_dir.as_posix()}")
+    os.environ.setdefault("MLFLOW_TRACKING_URI", mlruns_dir.resolve().as_uri())
 
     display_host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
     os.environ.setdefault(
@@ -192,7 +241,9 @@ def run_migrations(engine_dir: pathlib.Path, db_url: str) -> None:
     alembic_ini = engine_dir / "alembic.ini"
     alembic_dir = engine_dir / "alembic"
     if not alembic_ini.is_file() or not alembic_dir.is_dir():
-        return
+        raise FileNotFoundError(
+            f"Alembic configuration not found under '{engine_dir}' (expected alembic.ini and alembic/)"
+        )
 
     from alembic import command
     from alembic.config import Config
@@ -211,7 +262,7 @@ def _wait_and_open_browser(
     open_browser: bool,
     stop_event: threading.Event,
 ) -> None:
-    deadline = time.monotonic() + 25.0
+    deadline = time.monotonic() + 45.0
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(health_url, timeout=1.0) as resp:
@@ -228,6 +279,28 @@ def _wait_and_open_browser(
 
 def _cmd_start(args: argparse.Namespace) -> int:
     started_at = time.perf_counter()
+
+    if not _is_loopback_host(args.host):
+        raw_req_auth = os.environ.get("REQUIRE_AUTH", "").strip().lower()
+        if getattr(args, "require_auth", False):
+            os.environ["REQUIRE_AUTH"] = "true"
+            raw_req_auth = "true"
+        if raw_req_auth in {"0", "false", "no", "off"} and not getattr(args, "unsafe_no_auth", False):
+            print(
+                f"[zedda] Error: Refusing to bind unauthenticated server to non-loopback host '{args.host}' with REQUIRE_AUTH=false.\n"
+                "        Use --host 127.0.0.1 for local mode, unset/enable REQUIRE_AUTH=true (--require-auth),\n"
+                "        or pass --unsafe-no-auth to explicitly acknowledge unauthenticated network exposure.",
+                file=sys.stderr,
+            )
+            return 1
+        if getattr(args, "unsafe_no_auth", False) and raw_req_auth in {"0", "false", "no", "off"}:
+            print(
+                f"[zedda] Security Warning: Exposing unauthenticated AutoSage Data Studio on non-loopback host '{args.host}'.",
+                file=sys.stderr,
+            )
+    elif getattr(args, "require_auth", False):
+        os.environ["REQUIRE_AUTH"] = "true"
+
     data_dir = resolve_data_dir(args.data_dir)
     engine_dir = resolve_engine_dir()
     web_dir = resolve_web_dir()
@@ -240,19 +313,24 @@ def _cmd_start(args: argparse.Namespace) -> int:
         )
         return 1
 
-    cfg_info = configure_environment(
-        data_dir=data_dir,
-        engine_dir=engine_dir,
-        web_dir=web_dir,
-        host=args.host,
-        port=args.port,
-        explicit_data_dir=bool(args.data_dir),
-    )
+    try:
+        cfg_info = configure_environment(
+            data_dir=data_dir,
+            engine_dir=engine_dir,
+            web_dir=web_dir,
+            host=args.host,
+            port=args.port,
+            explicit_data_dir=bool(args.data_dir),
+        )
+    except (ValueError, RuntimeError) as exc:
+        print(f"[zedda] Error: Invalid security configuration: {exc}", file=sys.stderr)
+        return 1
 
     try:
         run_migrations(engine_dir, cfg_info["database_url"])
     except Exception as exc:
-        print(f"[zedda] Warning: Alembic migration step reported: {exc}", file=sys.stderr)
+        print(f"[zedda] Error: Database migration failed: {exc}", file=sys.stderr)
+        return 1
 
     display_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "") else args.host
     url = f"http://{display_host}:{args.port}"
@@ -261,7 +339,7 @@ def _cmd_start(args: argparse.Namespace) -> int:
     ui_status = f"Embedded Studio ({web_dir})" if web_dir else "API-only (no _web_dist bundle found)"
     print(
         "\n"
-        f"  Zedda Data v{__version__}\n"
+        f"  AutoSage Data v{__version__}\n"
         f"  Data Dir : {data_dir}\n"
         f"  Database : {cfg_info['database_url']}\n"
         f"  Web UI   : {ui_status}\n"
@@ -300,7 +378,7 @@ def _module_available(name: str) -> bool:
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
-    data_dir = resolve_data_dir(args.data_dir)
+    data_dir = resolve_data_dir(args.data_dir, create=False)
     engine_dir = resolve_engine_dir()
     web_dir = resolve_web_dir()
     db_path = data_dir / "zedda.db"
@@ -323,7 +401,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zedda",
-        description="Zedda Data CLI — Local MLOps Studio, Federation Engine & Feature Store",
+        description="AutoSage Data CLI (zedda) — Local MLOps Studio, Federation Engine & Feature Store",
     )
     parser.add_argument("-V", "--version", action="store_true", help="Show version and exit")
     sub = parser.add_subparsers(dest="command")
@@ -340,6 +418,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not open the web browser automatically",
     )
     start_p.add_argument("--open", action="store_true", dest="open_browser", help="Open web browser when ready")
+    start_p.add_argument(
+        "--require-auth",
+        action="store_true",
+        default=False,
+        help="Enforce user authentication (sets REQUIRE_AUTH=true)",
+    )
+    start_p.add_argument(
+        "--unsafe-no-auth",
+        action="store_true",
+        default=False,
+        help="Explicitly allow unauthenticated binding on non-loopback hosts (unsafe)",
+    )
     start_p.add_argument("--reload", action="store_true", help="Enable Uvicorn auto-reload (development)")
     start_p.add_argument("--log-level", default="info", choices=["critical", "error", "warning", "info", "debug"])
 

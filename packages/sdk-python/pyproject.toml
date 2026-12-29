@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autosage"
-version = "0.3.0"
+version = "0.5.0"
 description = "Official Python Developer SDK for AutoSage Data (Tabular AutoML, PyTorch DL/CV, Registry Governance & Inference)"
 readme = "README.md"
 requires-python = ">=3.10"

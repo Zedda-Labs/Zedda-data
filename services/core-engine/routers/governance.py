@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 
 from config import settings
 from database import get_db
@@ -132,17 +133,17 @@ async def get_project_registry(
     auth_service.enforce_project_access(project, user, require_write=False)
 
     rm_res = await db.execute(
-        select(RegisteredModel).where(RegisteredModel.project_id == project_id).order_by(RegisteredModel.updated_at.desc())
+        select(RegisteredModel)
+        .where(RegisteredModel.project_id == project_id)
+        .options(selectinload(RegisteredModel.versions))
+        .order_by(RegisteredModel.updated_at.desc())
     )
     reg_models = rm_res.scalars().all()
 
     serialized_models = []
     gate_evaluations: Dict[str, Any] = {}
     for rm in reg_models:
-        mv_res = await db.execute(
-            select(ModelVersion).where(ModelVersion.registered_model_id == rm.id).order_by(ModelVersion.version.desc())
-        )
-        versions = mv_res.scalars().all()
+        versions = sorted(rm.versions or [], key=lambda v: v.version, reverse=True)
         prod_version = next((v for v in versions if v.stage == "production"), None)
         for v in versions:
             gate_evaluations[v.id] = governance_service.evaluate_promotion_gates(v, prod_version)

@@ -16,6 +16,8 @@ from models.orm_models import Project, Dataset, BIDashboard, User, utc_now
 from schemas import BIQueryRequest, DatasetJoinRequest, BIDashboardSaveRequest
 from routers.datasets import _load_dataset_df
 from services import auth_service, bi_service, data_service, quota_service
+from services.async_utils import df_to_parquet_bytes
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 from config import settings
 import storage as s3
 
@@ -35,17 +37,27 @@ async def run_bi_query(
         raise HTTPException(status_code=404, detail="Dataset not found")
     project = await db.get(Project, dataset.project_id)
     auth_service.enforce_project_access(project, user, require_write=False)
-    if project and project.org_id:
-        await quota_service.enforce_quota(db, project.org_id, "bi_queries")
-        await quota_service.record_usage(db, project.org_id, "bi_queries", 1, project_id=project.id)
+    reservation = await quota_service.reserve_quota(
+        project.org_id if project else None,
+        "bi_queries",
+        quantity=1.0,
+        project_id=project.id if project else None,
+    )
 
-    df = await _load_dataset_df(dataset)
     try:
-        return await asyncio.to_thread(bi_service.execute_bi_query, df, request.model_dump())
+        df = await _load_dataset_df(dataset)
+        result = await asyncio.to_thread(bi_service.execute_bi_query, df, request.model_dump())
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        await quota_service.release_quota(reservation)
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
+    except HTTPException:
+        await quota_service.release_quota(reservation)
+        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"BI query failed: {e}")
+        await quota_service.release_quota(reservation)
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("BI query failed", e))
+    await quota_service.commit_quota(reservation)
+    return result
 
 
 @router.post("/projects/{project_id}/datasets/join", response_model=dict)
@@ -79,18 +91,16 @@ async def join_project_datasets(
             request.join_type,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Dataset join failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Dataset join failed", e))
 
     profile = await asyncio.to_thread(data_service.profile_dataframe, joined_df)
     joined_id = str(uuid.uuid4())
     joined_name = (request.output_name or "").strip() or f"{left_ds.name} ⋈ {right_ds.name}"
     storage_key = f"projects/{project_id}/datasets/{joined_id}/joined.parquet"
 
-    buf = io.BytesIO()
-    joined_df.write_parquet(buf)
-    raw_parquet = buf.getvalue()
+    raw_parquet = await asyncio.to_thread(df_to_parquet_bytes, joined_df)
     await asyncio.to_thread(s3.upload_file, raw_parquet, settings.S3_BUCKET_DATASETS, storage_key)
 
     ds_record = Dataset(

@@ -118,7 +118,7 @@ async def _execute_training_job(
             await db.commit()
 
             df_polars = await _load_df(dataset)
-            df = df_polars.to_pandas()
+            df = await asyncio.to_thread(df_polars.to_pandas)
 
             from services import ml_service
 
@@ -206,6 +206,12 @@ async def _execute_training_job(
 
             duration_ms = round((time.perf_counter() - t0) * 1000, 2)
             run.feature_columns = result["featureColumns"]
+            run.params_json = {
+                **(run.params_json or {}),
+                "wasSampled": bool(result.get("wasSampled", False)),
+                "sampledFromRows": int(result.get("sampledFromRows", len(df))),
+                "sampledRows": int(result.get("sampledRows", len(df))),
+            }
             run.status = "completed"
             run.completed_at = utc_now()
             run.duration_ms = duration_ms
@@ -397,7 +403,12 @@ async def start_training_run(
             await task
             async with database.AsyncSessionLocal() as poll_db:
                 finished = await poll_db.get(TrainingRun, run_id)
-                if finished and finished.status == "failed":
+                if finished is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Training run was deleted during execution",
+                    )
+                if finished.status == "failed":
                     raise HTTPException(status_code=500, detail=f"AutoML training failed: {finished.error_message}")
                 arts_res = await poll_db.execute(
                     select(ModelArtifact).where(ModelArtifact.training_run_id == run_id)
@@ -474,32 +485,42 @@ async def explain_model(
         pipeline_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, artifact.storage_key
         )
-        pipeline = ml_service.deserialize_pipeline(pipeline_bytes)
+        pipeline = await asyncio.to_thread(ml_service.deserialize_pipeline, pipeline_bytes)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to load model pipeline: {e}")
 
     eval_split_key = f"projects/{run.project_id}/models/{run.id}/eval_split.joblib"
+    is_in_sample = False
     try:
         split_bytes = await asyncio.to_thread(
             s3.download_file, settings.S3_BUCKET_MODELS, eval_split_key
         )
-        eval_split = ml_service.deserialize_pipeline(split_bytes)
+        eval_split = await asyncio.to_thread(ml_service.deserialize_pipeline, split_bytes)
         X_train = eval_split["X_train"]
         X_test = eval_split["X_test"]
         y_test = eval_split["y_test"]
         target_classes = eval_split.get("target_classes") or artifact.target_classes_json
     except Exception:
+        is_in_sample = True
         dataset = await db.get(Dataset, run.dataset_id) if run.dataset_id else None
         if not dataset:
             raise HTTPException(status_code=404, detail="Evaluation data not found for this model")
-        df_pd = (await _load_df(dataset)).to_pandas()
+        df_pl = await _load_df(dataset)
+        df_pd = await asyncio.to_thread(df_pl.to_pandas)
         feat_cols = run.feature_columns or [c for c in df_pd.columns if c != run.target_column]
         X_train = df_pd[feat_cols].head(200)
         X_test = X_train
-        y_test = df_pd[run.target_column].head(200).tolist() if run.target_column and run.target_column in df_pd.columns else None
         target_classes = artifact.target_classes_json
+        raw_y = df_pd[run.target_column].head(200).tolist() if run.target_column and run.target_column in df_pd.columns else None
+        if raw_y is not None and run.problem_type == "classification" and isinstance(target_classes, list) and target_classes:
+            cls_map = {str(lbl): idx for idx, lbl in enumerate(target_classes)}
+            y_test = [cls_map.get(str(v), 0) for v in raw_y]
+        elif raw_y is not None and run.problem_type == "regression":
+            y_test = [float(v) for v in raw_y]
+        else:
+            y_test = raw_y
 
     from services import explain_service
 
@@ -513,6 +534,7 @@ async def explain_model(
         run.feature_columns or [],
         run.problem_type,
         target_classes,
+        is_in_sample=is_in_sample,
     )
     artifact.explainability_json = explain_payload
     await db.flush()

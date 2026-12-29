@@ -27,6 +27,7 @@ from models.orm_models import (
     utc_now,
 )
 from services import alert_service, drift_service, governance_service, quota_service
+from services.async_utils import run_cpu_bound
 
 logger = logging.getLogger("autosage.scheduler")
 _JOB_LEASE_SECONDS = 600
@@ -162,7 +163,8 @@ async def run_scheduled_job_by_id(
                 )
             ).scalars().all()
             logs_data = [{"input_json": l.input_json, "output_json": l.output_json} for l in logs]
-            drift_result = drift_service.compute_full_drift_report(
+            drift_result = await run_cpu_bound(
+                drift_service.compute_full_drift_report,
                 deployment.baseline_distributions_json or {},
                 logs_data,
                 deployment.feature_columns or [],

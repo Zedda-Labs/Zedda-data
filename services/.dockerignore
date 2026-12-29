@@ -1,5 +1,8 @@
 **/.venv
 **/venv
+**/.git
+**/graphify-out
+**/GRAPH_REPORT.md
 **/__pycache__
 **/*.pyc
 **/*.pyo

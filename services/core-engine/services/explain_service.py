@@ -74,6 +74,8 @@ def compute_explainability(
     feature_columns: List[str],
     problem_type: str,
     target_classes: Optional[List[str]] = None,
+    *,
+    is_in_sample: bool = False,
 ) -> Dict[str, Any]:
     """Compute real model explainability payload matching frontend ExplainabilityResult."""
     preprocessor = pipeline.named_steps.get("preprocessor") if hasattr(pipeline, "named_steps") else None
@@ -277,6 +279,7 @@ def compute_explainability(
 
     return {
         "modelId": model_id,
+        "isInSample": bool(is_in_sample),
         "featureImportance": feature_importance,
         "permutationImportance": perm_importance,
         "shapSummary": shap_summary,

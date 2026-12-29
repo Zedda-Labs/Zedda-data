@@ -103,6 +103,7 @@ function SummaryTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
@@ -110,14 +111,17 @@ function SummaryTab({ project, computeChart }: any) {
           computeChart("summary_stats", {}),
           computeChart("categorical_summary", {}),
         ]);
-        setStats(s);
-        setCatStats(c);
+        if (!cancelled) {
+          setStats(s);
+          setCatStats(c);
+        }
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -237,17 +241,19 @@ function NumericTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const data = await computeChart("histogram", { column: activeCol });
-        setChartData(data);
+        if (!cancelled) setChartData(data);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeCol, computeChart]);
 
   // build histogram - either from pre-binned data (large datasets) or raw values (small)
@@ -356,17 +362,19 @@ function CategoricalTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const data = await computeChart("bar", { column: activeCol });
-        setChartData(data);
+        if (!cancelled) setChartData(data);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeCol, computeChart]);
 
   const pieData = (chartData?.labels || []).map((label: string, i: number) => ({
@@ -388,7 +396,7 @@ function CategoricalTab({ project, computeChart }: any) {
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Bar Chart — {selectedCol}</h3>
+            <h3 className="text-xs font-medium mb-3">Bar Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <BarChart data={pieData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -401,7 +409,7 @@ function CategoricalTab({ project, computeChart }: any) {
           </div>
 
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Pie Chart — {selectedCol}</h3>
+            <h3 className="text-xs font-medium mb-3">Pie Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <RPieChart>
                 <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}>
@@ -428,17 +436,19 @@ function CorrelationsTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("correlation", {});
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -543,17 +553,19 @@ function MissingTab({ project, computeChart }: any) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("missing", {});
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [computeChart]);
 
   if (loading) return <Loading />;
@@ -636,17 +648,19 @@ function TimeSeriesTab({ project, computeChart }: any) {
 
   useEffect(() => {
     if (!activeDateCol || !activeValueCol) return;
+    let cancelled = false;
     (async () => {
       setLoading(true);
       try {
         const d = await computeChart("time_series", { dateColumn: activeDateCol, valueColumn: activeValueCol });
-        setData(d);
+        if (!cancelled) setData(d);
       } catch (e) {
         console.error(e);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [activeDateCol, activeValueCol, computeChart]);
 
   if (dateCols.length === 0) {

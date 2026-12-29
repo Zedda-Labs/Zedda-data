@@ -112,6 +112,22 @@ export interface ColumnProfile {
   issues: string[];
 }
 
+export interface SuggestedTypeConversion {
+  column: string;
+  currentDtype: string;
+  suggestedType: "integer" | "float" | "boolean" | "datetime" | "string";
+  suggestedFormat?: string | null;
+  formatOptions: string[];
+  ambiguousDateOrder: boolean;
+  mixedDateFormats: boolean;
+  validCount: number;
+  invalidCount: number;
+  invalidSamples: string[];
+  sampleValues: string[];
+  requiresApproval: boolean;
+  reason: string;
+}
+
 export interface DatasetProfile {
   rowCount: number;
   colCount: number;
@@ -123,6 +139,7 @@ export interface DatasetProfile {
   overallCompleteness: number; // 0..1
   qualityScore: number; // 0..100
   columns: ColumnProfile[];
+  suggestedTypeConversions?: SuggestedTypeConversion[];
   detectedTargetColumn?: string;
   detectedProblemType?: ProblemType;
   detectedPrimaryKey?: string;

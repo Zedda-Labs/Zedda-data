@@ -1,4 +1,4 @@
-# zedda-data
+# AutoSage Data CLI (`zedda-data`)
 
 One-command local MLOps Studio, Universal Cross-DB DuckDB Federation, Feature Store, AutoML Engine, and Developer SDK.
 

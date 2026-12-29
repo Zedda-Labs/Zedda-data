@@ -26,6 +26,8 @@ from services import (
     quota_service,
     visual_sql_service,
 )
+from services.async_utils import df_to_parquet_bytes
+from services.http_safety import redact_sensitive_text, safe_internal_error_detail
 import storage as s3
 
 router = APIRouter(prefix="/api/v1", tags=["Cross-DB Federation"])
@@ -155,9 +157,9 @@ async def run_federated_join_query(
             source_row_limit=request.source_row_limit,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Federated DuckDB query failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_internal_error_detail("Federated query execution failed", e))
 
     if request.dry_run:
         return {
@@ -171,9 +173,7 @@ async def run_federated_join_query(
         }
 
     joined_df = res["dataframe"]
-    buf = io.BytesIO()
-    joined_df.write_parquet(buf)
-    raw_parquet = buf.getvalue()
+    raw_parquet = await asyncio.to_thread(df_to_parquet_bytes, joined_df)
     await quota_service.enforce_quota(db, project.org_id, "csv_size", file_size_bytes=len(raw_parquet))
 
     profile = await asyncio.to_thread(data_service.profile_dataframe, joined_df)

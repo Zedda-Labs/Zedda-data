@@ -7,18 +7,21 @@ from dataclasses import dataclass
 import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
+import threading
+import uuid
 from typing import Any, Iterable, Optional
 
 import bcrypt
 from cryptography.fernet import Fernet, MultiFernet
 from fastapi import Depends, HTTPException, Request, status
 from jose import JWTError, jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import database
 from config import settings
 from database import get_db
-from models.orm_models import Project, User, OrgMembership
+from models.orm_models import AuthSession, OrgMembership, Project, RevokedToken, User, utc_now
 
 ADMIN_OR_DS_ROLES = ("admin", "data_scientist")
 WRITE_ROLES = ("admin", "data_scientist", "analyst")
@@ -26,15 +29,19 @@ ALL_ROLES = ("admin", "data_scientist", "analyst", "viewer")
 
 
 def hash_password(password: str) -> str:
-    pw_bytes = password.encode("utf-8")[:72]
+    pw_bytes = password.encode("utf-8")
+    if len(pw_bytes) > 72:
+        raise ValueError("Password must not exceed 72 UTF-8 bytes")
     return bcrypt.hashpw(pw_bytes, bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(password: str, hashed_password: Optional[str]) -> bool:
-    if not hashed_password:
+    if not hashed_password or not password:
         return False
     try:
-        pw_bytes = password.encode("utf-8")[:72]
+        pw_bytes = password.encode("utf-8")
+        if len(pw_bytes) > 72:
+            return False
         return bcrypt.checkpw(pw_bytes, hashed_password.encode("utf-8"))
     except Exception:
         return False
@@ -172,20 +179,65 @@ async def rotate_all_encrypted_records(db: AsyncSession) -> dict[str, int]:
     return counts
 
 
+def hash_refresh_token(raw_token: str) -> str:
+    return "sha256:" + hashlib.sha256((raw_token or "").strip().encode("utf-8")).hexdigest()
+
+
+def generate_refresh_token() -> str:
+    return f"rt_{secrets.token_urlsafe(36)}"
+
+
+_REVOKED_JTI_LOCK = threading.Lock()
+_REVOKED_JTI_MEM: dict[str, float] = {}
+
+
+def _cache_revoked_jti(jti: Optional[str]) -> None:
+    if not jti:
+        return
+    with _REVOKED_JTI_LOCK:
+        if len(_REVOKED_JTI_MEM) > 8192:
+            _REVOKED_JTI_MEM.clear()
+        _REVOKED_JTI_MEM[jti] = datetime.now(timezone.utc).timestamp()
+
+
+def reset_revocation_cache() -> None:
+    with _REVOKED_JTI_LOCK:
+        _REVOKED_JTI_MEM.clear()
+
+
+async def is_jti_revoked(db: AsyncSession, jti: Optional[str]) -> bool:
+    if not jti:
+        return False
+    with _REVOKED_JTI_LOCK:
+        if jti in _REVOKED_JTI_MEM:
+            return True
+    row = await db.get(RevokedToken, jti)
+    if row is not None:
+        _cache_revoked_jti(jti)
+        return True
+    return False
+
+
 def create_access_token(
     user_id: str,
     email: str,
     org_id: Optional[str],
     role: str,
     expires_minutes: Optional[int] = None,
+    jti: Optional[str] = None,
 ) -> str:
     now = datetime.now(timezone.utc)
-    exp = now + timedelta(minutes=expires_minutes or settings.JWT_EXPIRE_MINUTES)
+    ttl_mins = settings.JWT_EXPIRE_MINUTES if expires_minutes is None else expires_minutes
+    exp = now + timedelta(minutes=ttl_mins)
     payload = {
         "sub": user_id,
         "email": email,
         "org_id": org_id,
         "role": role,
+        "iss": settings.JWT_ISSUER,
+        "aud": settings.JWT_AUDIENCE,
+        "jti": jti or uuid.uuid4().hex,
+        "type": "access",
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
@@ -194,12 +246,191 @@ def create_access_token(
 
 def decode_access_token(token: str) -> dict:
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+            issuer=settings.JWT_ISSUER,
+            audience=settings.JWT_AUDIENCE,
+        )
+        if payload.get("type") != "access" or not payload.get("jti"):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Malformed access token claims",
+            )
+        return payload
+    except HTTPException:
+        raise
     except JWTError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Invalid or expired JWT token: {e}",
         )
+
+
+async def issue_auth_session(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    email: str,
+    org_id: Optional[str],
+    role: str,
+    family_id: Optional[str] = None,
+) -> tuple[str, str, str]:
+    """Create a fresh access JWT + rotated refresh token persisted as an AuthSession."""
+    jti = uuid.uuid4().hex
+    access_token = create_access_token(
+        user_id=user_id,
+        email=email,
+        org_id=org_id,
+        role=role,
+        jti=jti,
+    )
+    raw_refresh = generate_refresh_token()
+    sess = AuthSession(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        family_id=family_id or str(uuid.uuid4()),
+        refresh_token_hash=hash_refresh_token(raw_refresh),
+        access_jti=jti,
+        org_id=org_id,
+        role=role,
+        expires_at=utc_now() + timedelta(days=max(1, int(settings.JWT_REFRESH_EXPIRE_DAYS))),
+        created_at=utc_now(),
+    )
+    db.add(sess)
+    await db.flush()
+    return access_token, raw_refresh, jti
+
+
+async def revoke_session_family(family_id: str) -> None:
+    """Persistently revoke an entire refresh-token family on detected replay attacks."""
+    now = utc_now()
+    async with database.AsyncSessionLocal() as rdb:
+        rows = (
+            await rdb.execute(select(AuthSession).where(AuthSession.family_id == family_id))
+        ).scalars().all()
+        for row in rows:
+            if row.revoked_at is None:
+                row.revoked_at = now
+            if row.access_jti:
+                existing_rev = await rdb.get(RevokedToken, row.access_jti)
+                if existing_rev is None:
+                    rdb.add(RevokedToken(jti=row.access_jti, user_id=row.user_id, expires_at=row.expires_at, revoked_at=now))
+                _cache_revoked_jti(row.access_jti)
+        await rdb.commit()
+
+
+async def revoke_token_and_session(
+    db: AsyncSession,
+    *,
+    access_jti: Optional[str] = None,
+    raw_refresh_token: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> None:
+    """Revoke an active access JWT (by jti) and/or refresh session cleanly on logout."""
+    now = utc_now()
+    seen_jtis: set[str] = set()
+
+    if access_jti:
+        seen_jtis.add(access_jti)
+        _cache_revoked_jti(access_jti)
+        if await db.get(RevokedToken, access_jti) is None:
+            db.add(RevokedToken(jti=access_jti, user_id=user_id, revoked_at=now))
+        await db.execute(
+            update(AuthSession)
+            .where(AuthSession.access_jti == access_jti)
+            .where(AuthSession.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+
+    if raw_refresh_token:
+        rhash = hash_refresh_token(raw_refresh_token)
+        sess = (
+            await db.execute(select(AuthSession).where(AuthSession.refresh_token_hash == rhash))
+        ).scalar_one_or_none()
+        if sess is not None:
+            sess.revoked_at = sess.revoked_at or now
+            if sess.access_jti and sess.access_jti not in seen_jtis:
+                seen_jtis.add(sess.access_jti)
+                _cache_revoked_jti(sess.access_jti)
+                if await db.get(RevokedToken, sess.access_jti) is None:
+                    db.add(RevokedToken(jti=sess.access_jti, user_id=sess.user_id, expires_at=sess.expires_at, revoked_at=now))
+    await db.flush()
+
+
+async def rotate_refresh_session(db: AsyncSession, raw_refresh_token: str) -> tuple[User, Optional[str], str, str, str]:
+    """Verify & rotate a refresh token, revoking the full family if replay is detected."""
+    rhash = hash_refresh_token(raw_refresh_token)
+    sess = (
+        await db.execute(select(AuthSession).where(AuthSession.refresh_token_hash == rhash))
+    ).scalar_one_or_none()
+    if sess is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    if sess.revoked_at is not None or sess.replaced_by_session_id is not None:
+        await revoke_session_family(sess.family_id)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token reuse detected; session revoked",
+        )
+
+    if sess.expires_at < utc_now():
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token has expired")
+
+    user = await db.get(User, sess.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account not found or inactive")
+
+    active_org_id = sess.org_id or user.org_id
+    active_role = sess.role or user.role or "admin"
+    if active_org_id:
+        mem = (
+            await db.execute(
+                select(OrgMembership)
+                .where(OrgMembership.user_id == user.id)
+                .where(OrgMembership.org_id == active_org_id)
+            )
+        ).scalar_one_or_none()
+        if not mem:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Organization membership revoked")
+        active_role = mem.role
+
+    # Revoke prior access JTI + mark old refresh session rotated
+    now = utc_now()
+    if sess.access_jti:
+        _cache_revoked_jti(sess.access_jti)
+        if await db.get(RevokedToken, sess.access_jti) is None:
+            db.add(RevokedToken(jti=sess.access_jti, user_id=user.id, expires_at=sess.expires_at, revoked_at=now))
+
+    new_jti = uuid.uuid4().hex
+    new_access = create_access_token(
+        user_id=user.id,
+        email=user.email,
+        org_id=active_org_id,
+        role=active_role,
+        jti=new_jti,
+    )
+    new_refresh = generate_refresh_token()
+    new_id = str(uuid.uuid4())
+    sess.revoked_at = now
+    sess.replaced_by_session_id = new_id
+
+    db.add(
+        AuthSession(
+            id=new_id,
+            user_id=user.id,
+            family_id=sess.family_id,
+            refresh_token_hash=hash_refresh_token(new_refresh),
+            access_jti=new_jti,
+            org_id=active_org_id,
+            role=active_role,
+            expires_at=now + timedelta(days=max(1, int(settings.JWT_REFRESH_EXPIRE_DAYS))),
+            created_at=now,
+        )
+    )
+    await db.flush()
+    return user, active_org_id, active_role, new_access, new_refresh
 
 
 def _extract_user_credential(request: Request) -> Optional[str]:
@@ -267,6 +498,11 @@ async def get_optional_user(
         )
 
     payload = decode_access_token(token)
+    if await is_jti_revoked(db, payload.get("jti")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+        )
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed token subject")

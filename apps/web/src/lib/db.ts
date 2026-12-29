@@ -233,17 +233,24 @@ export async function deleteModelArtifact(key: string): Promise<void> {
 // SYSTEM LOGS
 // ============================================================
 
-export async function appendLog(log: SystemLog): Promise<void> {
-  try {
-    const key = scopedKey("system_logs");
-    const all = (await idbGet<SystemLog[]>("logs", key)) || [];
-    all.push(log);
-    // cap at last 5000 logs
-    const trimmed = all.length > 5000 ? all.slice(all.length - 5000) : all;
-    await idbSet("logs", key, trimmed);
-  } catch (e) {
-    console.warn("Failed to persist log:", e);
-  }
+let logWriteQueue: Promise<void> = Promise.resolve();
+
+export function appendLog(log: SystemLog): Promise<void> {
+  logWriteQueue = logWriteQueue
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const key = scopedKey("system_logs");
+        const all = (await idbGet<SystemLog[]>("logs", key)) || [];
+        all.push(log);
+        // cap at last 5000 logs
+        const trimmed = all.length > 5000 ? all.slice(all.length - 5000) : all;
+        await idbSet("logs", key, trimmed);
+      } catch (e) {
+        console.warn("Failed to persist log:", e);
+      }
+    });
+  return logWriteQueue;
 }
 
 export async function readLogs(): Promise<SystemLog[]> {

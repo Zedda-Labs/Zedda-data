@@ -3,10 +3,25 @@ AutoSage Core Engine — Configuration
 Reads all settings from environment variables (or .env file via python-dotenv).
 """
 
+import os
 import pathlib
 from typing import List
 from urllib.parse import urlparse
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def get_app_version() -> str:
+    """Resolve the single canonical product version from the repository/bundle VERSION file."""
+    here = pathlib.Path(__file__).resolve()
+    candidates = [here.parent / "VERSION"]  # Packaged inside zedda_data/_engine/VERSION
+    if len(here.parents) > 2:
+        candidates.append(here.parents[2] / "VERSION")  # Monorepo root VERSION
+    for path in candidates:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return (os.getenv("APP_VERSION") or "").strip() or "0.5.0"
 
 
 _WEAK_PLACEHOLDER_SECRETS = frozenset({
@@ -35,9 +50,17 @@ _WEAK_SERVICE_PASSWORDS = frozenset({
 })
 
 
+_LOCAL_BIND_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+
+
+def is_local_bind_host(host: str) -> bool:
+    """Return True only when the configured bind host is strictly local loopback."""
+    return (host or "").strip().lower() in _LOCAL_BIND_HOSTS
+
+
 class Settings(BaseSettings):
     # Server
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     PORT: int = 8000
     ENV: str = "development"
     PUBLIC_API_URL: str = "http://localhost:8000"
@@ -55,23 +78,55 @@ class Settings(BaseSettings):
     S3_BUCKET_DATASETS: str = "autosage-datasets"
     S3_BUCKET_MODELS: str = "autosage-models"
     S3_REGION: str = "us-east-1"
+    S3_STRICT_MODE: bool | None = None
+    S3_CONNECT_TIMEOUT_SECONDS: float = 5.0
+    S3_READ_TIMEOUT_SECONDS: float = 60.0
+    S3_MAX_ATTEMPTS: int = 3
+    S3_RETRY_BACKOFF_SECONDS: float = 0.25
     LOCAL_STORAGE_DIR: str = str(pathlib.Path(__file__).resolve().parent / "storage_data")
 
     # Redis & Compute Worker
     REDIS_URL: str = "redis://localhost:6379/0"
     WORKER_MODE: str = "inline"  # "inline" (dev ThreadPoolExecutor) or "redis" (out-of-process ml-worker)
+    WORKER_RETRY_MAX_ATTEMPTS: int = 3
+    WORKER_RETRY_BASE_DELAY_SECONDS: float = 0.5
+    WORKER_VISIBILITY_TIMEOUT_SECONDS: int = 300
+    WORKER_SHUTDOWN_GRACE_SECONDS: float = 30.0
     ENABLE_SCHEDULER: bool = True
 
     # MLflow
     MLFLOW_TRACKING_URI: str = "http://localhost:5000"
     MLFLOW_EXPERIMENT_NAME: str = "autosage-automl"
 
-    # CORS
+    # CORS & Trusted Proxy / Docs / Rate Limiting (INFRA-07)
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
+    ENABLE_API_DOCS: bool | None = None
+    TRUSTED_PROXY_IPS: str = ""
+    CSP_POLICY: str = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self' https: http://localhost:* http://127.0.0.1:*; "
+        "frame-ancestors 'none'; "
+        "object-src 'none'; "
+        "base-uri 'self'"
+    )
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_FAIL_CLOSED_IN_PROD: bool = True
+    RATE_LIMIT_AUTH_PER_MINUTE: int = 30
+    RATE_LIMIT_LOGIN_FAILURES_PER_IP_EMAIL: int = 5
+    RATE_LIMIT_PREDICT_PER_MINUTE: int = 300
+    RATE_LIMIT_LLM_PER_MINUTE: int = 60
+    RATE_LIMIT_GENERAL_PER_MINUTE: int = 600
 
     # Auth / JWT / Multi-Tenant
     JWT_ALGORITHM: str = "HS256"
-    JWT_EXPIRE_MINUTES: int = 10080  # 7 days
+    JWT_EXPIRE_MINUTES: int = 30
+    JWT_REFRESH_EXPIRE_DAYS: int = 14
+    JWT_ISSUER: str = "autosage-core"
+    JWT_AUDIENCE: str = "autosage-api"
     REQUIRE_AUTH: bool = False  # Set True in production multi-tenant deployments
 
     # Dedicated Data Encryption & Key Rotation (AUTH-01)
@@ -93,6 +148,7 @@ class Settings(BaseSettings):
     # LLM Ops Gateway (Optional platform fallback keys; org keys stored encrypted in DB)
     ALLOW_PLATFORM_LLM_KEY_FALLBACK: bool = False
     DEFAULT_MONTHLY_LLM_BUDGET_USD: float = 50.0
+    LLM_BUDGET_ALERT_COOLDOWN_SECONDS: int = 3600
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
     ANTHROPIC_API_KEY: str = ""
@@ -132,8 +188,45 @@ class Settings(BaseSettings):
         return (self.ENV or "").strip().lower() == "development"
 
     @property
+    def is_test(self) -> bool:
+        return (self.ENV or "").strip().lower() == "test"
+
+    @property
     def is_production(self) -> bool:
         return (self.ENV or "").strip().lower() == "production"
+
+    @property
+    def docs_enabled(self) -> bool:
+        if self.ENABLE_API_DOCS is not None:
+            return bool(self.ENABLE_API_DOCS)
+        return not self.is_production
+
+    @property
+    def trusted_proxy_ips_list(self) -> List[str]:
+        return [p.strip() for p in self.TRUSTED_PROXY_IPS.split(",") if p.strip()]
+
+    @property
+    def is_s3_strict(self) -> bool:
+        """Strictly fail on S3 errors instead of falling back to local disk."""
+        if self.S3_STRICT_MODE is not None:
+            return bool(self.S3_STRICT_MODE)
+        return bool(self.is_production and (self.S3_ENDPOINT_URL or "").strip())
+
+    def validate_network_security(self) -> None:
+        """Refuse to expose any non-local bind host unless login and strong JWT secret are enabled."""
+        if is_local_bind_host(self.HOST):
+            return
+        if not self.REQUIRE_AUTH:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}' without authentication: "
+                "set REQUIRE_AUTH=true or bind HOST=127.0.0.1."
+            )
+        secret_key = (self.SECRET_KEY or "").strip()
+        if not secret_key or secret_key.lower() in _WEAK_PLACEHOLDER_SECRETS or len(secret_key) < 32:
+            raise RuntimeError(
+                f"Refusing to start on non-local host '{self.HOST}': "
+                "SECRET_KEY must be set to a strong non-placeholder secret (>= 32 characters)."
+            )
 
     def validate_production_security(self) -> None:
         """Fail fast on insecure defaults or missing secrets when running in production."""

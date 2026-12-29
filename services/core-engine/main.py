@@ -10,13 +10,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import database
-from config import settings
+from config import get_app_version, settings
 from database import create_tables
-from storage import ensure_buckets_exist
+from storage import StorageBackendError, ensure_buckets_exist
 from routers import (
     alerts,
     auth,
@@ -38,11 +38,15 @@ from routers import (
     vision,
 )
 from services import quota_service, scheduler_service
+from services.http_safety import CredentialRedactingFilter, get_request_id, redact_sensitive_text
+from services.security_middleware import SecurityHardeningMiddleware
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
 )
+for _h in logging.getLogger().handlers:
+    _h.addFilter(CredentialRedactingFilter())
 logger = logging.getLogger("autosage.core")
 
 
@@ -50,6 +54,8 @@ logger = logging.getLogger("autosage.core")
 async def lifespan(app: FastAPI):
     """FastAPI lifespan context — runs setup on startup and tears down cleanly."""
     logger.info("AutoSage Core Engine starting up...")
+    if (settings.ENV or "").strip().lower() != "test":
+        settings.validate_network_security()
     settings.validate_production_security()
 
     try:
@@ -59,22 +65,27 @@ async def lifespan(app: FastAPI):
             await db.commit()
         logger.info("Database tables and default SaaS plans initialized.")
     except Exception as e:
-        logger.warning(f"Database setup warning (may already exist): {e}")
+        logger.exception("Database setup failed during startup")
+        raise RuntimeError(f"Database setup failed during startup: {e}") from e
 
     try:
         await asyncio.to_thread(ensure_buckets_exist)
         logger.info("Storage buckets ready.")
+    except StorageBackendError as e:
+        logger.error(f"Strict object storage initialization failed: {e}")
+        raise
     except Exception as e:
         logger.warning(f"Storage setup warning (MinIO may not be running): {e}")
 
     stop_scheduler = asyncio.Event()
     scheduler_task = None
     is_redis_worker = (settings.WORKER_MODE or "").strip().lower() == "redis"
-    if settings.ENABLE_SCHEDULER and settings.ENV != "test" and not is_redis_worker:
+    if settings.ENABLE_SCHEDULER and not settings.is_test and not is_redis_worker:
         scheduler_task = asyncio.create_task(scheduler_service.scheduler_background_loop(stop_scheduler, interval_seconds=60))
 
     logger.info(f"AutoSage Core Engine running — ENV: {settings.ENV}")
-    logger.info(f"API docs: http://{settings.HOST}:{settings.PORT}/docs")
+    if settings.docs_enabled:
+        logger.info(f"API docs: http://{settings.HOST}:{settings.PORT}/docs")
 
     yield
 
@@ -90,19 +101,40 @@ async def lifespan(app: FastAPI):
     logger.info("AutoSage Core Engine shutting down.")
 
 
+APP_VERSION = get_app_version()
+
+
 app = FastAPI(
     title="AutoSage Core Engine",
     description=(
         "Multi-tenant Enterprise Data Intelligence, AutoML, Deep Learning, "
-        "Computer Vision, Model Governance & LLM Ops backend for AutoSage."
+        "Computer Vision, Model Governance & LLM Ops backend for AutoSage Data."
     ),
-    version="0.4.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
-    openapi_url="/openapi.json",
+    version=APP_VERSION,
+    docs_url="/docs" if settings.docs_enabled else None,
+    redoc_url="/redoc" if settings.docs_enabled else None,
+    openapi_url="/openapi.json" if settings.docs_enabled else None,
     lifespan=lifespan,
 )
 
+
+@app.exception_handler(StorageBackendError)
+async def handle_storage_backend_error(_request, exc: StorageBackendError):
+    logger.error("[req=%s] Controlled storage failure: %s", get_request_id(), redact_sensitive_text(str(exc)))
+    return JSONResponse(status_code=503, content={"detail": "Object storage service unavailable"})
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request, exc: Exception):
+    req_id = get_request_id()
+    logger.error("[req=%s] Unhandled internal error (%s): %s", req_id, exc.__class__.__name__, redact_sensitive_text(str(exc)))
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error (reference: {req_id})" if req_id else "Internal server error"},
+        headers={"X-Request-ID": req_id} if req_id else None,
+    )
+
+app.add_middleware(SecurityHardeningMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -138,7 +170,7 @@ async def health_check():
     return {
         "status": "ok",
         "service": "autosage-core-engine",
-        "version": "0.4.0",
+        "version": APP_VERSION,
         "environment": settings.ENV,
         "worker_mode": settings.WORKER_MODE,
     }
@@ -185,8 +217,10 @@ def mount_static_ui(target_app: FastAPI, ui_dir: str | pathlib.Path | None) -> b
 if not mount_static_ui(app, settings.STATIC_UI_DIR):
     @app.get("/", tags=["Root"])
     async def root():
-        return {
+        payload = {
             "message": "AutoSage Core Engine API",
-            "docs": "/docs",
             "health": "/health",
         }
+        if settings.docs_enabled:
+            payload["docs"] = "/docs"
+        return payload

@@ -5,9 +5,11 @@ import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Loader2, ScanLine, Table2, AlertTriangle, CheckCircle2, FileText } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+import type { SuggestedTypeConversion } from "@/lib/types";
 
 export function ProfileStage() {
-  const { currentProjectId, projects, runProfile, backendDatasetIds } = useAutoSage();
+  const { currentProjectId, projects, runProfile, approveTypeConversions, backendDatasetIds } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [previewState, setPreviewState] = useState<{ datasetId: string; rows: any[]; columns: string[] } | null>(null);
   const [failedDatasetId, setFailedDatasetId] = useState<string | null>(null);
@@ -123,6 +125,20 @@ export function ProfileStage() {
         <DetectionCard label="Primary Key" value={profile.detectedPrimaryKey || "None"} />
       </div>
 
+      {/* Suggested type conversions requiring explicit user approval (F1-F3) */}
+      {profile.suggestedTypeConversions && profile.suggestedTypeConversions.length > 0 && (
+        <TypeConversionApprovalPanel
+          key={datasetId || project.id}
+          suggestions={profile.suggestedTypeConversions}
+          onApprove={async (conversions) => {
+            const res = await approveTypeConversions(conversions);
+            if (res) {
+              toast.success(`Converted ${res.converted_columns.length} column(s) cleanly`);
+            }
+          }}
+        />
+      )}
+
       {/* Column profiles */}
       <div className="border border-stone-200 rounded-md overflow-hidden">
         <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
@@ -236,12 +252,165 @@ export function ProfileStage() {
   );
 }
 
-function AutoRunProfile({ onMount }: { onMount: () => void }) {
-  useEffect(() => {
-    const t = setTimeout(() => onMount(), 100);
-    return () => clearTimeout(t);
-  }, [onMount]);
-  return null;
+function TypeConversionApprovalPanel({
+  suggestions,
+  onApprove,
+}: {
+  suggestions: SuggestedTypeConversion[];
+  onApprove: (conversions: api.ApprovedTypeConversionInput[]) => Promise<void>;
+}) {
+  const [selectedCols, setSelectedCols] = useState<Record<string, boolean>>({});
+  const [targetTypes, setTargetTypes] = useState<Record<string, SuggestedTypeConversion["suggestedType"]>>({});
+  const [dateFormats, setDateFormats] = useState<Record<string, string>>({});
+  const [allowNullInvalid, setAllowNullInvalid] = useState<Record<string, boolean>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const chosenCols = suggestions.filter(s => Boolean(selectedCols[s.column]));
+  const missingAmbiguousDateFormat = chosenCols.some(s => {
+    const t = targetTypes[s.column] || s.suggestedType;
+    if (t !== "datetime") return false;
+    const fmt = dateFormats[s.column] !== undefined ? dateFormats[s.column] : (s.suggestedFormat || "");
+    return !fmt;
+  });
+
+  const handleSubmit = async () => {
+    if (chosenCols.length === 0 || missingAmbiguousDateFormat) return;
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      const payload: api.ApprovedTypeConversionInput[] = chosenCols.map(s => {
+        const targetType = targetTypes[s.column] || s.suggestedType;
+        const fmt = targetType === "datetime"
+          ? (dateFormats[s.column] !== undefined ? dateFormats[s.column] : (s.suggestedFormat || ""))
+          : undefined;
+        return {
+          column: s.column,
+          target_type: targetType,
+          date_format: fmt || undefined,
+          on_error: allowNullInvalid[s.column] ? "null" : "fail",
+        };
+      });
+      await onApprove(payload);
+      setSelectedCols({});
+    } catch (e: any) {
+      const msg = e?.message || "Failed to apply type conversions.";
+      setErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="border border-amber-200 bg-amber-50/40 rounded-md p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-semibold text-stone-900">
+            Suggested Type Conversions (Approval Required)
+          </h3>
+          <p className="text-[11px] text-stone-600 mt-0.5">
+            Raw values stay as text until you approve conversions. Ambiguous dates and invalid numeric values are never silently altered.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void handleSubmit()}
+          disabled={chosenCols.length === 0 || missingAmbiguousDateFormat || submitting}
+          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
+        >
+          {submitting ? "Converting…" : `Approve & Convert (${chosenCols.length})`}
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2">
+          {errorMsg}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        {suggestions.map(s => {
+          const isChecked = Boolean(selectedCols[s.column]);
+          const chosenType = targetTypes[s.column] || s.suggestedType;
+          const chosenFormat = dateFormats[s.column] !== undefined ? dateFormats[s.column] : (s.suggestedFormat || "");
+          const formatChoices = s.formatOptions.length > 0
+            ? Array.from(new Set([...s.formatOptions, "%d/%m/%Y", "%m/%d/%Y", "%Y-%m-%d", "iso_and_dmy", "iso_and_mdy"]))
+            : ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "iso_and_dmy", "iso_and_mdy"];
+
+          return (
+            <div key={s.column} className="bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center gap-3 text-xs">
+              <label className="flex items-center gap-2 min-w-[160px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onChange={e => setSelectedCols(prev => ({ ...prev, [s.column]: e.target.checked }))}
+                />
+                <span className="font-mono font-medium text-stone-900">{s.column}</span>
+              </label>
+
+              <select
+                value={chosenType}
+                onChange={e =>
+                  setTargetTypes(prev => ({
+                    ...prev,
+                    [s.column]: e.target.value as SuggestedTypeConversion["suggestedType"],
+                  }))
+                }
+                className="px-2 py-1 border border-stone-300 rounded text-xs"
+              >
+                <option value="integer">integer</option>
+                <option value="float">float</option>
+                <option value="datetime">datetime</option>
+                <option value="boolean">boolean</option>
+                <option value="string">string (keep text)</option>
+              </select>
+
+              {chosenType === "datetime" && (
+                <select
+                  value={chosenFormat}
+                  onChange={e => setDateFormats(prev => ({ ...prev, [s.column]: e.target.value }))}
+                  className="px-2 py-1 border border-stone-300 rounded text-xs"
+                >
+                  <option value="">Choose date format (required)...</option>
+                  {formatChoices.map(fmt => (
+                    <option key={fmt} value={fmt}>
+                      {fmt === "iso_and_dmy"
+                        ? "Mixed ISO + DD/MM/YYYY"
+                        : fmt === "iso_and_mdy"
+                          ? "Mixed ISO + MM/DD/YYYY"
+                          : fmt}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <div className="flex-1 text-[11px] text-stone-500">
+                <span>{s.reason}</span>
+                {s.sampleValues.length > 0 && (
+                  <span className="ml-2 font-mono text-stone-400">
+                    [{s.sampleValues.slice(0, 3).join(", ")}]
+                  </span>
+                )}
+                {s.invalidCount > 0 && (
+                  <label className="ml-3 inline-flex items-center gap-1 text-amber-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(allowNullInvalid[s.column])}
+                      onChange={e =>
+                        setAllowNullInvalid(prev => ({ ...prev, [s.column]: e.target.checked }))
+                      }
+                    />
+                    <span>Set {s.invalidCount} invalid ({s.invalidSamples.join(", ")}) to null</span>
+                  </label>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 function QualityBanner({ profile }: { profile: any }) {

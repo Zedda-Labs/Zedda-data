@@ -1,6 +1,6 @@
 {
   "name": "autosage-data-web",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
@@ -8,7 +8,8 @@
     "build:export": "node -e \"require('child_process').execSync('npx --no-install next build', {stdio: 'inherit', env: {...process.env, NEXT_OUTPUT_MODE: 'export', NEXT_PUBLIC_EMBEDDED_UI: '1'}})\"",
     "start": "NODE_ENV=production node .next/standalone/server.js",
     "typecheck": "next typegen && tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "node tests/run-tests.mjs"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

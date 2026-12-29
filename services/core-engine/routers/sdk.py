@@ -113,6 +113,7 @@ async def create_sdk_run(
         test_size=0.2,
         cv_folds=2,
         status="running",
+        params_json=dict(request.params or {}),
         started_at=now_ts,
     )
     artifact = ModelArtifact(
@@ -125,6 +126,7 @@ async def create_sdk_run(
         artifact_format="custom",
         status="running",
         metrics_json={},
+        params_json=dict(request.params or {}),
         created_at=now_ts,
     )
     db.add_all([run, artifact])
@@ -177,6 +179,14 @@ async def update_sdk_run(
         primary_val = _extract_primary_score(merged_metrics)
         artifact.test_score = primary_val
         artifact.cv_score = primary_val
+
+    if request.params is not None:
+        merged_run_params = dict(run.params_json or {})
+        merged_run_params.update(request.params)
+        run.params_json = merged_run_params
+        merged_art_params = dict(artifact.params_json or {})
+        merged_art_params.update(request.params)
+        artifact.params_json = merged_art_params
 
     if request.training_history is not None:
         artifact.training_history_json = request.training_history
@@ -237,7 +247,7 @@ async def update_sdk_run(
             algorithm=artifact.algorithm,
             framework=artifact.framework or "custom",
             metrics_json=artifact.metrics_json or {},
-            params_json=request.params or {},
+            params_json=dict(artifact.params_json or request.params or {}),
             model_card_json=governance_service.build_model_card(artifact, run, reg_name),
             is_approved=False,
             registered_by=actor,
@@ -266,6 +276,7 @@ async def update_sdk_run(
         "artifact_id": artifact.id,
         "status": run.status,
         "metrics": artifact.metrics_json or {},
+        "params": run.params_json or {},
         "registered_version": registered_version_info,
     }
 

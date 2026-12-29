@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { BatchShadowWorkbench } from "@/components/workspace/BatchShadowWorkbench";
@@ -8,6 +8,7 @@ import { FeatureStoreCard } from "@/components/workspace/FeatureStoreCard";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
 import { Rocket, Loader2, Terminal, Copy, ArrowLeft, Play, Clock, Download, Key, ShieldCheck, CheckCircle2, XCircle, Code2, Layers, Split, Sliders, DatabaseZap } from "lucide-react";
 import { toast } from "sonner";
+import { copyToClipboard } from "@/lib/utils";
 
 export function DeployStage() {
   const { currentProjectId, projects, deployModel, rollbackDeployment, predict, predictVision, submitFeedback, navigateStage, backendDeployments, refreshProjectDetail, exportPythonScript, exportModelOnnx } = useAutoSage();
@@ -25,9 +26,38 @@ export function DeployStage() {
   const [exporting, setExporting] = useState(false);
   const [feedbackDrafts, setFeedbackDrafts] = useState<Record<string, string>>({});
   const [submittingFbId, setSubmittingFbId] = useState<string | null>(null);
-  const [thresholdDraft, setThresholdDraft] = useState<number>(0.5);
-  const [labelMapJson, setLabelMapJson] = useState<string>('{\n  "0": "0",\n  "1": "1"\n}');
+  const [thresholdOverrides, setThresholdOverrides] = useState<Record<string, number>>({});
+  const [labelMapOverrides, setLabelMapOverrides] = useState<Record<string, string>>({});
   const [savingPostProc, setSavingPostProc] = useState(false);
+
+  const handleTestImageChange = (file: File | null) => {
+    setTestImageFile(file);
+    setTestImageUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return file ? URL.createObjectURL(file) : null;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (testImageUrl) URL.revokeObjectURL(testImageUrl);
+    };
+  }, [testImageUrl]);
+
+  const activeDeployment = project?.deployments.find(d => d.status === "active");
+  const activeDepKey = activeDeployment?.id || "__default__";
+  const thresholdDraft =
+    thresholdOverrides[activeDepKey] ??
+    (typeof activeDeployment?.decisionThreshold === "number" ? activeDeployment.decisionThreshold : 0.5);
+  const setThresholdDraft = (val: number) =>
+    setThresholdOverrides(prev => ({ ...prev, [activeDepKey]: val }));
+  const labelMapJson =
+    labelMapOverrides[activeDepKey] ??
+    (activeDeployment?.labelMap && Object.keys(activeDeployment.labelMap).length > 0
+      ? JSON.stringify(activeDeployment.labelMap, null, 2)
+      : '{\n  "0": "0",\n  "1": "1"\n}');
+  const setLabelMapJson = (val: string) =>
+    setLabelMapOverrides(prev => ({ ...prev, [activeDepKey]: val }));
 
   const trackedDeps = currentProjectId ? (backendDeployments[currentProjectId] || []) : [];
   const backendDeps = trackedDeps.length > 0
@@ -218,7 +248,13 @@ export function DeployStage() {
             <button
               onClick={async () => {
                 setExporting(true);
-                try { await exportModelOnnx(defaultModelId); } finally { setExporting(false); }
+                try {
+                  await exportModelOnnx(defaultModelId);
+                } catch (err: any) {
+                  toast.error(`ONNX export failed: ${err?.message || err}`);
+                } finally {
+                  setExporting(false);
+                }
               }}
               disabled={exporting}
               className="flex items-center gap-1.5 px-3 py-2 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
@@ -230,7 +266,13 @@ export function DeployStage() {
           <button
             onClick={async () => {
               setExporting(true);
-              try { await exportPythonScript(); } finally { setExporting(false); }
+              try {
+                await exportPythonScript();
+              } catch (err: any) {
+                toast.error(`Python export failed: ${err?.message || err}`);
+              } finally {
+                setExporting(false);
+              }
             }}
             disabled={exporting}
             className="flex items-center gap-1.5 px-3 py-2 text-xs text-stone-500 hover:text-stone-700 disabled:opacity-50"
@@ -291,8 +333,7 @@ export function DeployStage() {
                 <div className="mt-2 flex items-center gap-2">
                   <button
                     onClick={() => {
-                      navigator.clipboard.writeText(d.endpoint);
-                      toast.success("Endpoint copied");
+                      void copyToClipboard(d.endpoint, "Endpoint copied");
                     }}
                     className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
                   >
@@ -361,7 +402,7 @@ export function DeployStage() {
                         {dep.apiKey}
                       </code>
                       <button
-                        onClick={() => { navigator.clipboard.writeText(dep.apiKey); toast.success("API key copied"); }}
+                        onClick={() => { void copyToClipboard(dep.apiKey, "API key copied"); }}
                         className="text-[10px] px-2 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 shrink-0"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
@@ -376,7 +417,7 @@ export function DeployStage() {
                         {dep.curlExample}
                       </pre>
                       <button
-                        onClick={() => { navigator.clipboard.writeText(dep.curlExample); toast.success("cURL command copied!"); }}
+                        onClick={() => { void copyToClipboard(dep.curlExample, "cURL command copied!"); }}
                         className="absolute top-2 right-2 text-[10px] px-2 py-1 bg-stone-700 text-stone-200 rounded hover:bg-stone-600 flex items-center gap-1"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
@@ -418,6 +459,7 @@ export function DeployStage() {
           {(() => {
             const latestDep = backendDeps[0];
             const regName = project.registeredModels?.[0]?.name || "ChurnChampion";
+            const publicOrigin = api.getPublicApiOrigin();
             const featSample = (project.trainingRun?.featureColumns || []).slice(0, 4).reduce((acc, col) => {
               acc[col] = 0;
               return acc;
@@ -426,7 +468,7 @@ export function DeployStage() {
               ? `from autosage import AutoSageClient
 
 client = AutoSageClient(
-    base_url="http://localhost:8000",
+    base_url="${publicOrigin}",
     api_key="${latestDep?.apiKey || "sec_live_your_key"}",
     project_id="${project.id}",
 )
@@ -444,7 +486,7 @@ client.log_feedback(result.deployment_id, actual="clean_surface", prediction_id=
               : `from autosage import AutoSageClient
 
 client = AutoSageClient(
-    base_url="http://localhost:8000",
+    base_url="${publicOrigin}",
     api_key="${latestDep?.apiKey || "sec_live_your_key"}",
     project_id="${project.id}",
 )
@@ -475,8 +517,7 @@ client.log_feedback(
                 </pre>
                 <button
                   onClick={() => {
-                    navigator.clipboard.writeText(sdkSnippet);
-                    toast.success("Python SDK snippet copied!");
+                    void copyToClipboard(sdkSnippet, "Python SDK snippet copied!");
                   }}
                   className="absolute top-2.5 right-2.5 text-[10px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
                 >
@@ -561,11 +602,7 @@ client.log_feedback(
                   <input
                     type="file"
                     accept="image/*"
-                    onChange={e => {
-                      const f = e.target.files?.[0] || null;
-                      setTestImageFile(f);
-                      setTestImageUrl(f ? URL.createObjectURL(f) : null);
-                    }}
+                    onChange={e => handleTestImageChange(e.target.files?.[0] || null)}
                     className="block text-xs"
                   />
                   {testImageFile && (

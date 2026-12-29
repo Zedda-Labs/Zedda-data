@@ -1,3 +1,4 @@
+import * as api from "./api";
 import type { Project, ProjectLineage } from "./types";
 
 function toSlug(name: string): string {
@@ -30,14 +31,14 @@ export function generatePipelineSdkCode(project: Project, lineage?: ProjectLinea
 
   return `"""
 Auto-generated ZenML-style Reproducible Pipeline for Project: ${project.name}
-Nodes tracked in Zedda Studio: ${nodeCount}
+Nodes tracked in AutoSage Data Studio: ${nodeCount}
 Run with: pip install -e packages/sdk-python && python ${slug}_pipeline.py
 """
 
 import os
 from autosage import AutoSageClient, UnifiedClient, pipeline, step
 
-API_URL = os.getenv("AUTOSAGE_API_URL", "http://localhost:8000")
+API_URL = os.getenv("AUTOSAGE_API_URL", "${api.getPublicApiOrigin()}")
 API_KEY = os.getenv("AUTOSAGE_API_KEY", "${activeDep?.apiKey || ""}")
 PROJECT_ID = "${project.id}"
 DATASET_DOWNLOAD_URL = f"{API_URL}/api/v1/datasets/${rawDatasetId}/download?format=csv"

@@ -55,7 +55,7 @@ async def list_feature_views(
             .order_by(OnlineFeatureView.created_at.desc())
         )
     ).scalars().all()
-    health = feature_store_service.feature_store_health()
+    health = await feature_store_service.afeature_store_health()
     return {
         "health": health,
         "featureViews": [_serialize_feature_view(r) for r in rows],
@@ -169,7 +169,7 @@ async def lookup_entity_features(
         project = await db.get(Project, fv.project_id)
         auth_service.enforce_project_access(project, user, require_write=False)
 
-    lookup = feature_store_service.get_entity_features(fv.id, entity_id)
+    lookup = await feature_store_service.aget_entity_features(fv.id, entity_id)
     return {
         "featureViewId": fv.id,
         "entityKey": fv.entity_key,

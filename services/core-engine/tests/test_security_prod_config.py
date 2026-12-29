@@ -193,11 +193,24 @@ def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, cap
     monkeypatch.setattr(settings, "REDIS_URL", f"redis://default:{secret_pw}@redis.internal:6379/0")
     monkeypatch.setattr(settings, "ENABLE_SCHEDULER", False)
 
-    class _FakeRedis:
-        def blpop(self, *a, **kw):
+    class _FakeAsyncRedis:
+        async def lrange(self, *a, **kw):
+            return []
+
+        async def zrangebyscore(self, *a, **kw):
+            return []
+
+        async def blmove(self, *a, **kw):
             return None
 
-    monkeypatch.setattr(ml_worker.redis.Redis, "from_url", staticmethod(lambda *a, **kw: _FakeRedis()))
+        async def aclose(self):
+            return None
+
+    class _FakeAsyncPool:
+        async def disconnect(self):
+            return None
+
+    monkeypatch.setattr(ml_worker, "_create_async_redis_client", lambda: (_FakeAsyncPool(), _FakeAsyncRedis()))
 
     with _isolated_sqlite_engine(monkeypatch, tmp_path / "w.db"):
         with caplog.at_level(logging.INFO, logger="autosage.ml_worker"):

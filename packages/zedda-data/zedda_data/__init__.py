@@ -8,10 +8,31 @@ and `from autosage import ...` work seamlessly.
 
 from __future__ import annotations
 
+import importlib.metadata
 import pathlib
 import sys
 
-__version__ = "0.5.0"
+
+def _resolve_version() -> str:
+    here = pathlib.Path(__file__).resolve()
+    candidates = [
+        here.parent / "_engine" / "VERSION",
+        here.parent / "VERSION",
+    ]
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / "VERSION")
+    for path in candidates:
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    try:
+        return importlib.metadata.version("zedda-data")
+    except Exception:
+        return "0.5.0"
+
+
+__version__ = _resolve_version()
 
 
 def _ensure_sdk_importable() -> None:

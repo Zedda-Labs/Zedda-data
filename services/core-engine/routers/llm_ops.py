@@ -2,18 +2,21 @@
 AutoSage Core Engine — LLM Ops Gateway, Cost Intelligence, AI Security & Prompt Evals Router (Tasks 4.2 & 4.3)
 """
 
+import asyncio
 import csv
 import io
 import json
 import logging
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import database
 from config import settings
 from database import get_db
 from models.orm_models import (
@@ -28,6 +31,7 @@ from models.orm_models import (
 from schemas import (
     AISecurityScanRequest,
     LLMChatCompletionRequest,
+    LLMEvalCaseInput,
     LLMEvalRunRequest,
     OrgLLMBudgetUpdateRequest,
     OrgProviderKeyRequest,
@@ -42,11 +46,127 @@ from services import (
     llm_gateway_service,
     quota_service,
 )
+from services.http_safety import redact_sensitive_text
 
 router = APIRouter(prefix="/api/v1/llm", tags=["LLM Ops, Cost & Security"])
 logger = logging.getLogger(__name__)
 _MAX_EVAL_UPLOAD_BYTES = 10 * 1024 * 1024
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
+_BUDGET_ALERT_LOCKS_GUARD = threading.Lock()
+_BUDGET_ALERT_LOCKS: dict[tuple[int, str], asyncio.Lock] = {}
+
+
+def _get_budget_alert_lock(budget_id: str) -> asyncio.Lock:
+    key = (id(asyncio.get_running_loop()), budget_id)
+    with _BUDGET_ALERT_LOCKS_GUARD:
+        lock = _BUDGET_ALERT_LOCKS.get(key)
+        if lock is None:
+            if len(_BUDGET_ALERT_LOCKS) > 2048:
+                _BUDGET_ALERT_LOCKS.clear()
+            lock = asyncio.Lock()
+            _BUDGET_ALERT_LOCKS[key] = lock
+        return lock
+
+
+async def _dispatch_budget_alert_with_cooldown(
+    db: AsyncSession,
+    *,
+    budget: OrgLLMBudget,
+    title: str,
+    message: str,
+    org_id: Optional[str],
+    project_id: Optional[str],
+    metadata: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Persistently claim & rate-limit budget alert delivery using an atomic DB cooldown stamp."""
+    cooldown_s = max(0, int(getattr(settings, "LLM_BUDGET_ALERT_COOLDOWN_SECONDS", 3600)))
+    period_ym = quota_service.current_period_ym()
+    now = utc_now()
+    cutoff = now - timedelta(seconds=cooldown_s)
+
+    lock = _get_budget_alert_lock(budget.id)
+    async with lock:
+        upd = (
+            update(OrgLLMBudget)
+            .where(OrgLLMBudget.id == budget.id)
+            .where(
+                (OrgLLMBudget.last_budget_alert_at.is_(None))
+                | (OrgLLMBudget.last_budget_alert_at < cutoff)
+                | (OrgLLMBudget.last_budget_alert_period.is_(None))
+                | (OrgLLMBudget.last_budget_alert_period != period_ym)
+            )
+            .values(last_budget_alert_at=now, last_budget_alert_period=period_ym)
+        )
+        res = await db.execute(upd)
+        claimed = bool(res.rowcount and res.rowcount > 0)
+        if claimed:
+            await db.flush()
+
+    if not claimed:
+        return False
+
+    budget.last_budget_alert_at = now
+    budget.last_budget_alert_period = period_ym
+    await alert_service.dispatch_alerts(
+        db,
+        event="budget_cap",
+        title=title,
+        message=message,
+        org_id=org_id,
+        project_id=project_id,
+        metadata=metadata,
+    )
+    return True
+
+
+def _parse_eval_upload_cases(raw: str, fname: str) -> List[Dict[str, Any]]:
+    """Parse & validate uploaded CSV/JSON/JSONL eval cases line-by-line before mutating DB state."""
+    cases: List[Dict[str, Any]] = []
+    if fname.endswith(".jsonl") or fname.endswith(".json"):
+        for line_num, raw_line in enumerate(raw.splitlines(), start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Malformed JSON on line {line_num}: {exc.msg}",
+                )
+
+            items = obj if isinstance(obj, list) else [obj]
+            for idx, item in enumerate(items, start=1):
+                if not isinstance(item, dict):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Invalid evaluation record on line {line_num} item {idx}: expected JSON object",
+                    )
+                try:
+                    validated = LLMEvalCaseInput(**item)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"Invalid evaluation record fields on line {line_num}: {redact_sensitive_text(exc)}",
+                    )
+                cases.append(validated.model_dump())
+    else:
+        reader = csv.DictReader(io.StringIO(raw))
+        for row_num, row in enumerate(reader, start=1):
+            try:
+                validated = LLMEvalCaseInput(
+                    prompt=row.get("prompt") or "",
+                    expected_output=row.get("expected_output") or "",
+                    reference_context=row.get("reference_context"),
+                    actual_output=row.get("actual_output") if row.get("actual_output") else None,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid CSV evaluation record on row {row_num}: {redact_sensitive_text(exc)}",
+                )
+            cases.append(validated.model_dump())
+    return cases
 
 
 def _month_start_utc() -> datetime:
@@ -138,9 +258,9 @@ async def _enforce_llm_budget_and_quota(
             error_message=f"Monthly budget cap ${budget.monthly_budget_usd:.2f} exceeded (spent ${spend:.4f})",
         )
         db.add(log_entry)
-        await alert_service.dispatch_alerts(
+        await _dispatch_budget_alert_with_cooldown(
             db,
-            event="budget_cap",
+            budget=budget,
             title="LLM Monthly Budget Hard Cap Triggered",
             message=f"Spend ${spend:.4f} reached hard cap ${budget.monthly_budget_usd:.2f}.",
             org_id=org_id,
@@ -443,8 +563,9 @@ async def llm_chat_completions(
             simulate_if_unconfigured=request.simulate_if_unconfigured,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
     except Exception as e:
+        safe_err = redact_sensitive_text(e)
         log_entry = LLMRequestLog(
             id=str(uuid.uuid4()),
             org_id=org_id,
@@ -456,11 +577,11 @@ async def llm_chat_completions(
             status="error",
             security_flags_json=sec_flags,
             prompt_preview=prompt_preview,
-            error_message=str(e),
+            error_message=safe_err[:500],
         )
         db.add(log_entry)
         await db.commit()
-        raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
+        raise HTTPException(status_code=502, detail=f"Upstream LLM provider error: {safe_err}")
 
     pt = int(res["usage"]["prompt_tokens"])
     ct = int(res["usage"]["completion_tokens"])
@@ -492,9 +613,9 @@ async def llm_chat_completions(
     if budget.monthly_budget_usd > 0:
         new_util_pct = (new_spend / budget.monthly_budget_usd) * 100.0
         if new_util_pct >= float(budget.alert_threshold_pct or 80.0):
-            await alert_service.dispatch_alerts(
+            await _dispatch_budget_alert_with_cooldown(
                 db,
-                event="budget_cap",
+                budget=budget,
                 title="LLM Budget Threshold Alert",
                 message=f"Monthly spend ${new_spend:.4f} reached {new_util_pct:.1f}% of ${budget.monthly_budget_usd:.2f} budget.",
                 org_id=org_id,
@@ -517,7 +638,7 @@ def _resolve_llm_read_org_id(user: Optional[User]) -> Optional[str]:
         if not user.org_id:
             raise HTTPException(status_code=403, detail="User is not attached to an organization")
         return user.org_id
-    if (settings.ENV or "").strip().lower() == "production":
+    if settings.is_production:
         raise HTTPException(status_code=401, detail="Authentication required")
     return None
 
@@ -695,8 +816,10 @@ async def run_prompt_eval(
             use_gateway=request.use_gateway,
             simulate_if_unconfigured=request.simulate_if_unconfigured,
         )
+    except llm_gateway_service.UpstreamLLMProviderError as e:
+        raise HTTPException(status_code=502, detail=redact_sensitive_text(e))
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
 
     total_tokens = int(eval_res.get("total_tokens", est_tokens))
     total_pt = int(eval_res.get("total_prompt_tokens", 0))
@@ -792,31 +915,7 @@ async def upload_and_run_prompt_eval(
 
     raw = raw_bytes.decode("utf-8", errors="ignore")
     fname = (file.filename or "eval.csv").lower()
-    cases: List[Dict[str, Any]] = []
-    try:
-        if fname.endswith(".jsonl") or fname.endswith(".json"):
-            for line in raw.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                obj = json.loads(line)
-                if isinstance(obj, list):
-                    cases.extend(obj)
-                else:
-                    cases.append(obj)
-        else:
-            reader = csv.DictReader(io.StringIO(raw))
-            for row in reader:
-                cases.append({
-                    "prompt": row.get("prompt", ""),
-                    "expected_output": row.get("expected_output", ""),
-                    "reference_context": row.get("reference_context"),
-                    "actual_output": row.get("actual_output") if row.get("actual_output") else None,
-                })
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Invalid evaluation file format: {e}")
+    cases = _parse_eval_upload_cases(raw, fname)
 
     if not cases:
         raise HTTPException(status_code=422, detail="No evaluation cases found in uploaded file")
@@ -847,8 +946,10 @@ async def upload_and_run_prompt_eval(
         eval_res = await llm_eval_service.evaluate_cases(
             cases, provider=provider, model=model, api_key=api_key, base_url=base_url, use_gateway=use_gateway
         )
+    except llm_gateway_service.UpstreamLLMProviderError as e:
+        raise HTTPException(status_code=502, detail=redact_sensitive_text(e))
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=redact_sensitive_text(e))
 
     total_tokens = int(eval_res.get("total_tokens", est_tokens))
     total_pt = int(eval_res.get("total_prompt_tokens", 0))
@@ -952,7 +1053,7 @@ async def list_prompt_evals(
 def _build_studio_system_prompt(context: Any) -> str:
     ctx = context.model_dump() if hasattr(context, "model_dump") else (context or {})
     lines = [
-        "You are Zedda Cortex, an AI Data Scientist assistant integrated into Zedda Data Studio.",
+        "You are AutoSage Cortex, an AI Data Scientist assistant integrated into AutoSage Data.",
         "Answer in the user's language using concrete numbers, column names, and metrics from context below.",
         "",
         f"CURRENT PROJECT: {ctx.get('projectName') or 'Unknown'} | Stage: {ctx.get('currentStage') or 'Unknown'}",
@@ -1167,9 +1268,9 @@ async def studio_cortex_chat(
         await quota_service.record_usage(db, org_id, "llm_tokens", float(tt), project_id=request.project_id)
     new_spend = spend + cost
     if budget.monthly_budget_usd > 0 and (new_spend / budget.monthly_budget_usd) * 100.0 >= float(budget.alert_threshold_pct or 80.0):
-        await alert_service.dispatch_alerts(
+        await _dispatch_budget_alert_with_cooldown(
             db,
-            event="budget_cap",
+            budget=budget,
             title="LLM Budget Threshold Alert",
             message=f"Monthly spend ${new_spend:.4f} reached threshold.",
             org_id=org_id,

@@ -1,6 +1,6 @@
 import pytest
 
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -30,14 +30,18 @@ def test_visual_join_compile_dry_run_materialize_and_sql_injection_blocking(isol
         files={"file": ("orders.csv", orders_csv.encode("utf-8"), "text/csv")},
     ).json()
 
+    c_id = approve_suggested_types(http_client, c_up["id"])
+    o_id = approve_suggested_types(http_client, o_up["id"])
+    initial_ds_count = len(http_client.get(f"/api/v1/projects/{pid}").json()["datasets"])
+
     # 1. Dry-run preview with filter & computed SQL column
     dry = http_client.post(
         "/api/v1/datasets/compile-visual-join",
         json={
             "project_id": pid,
             "nodes": [
-                {"dataset_id": c_up["id"], "alias": "t1"},
-                {"dataset_id": o_up["id"], "alias": "t2"},
+                {"dataset_id": c_id, "alias": "t1"},
+                {"dataset_id": o_id, "alias": "t2"},
             ],
             "edges": [
                 {"left_alias": "t1", "left_key": "customer_id", "right_alias": "t2", "right_key": "customer_id", "join_type": "inner"}
@@ -58,7 +62,7 @@ def test_visual_join_compile_dry_run_materialize_and_sql_injection_blocking(isol
 
     # Confirm dry-run did not persist a new Dataset row
     before_mat = http_client.get(f"/api/v1/projects/{pid}").json()["datasets"]
-    assert len(before_mat) == 2
+    assert len(before_mat) == initial_ds_count
 
     # 2. Block dangerous SQL constructs cleanly with HTTP 400
     for evil_expr in (
@@ -72,8 +76,8 @@ def test_visual_join_compile_dry_run_materialize_and_sql_injection_blocking(isol
             json={
                 "project_id": pid,
                 "nodes": [
-                    {"dataset_id": c_up["id"], "alias": "t1"},
-                    {"dataset_id": o_up["id"], "alias": "t2"},
+                    {"dataset_id": c_id, "alias": "t1"},
+                    {"dataset_id": o_id, "alias": "t2"},
                 ],
                 "edges": [
                     {"left_alias": "t1", "left_key": "customer_id", "right_alias": "t2", "right_key": "customer_id", "join_type": "inner"}
@@ -90,8 +94,8 @@ def test_visual_join_compile_dry_run_materialize_and_sql_injection_blocking(isol
         json={
             "project_id": pid,
             "nodes": [
-                {"dataset_id": c_up["id"], "alias": "t1"},
-                {"dataset_id": o_up["id"], "alias": "t2"},
+                {"dataset_id": c_id, "alias": "t1"},
+                {"dataset_id": o_id, "alias": "t2"},
             ],
             "edges": [
                 {"left_alias": "t1", "left_key": "customer_id", "right_alias": "t2", "right_key": "customer_id", "join_type": "left"}
@@ -116,11 +120,12 @@ def test_sql_expression_feature_engineering_safe_and_blocked(isolated_env):
     pid = proj["id"]
 
     csv_data = "tenure,amount,churn\n4,100.0,1\n10,200.0,0\n0,50.0,1\n"
-    did = http_client.post(
+    raw_did = http_client.post(
         "/api/v1/datasets/upload",
         data={"project_id": pid},
         files={"file": ("feat.csv", csv_data.encode("utf-8"), "text/csv")},
     ).json()["id"]
+    did = approve_suggested_types(http_client, raw_did)
 
     ok = http_client.post(
         f"/api/v1/datasets/{did}/features",

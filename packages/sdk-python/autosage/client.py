@@ -2,11 +2,14 @@ import atexit
 import gzip
 import io
 import json
+import logging
 import math
+import os
 import pathlib
 import queue
 import threading
 import time
+import warnings
 import weakref
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -211,37 +214,53 @@ class UnifiedLLMNamespace:
         )
 
 
-class _TelemetryBatcher:
-    """Non-blocking background daemon queue flushing gzipped inference telemetry in batches."""
+logger = logging.getLogger("autosage.sdk")
 
-    def __init__(self, client: "AutoSageClient", *, flush_interval: float = 2.0, batch_size: int = 50):
+
+class _TelemetryBatcher:
+    """Thread-safe non-blocking background daemon queue flushing gzipped inference telemetry in batches."""
+
+    def __init__(
+        self,
+        client: "AutoSageClient",
+        *,
+        flush_interval: float = 2.0,
+        batch_size: int = 50,
+        max_queue_size: int = 10000,
+        max_retries: int = 2,
+    ):
         self._client_ref = weakref.ref(client)
-        self._queue: "queue.Queue[Tuple[str, Dict[str, Any]]]" = queue.Queue(maxsize=10000)
+        self._queue: "queue.Queue[Tuple[str, Dict[str, Any]]]" = queue.Queue(maxsize=max(1, int(max_queue_size)))
         self._flush_interval = max(0.2, float(flush_interval))
         self._batch_size = max(1, min(int(batch_size), 500))
+        self._max_retries = max(0, int(max_retries))
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._atexit_registered = False
+        self.dropped_count: int = 0
+        self.failed_flushes: int = 0
 
     def _ensure_started(self) -> None:
-        if self._thread is None or not self._thread.is_alive():
-            self._stop_event.clear()
-            self._thread = threading.Thread(target=self._run_loop, name="autosage-telemetry", daemon=True)
-            self._thread.start()
-        if not self._atexit_registered:
-            self._atexit_registered = True
-            ref = self._client_ref
+        with self._lock:
+            if self._stop_event.is_set():
+                return
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run_loop, name="autosage-telemetry", daemon=True)
+                self._thread.start()
+            if not self._atexit_registered:
+                self._atexit_registered = True
+                ref = self._client_ref
 
-            def _drain_on_exit() -> None:
-                c = ref()
-                if c is not None:
-                    try:
-                        c.flush_telemetry()
-                    except Exception:
-                        pass
+                def _drain_on_exit() -> None:
+                    c = ref()
+                    if c is not None:
+                        try:
+                            c.flush_telemetry()
+                        except Exception:
+                            pass
 
-            atexit.register(_drain_on_exit)
+                atexit.register(_drain_on_exit)
 
     def enqueue(self, deployment_id: str, record: Dict[str, Any]) -> bool:
         self._ensure_started()
@@ -249,7 +268,49 @@ class _TelemetryBatcher:
             self._queue.put_nowait((deployment_id, record))
             return True
         except queue.Full:
+            with self._lock:
+                self.dropped_count += 1
+            warnings.warn(
+                f"AutoSage telemetry queue full (dropped={self.dropped_count}); increase flush frequency.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             return False
+
+    def _send_chunk_with_retry(self, client: "AutoSageClient", dep_id: str, chunk: List[Dict[str, Any]]) -> bool:
+        raw_json = json.dumps({"deployment_id": dep_id, "records": chunk}).encode("utf-8")
+        gz = gzip.compress(raw_json)
+        for attempt in range(self._max_retries + 1):
+            try:
+                client._request(
+                    "POST",
+                    "/api/v1/ingest/telemetry-batch",
+                    content=gz,
+                    headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+                )
+                return True
+            except AutoSageAPIError as exc:
+                if exc.status_code < 500:
+                    logger.warning("Dropping rejected telemetry batch for %s (HTTP %s)", dep_id, exc.status_code)
+                    with self._lock:
+                        self.dropped_count += len(chunk)
+                        self.failed_flushes += 1
+                    return False
+                if attempt < self._max_retries:
+                    time.sleep(0.05 * (2 ** attempt))
+            except Exception as exc:
+                logger.debug("Telemetry flush attempt %s failed for %s: %s", attempt + 1, dep_id, exc)
+                if attempt < self._max_retries:
+                    time.sleep(0.05 * (2 ** attempt))
+        return False
+
+    def _requeue_chunk(self, dep_id: str, chunk: List[Dict[str, Any]]) -> None:
+        for rec in chunk:
+            try:
+                self._queue.put_nowait((dep_id, rec))
+            except queue.Full:
+                with self._lock:
+                    self.dropped_count += 1
 
     def flush(self) -> int:
         client = self._client_ref()
@@ -267,15 +328,14 @@ class _TelemetryBatcher:
             for dep_id, recs in grouped.items():
                 for start in range(0, len(recs), 500):
                     chunk = recs[start : start + 500]
-                    raw_json = json.dumps({"deployment_id": dep_id, "records": chunk}).encode("utf-8")
-                    gz = gzip.compress(raw_json)
-                    client._request(
-                        "POST",
-                        "/api/v1/ingest/telemetry-batch",
-                        content=gz,
-                        headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
-                    )
-                    total_sent += len(chunk)
+                    if self._send_chunk_with_retry(client, dep_id, chunk):
+                        total_sent += len(chunk)
+                    else:
+                        self.failed_flushes += 1
+                        if not self._stop_event.is_set():
+                            self._requeue_chunk(dep_id, chunk)
+                        else:
+                            self.dropped_count += len(chunk)
         return total_sent
 
     def stop(self) -> int:
@@ -285,8 +345,10 @@ class _TelemetryBatcher:
             sent = self.flush()
         except Exception:
             pass
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+        with self._lock:
+            t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=1.5)
         return sent
 
     def _run_loop(self) -> None:
@@ -294,8 +356,8 @@ class _TelemetryBatcher:
             if not self._queue.empty():
                 try:
                     self.flush()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Telemetry background loop flush failed: %s", exc)
 
 
 class LoadedModel:
@@ -434,6 +496,19 @@ class LoadedModel:
                     probabilities = decoded
                     if decoded:
                         probability = max(decoded.values())
+                elif hasattr(prob_obj, "__len__") and not isinstance(prob_obj, (str, bytes, dict)):
+                    decoded_vec: Dict[str, float] = {}
+                    for i, v in enumerate(prob_obj):
+                        ckey = (
+                            str(self.target_classes[i])
+                            if self.target_classes and i < len(self.target_classes)
+                            else str(i)
+                        )
+                        v_num = float(v.item() if hasattr(v, "item") else v)
+                        decoded_vec[ckey] = round(v_num, 4)
+                    probabilities = decoded_vec
+                    if decoded_vec:
+                        probability = max(decoded_vec.values())
 
         final_pred = self._apply_post_processing(raw_pred, probabilities)
         return final_pred, probability, probabilities, latency_ms
@@ -598,10 +673,23 @@ class AutoSageClient:
 
                 cdir = pathlib.Path(cache_dir) if cache_dir else (pathlib.Path.home() / ".autosage" / "cache")
                 cdir.mkdir(parents=True, exist_ok=True)
-                onnx_path = cdir / f"{resolved['artifact_id']}.onnx"
-                if not onnx_path.exists():
+                artifact_id = str(resolved["artifact_id"])
+                onnx_path = cdir / f"{artifact_id}.onnx"
+                if not onnx_path.exists() or onnx_path.stat().st_size == 0:
                     resp = self._request_raw("GET", resolved["onnx_download_url"])
-                    onnx_path.write_bytes(resp.content)
+                    if not resp.content:
+                        raise ValueError("Downloaded empty ONNX model payload")
+                    tmp_path = cdir / f".{artifact_id}.{os.getpid()}.{threading.get_ident()}.tmp"
+                    try:
+                        tmp_path.write_bytes(resp.content)
+                        os.replace(tmp_path, onnx_path)
+                    except Exception:
+                        if tmp_path.exists():
+                            try:
+                                tmp_path.unlink()
+                            except OSError:
+                                pass
+                        raise
                 onnx_session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
             except Exception:
                 onnx_session = None
