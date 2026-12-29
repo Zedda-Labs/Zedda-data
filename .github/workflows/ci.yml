@@ -68,6 +68,7 @@ jobs:
         run: |
           pytest -v --tb=short \
             tests/test_medium_*.py \
+            tests/test_f*.py \
             tests/test_phase1_1_projects_storage.py \
             tests/test_phase1_3_automl_explain_export.py \
             tests/test_phase1_4_serving_drift.py \

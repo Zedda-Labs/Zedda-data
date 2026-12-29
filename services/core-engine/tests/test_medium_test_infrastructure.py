@@ -198,3 +198,42 @@ def test_test01_mocked_http_llm_gateway_end_to_end(isolated_env, monkeypatch):
             assert logs[0].total_tokens == 37
 
     asyncio.run(_check_db())
+
+
+def test_alembic_env_widens_postgres_version_column():
+    """Verify alembic/env.py widens alembic_version.version_num on PostgreSQL (>32 char revision IDs)."""
+    import ast
+    import pathlib
+
+    env_path = pathlib.Path(__file__).resolve().parents[1] / "alembic" / "env.py"
+    source = env_path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    fn_node = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_ensure_wide_version_column"
+    )
+    mod = ast.Module(body=[fn_node], type_ignores=[])
+    ns: dict = {}
+    exec(compile(ast.fix_missing_locations(mod), str(env_path), "exec"), {"Connection": object}, ns)
+    ensure_fn = ns["_ensure_wide_version_column"]
+
+    class _FakeDialect:
+        def __init__(self, name: str):
+            self.name = name
+
+    class _FakeConn:
+        def __init__(self, dialect_name: str):
+            self.dialect = _FakeDialect(dialect_name)
+            self.sqls: list[str] = []
+
+        def exec_driver_sql(self, sql: str):
+            self.sqls.append(sql)
+
+    pg_conn = _FakeConn("postgresql")
+    ensure_fn(pg_conn)
+    assert len(pg_conn.sqls) == 2
+    assert "CREATE TABLE IF NOT EXISTS alembic_version" in pg_conn.sqls[0]
+    assert "VARCHAR(128)" in pg_conn.sqls[1]
+
+    sqlite_conn = _FakeConn("sqlite")
+    ensure_fn(sqlite_conn)
+    assert sqlite_conn.sqls == []

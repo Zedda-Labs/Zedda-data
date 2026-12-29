@@ -7,7 +7,7 @@ from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import FloatTensorType
 
 from autosage import AutoSageClient, GovernanceGateError
-from helpers import isolated_app_client, wait_for_training_run
+from helpers import approve_suggested_types, isolated_app_client, wait_for_training_run
 
 
 @pytest.fixture()
@@ -35,7 +35,7 @@ def test_python_sdk_prediction_governance_feedback_and_custom_run_tracking(isola
         data={"project_id": project_id},
         files={"file": ("sdk_tab.csv", ("\n".join(csv_lines) + "\n").encode("utf-8"), "text/csv")},
     )
-    dataset_id = up.json()["id"]
+    dataset_id = approve_suggested_types(http_client, up.json()["id"])
 
     tr = http_client.post(
         f"/api/v1/training/{project_id}/run",
