@@ -36,6 +36,7 @@ ENGINE_IGNORE = shutil.ignore_patterns(
     "*.pyc",
     "*.pyo",
     ".pytest_cache",
+    "pytest-cache-files-*",
     ".ruff_cache",
     ".mypy_cache",
     ".git",

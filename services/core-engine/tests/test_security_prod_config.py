@@ -219,4 +219,4 @@ def test_ml_worker_startup_logs_redact_redis_password(tmp_path, monkeypatch, cap
     logged_text = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "AutoSage ML Worker listening on Redis queue" in logged_text
     assert secret_pw not in logged_text
-    assert "redis://default:***@redis.internal:6379/0" in logged_text
+    assert "redis://***:***@redis.internal:6379/0" in logged_text
