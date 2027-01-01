@@ -44,11 +44,15 @@ def _build_where_clause(
                 params.append(str(val))
         elif op == "in":
             vals = val if isinstance(val, list) else [val]
+            include_null = None in vals
             vals = [v for v in vals if v is not None]
             if not vals:
+                if include_null:
+                    clauses.append(f"{qcol} IS NULL")
                 continue
             placeholders = ", ".join(["?"] * len(vals))
-            clauses.append(f"CAST({qcol} AS VARCHAR) IN ({placeholders})")
+            match = f"CAST({qcol} AS VARCHAR) IN ({placeholders})"
+            clauses.append(f"({match} OR {qcol} IS NULL)" if include_null else match)
             params.extend([str(v) for v in vals])
         elif op == "range":
             if not isinstance(val, (list, tuple)) or len(val) != 2:
@@ -108,7 +112,10 @@ def execute_bi_query(df: pl.DataFrame, query: Dict[str, Any]) -> Dict[str, Any]:
     out_aliases: List[str] = []
     for col in group_by:
         q = _quote_ident(col)
-        select_parts.append(f"COALESCE(CAST({q} AS VARCHAR), '(null)') AS {q}")
+        group_value = f"CAST({q} AS VARCHAR)"
+        if not query.get("preserve_null_groups"):
+            group_value = f"COALESCE({group_value}, '(null)')"
+        select_parts.append(f"{group_value} AS {q}")
         out_aliases.append(col)
 
     allowed_funcs = {"count", "sum", "avg", "min", "max"}
@@ -137,7 +144,14 @@ def execute_bi_query(df: pl.DataFrame, query: Dict[str, Any]) -> Dict[str, Any]:
     where_sql, params = _build_where_clause(filters, schema)
     group_sql = f"GROUP BY {', '.join(_quote_ident(c) for c in group_by)}" if group_by else ""
 
-    if order_by and order_by in out_aliases:
+    if order_by and order_by in group_by:
+        # Order source values before LIMIT so numeric and temporal groups keep their native order.
+        source_col = f"data_tbl.{_quote_ident(order_by)}"
+        if query.get("order_as_datetime") and schema[order_by] == pl.String:
+            order_sql = f"ORDER BY TRY_CAST({source_col} AS TIMESTAMPTZ) {order_dir} NULLS LAST, {source_col} {order_dir} NULLS LAST"
+        else:
+            order_sql = f"ORDER BY {source_col} {order_dir} NULLS LAST"
+    elif order_by and order_by in out_aliases:
         order_sql = f"ORDER BY {_quote_ident(order_by)} {order_dir}"
     elif len(out_aliases) > len(group_by):
         order_sql = f"ORDER BY {_quote_ident(out_aliases[len(group_by)])} {order_dir}"

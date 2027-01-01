@@ -614,6 +614,8 @@ class BIQueryRequest(BaseModel):
     order_by: Optional[str] = None
     order_dir: str = Field(default="desc", pattern="^(asc|desc)$")
     limit: int = Field(default=50, ge=1, le=500)
+    preserve_null_groups: bool = False
+    order_as_datetime: bool = False
 
 
 class DatasetJoinRequest(BaseModel):
