@@ -1,28 +1,16 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
+import dynamic from "next/dynamic";
+import { useShallow } from "zustand/react/shallow";
 import { useAutoSage, STAGE_NAMES } from "@/lib/store";
 import type { Project } from "@/lib/types";
 import { WorkflowRail } from "@/components/workspace/WorkflowRail";
-import { Cortex } from "@/components/workspace/Cortex";
-import { CortexChat } from "@/components/workspace/CortexChat";
 import { StageHeader } from "@/components/workspace/StageHeader";
 import { SourceStage } from "@/components/workspace/stages/SourceStage";
-import { ProfileStage } from "@/components/workspace/stages/ProfileStage";
-import { RefineStage } from "@/components/workspace/stages/RefineStage";
-import { ComposeStage } from "@/components/workspace/stages/ComposeStage";
 import { DiscoverStage } from "@/components/workspace/stages/DiscoverStage";
-import { TrainStage } from "@/components/workspace/stages/TrainStage";
-import { InterpretStage } from "@/components/workspace/stages/InterpretStage";
-import { DeployStage } from "@/components/workspace/stages/DeployStage";
-import { MonitorStage } from "@/components/workspace/stages/MonitorStage";
-import { EvolveStage } from "@/components/workspace/stages/EvolveStage";
-import { SystemLogPanel } from "@/components/workspace/SystemLogPanel";
 import { HomeDashboard } from "@/components/workspace/HomeDashboard";
-import { AuthBillingModal } from "@/components/workspace/AuthBillingModal";
-import { LLMOpsPanel } from "@/components/workspace/LLMOpsPanel";
 import { CommandCenter } from "@/components/workspace/CommandCenter";
-import { LineageCanvas } from "@/components/workspace/LineageCanvas";
 import {
   Database,
   Sparkles,
@@ -36,7 +24,45 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
+
+const Cortex = dynamic(() => import("@/components/workspace/Cortex").then(module => module.Cortex), { loading: WorkspaceLoading });
+const CortexChat = dynamic(() => import("@/components/workspace/CortexChat").then(module => module.CortexChat), { loading: PanelLoading });
+const ProfileStage = dynamic(() => import("@/components/workspace/stages/ProfileStage").then(module => module.ProfileStage), { loading: WorkspaceLoading });
+const RefineStage = dynamic(() => import("@/components/workspace/stages/RefineStage").then(module => module.RefineStage), { loading: WorkspaceLoading });
+const ComposeStage = dynamic(() => import("@/components/workspace/stages/ComposeStage").then(module => module.ComposeStage), { loading: WorkspaceLoading });
+const TrainStage = dynamic(() => import("@/components/workspace/stages/TrainStage").then(module => module.TrainStage), { loading: WorkspaceLoading });
+const InterpretStage = dynamic(() => import("@/components/workspace/stages/InterpretStage").then(module => module.InterpretStage), { loading: WorkspaceLoading });
+const DeployStage = dynamic(() => import("@/components/workspace/stages/DeployStage").then(module => module.DeployStage), { loading: WorkspaceLoading });
+const MonitorStage = dynamic(() => import("@/components/workspace/stages/MonitorStage").then(module => module.MonitorStage), { loading: WorkspaceLoading });
+const EvolveStage = dynamic(() => import("@/components/workspace/stages/EvolveStage").then(module => module.EvolveStage), { loading: WorkspaceLoading });
+const SystemLogPanel = dynamic(() => import("@/components/workspace/SystemLogPanel").then(module => module.SystemLogPanel), { loading: PanelLoading });
+const AuthBillingModal = dynamic(() => import("@/components/workspace/AuthBillingModal").then(module => module.AuthBillingModal), { loading: PanelLoading });
+const LLMOpsPanel = dynamic(() => import("@/components/workspace/LLMOpsPanel").then(module => module.LLMOpsPanel), { loading: WorkspaceLoading });
+const LineageCanvas = dynamic(() => import("@/components/workspace/LineageCanvas").then(module => module.LineageCanvas), { loading: WorkspaceLoading });
+
+function WorkspaceLoading() {
+  return (
+    <div className="bi-card space-y-4 p-4 sm:p-5">
+      <p role="status" className="text-sm text-muted-foreground">Loading workspace view…</p>
+      <div aria-hidden="true" className="space-y-3">
+        <div className="h-6 w-40 rounded bg-muted" />
+        <div className="h-52 rounded bg-muted/60" />
+      </div>
+    </div>
+  );
+}
+
+function PanelLoading() {
+  return (
+    <p role="status" className="fixed bottom-4 right-4 z-50 rounded-md border bg-card px-4 py-2 text-sm shadow-sm">
+      Opening panel…
+    </p>
+  );
+}
 
 type WorkspaceTab = "home" | "mlops" | "llm";
 
@@ -47,10 +73,9 @@ export default function Home() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("home");
   const [studioMode, setStudioMode] = useState<"stage" | "lineage">("stage");
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [cortexOpen, setCortexOpen] = useState(true);
+  const [cortexOpen, setCortexOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
-  const [railCollapsed, setRailCollapsed] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalTab, setAuthModalTab] = useState<"account" | "orgs" | "billing">("account");
 
@@ -68,7 +93,21 @@ export default function Home() {
     user,
     org,
     planTier,
-  } = useAutoSage();
+  } = useAutoSage(useShallow(state => ({
+    bootstrapped: state.bootstrapped,
+    backendReady: state.backendReady,
+    checkBackend: state.checkBackend,
+    bootstrap: state.bootstrap,
+    projects: state.projects,
+    currentProjectId: state.currentProjectId,
+    createProject: state.createProject,
+    selectProject: state.selectProject,
+    navigateStage: state.navigateStage,
+    refreshInsights: state.refreshInsights,
+    user: state.user,
+    org: state.org,
+    planTier: state.planTier,
+  })));
 
   useEffect(() => {
     bootstrap();
@@ -147,36 +186,49 @@ export default function Home() {
 
   if (!mounted || !bootstrapped) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-white">
-        <div className="flex items-center gap-2 text-sm text-stone-500">
-          <Sparkles className="w-5 h-5 animate-spin text-stone-900" />
-          <span>Initializing AutoSage Data…</span>
+      <div className="min-h-dvh bg-background">
+        <div className="bi-ribbon flex h-13 items-center gap-2 px-4">
+          <Sparkles aria-hidden="true" className="size-4 text-primary" />
+          <span className="text-sm font-semibold">AutoSage Data</span>
         </div>
+        <main aria-busy="true" className="mx-auto max-w-7xl space-y-5 p-5 md:p-8">
+          <p role="status" className="text-sm text-muted-foreground">Loading workspace…</p>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+            <Skeleton className="h-24" />
+          </div>
+          <Skeleton className="h-52" />
+        </main>
       </div>
     );
   }
 
   return (
-    <div className="h-screen w-screen overflow-hidden bg-white text-stone-900 flex flex-col relative">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-background text-foreground">
+      <a href="#workspace-content" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-2 focus:z-50 focus:rounded-md focus:bg-card focus:px-3 focus:py-2 focus:text-sm focus:shadow-md">
+        Skip to workspace
+      </a>
       {/* Top bar */}
-      <header className="h-13 bi-ribbon flex items-center px-4 gap-3 shrink-0 z-20">
+      <header className="bi-ribbon relative z-20 flex min-h-13 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:px-4">
         {/* Logo */}
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-md bg-gradient-to-br from-slate-900 to-indigo-700 flex items-center justify-center shadow-sm">
+          <div className="flex size-7 items-center justify-center rounded-md bg-primary shadow-sm">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <span className="font-semibold text-sm tracking-tight text-slate-900">AutoSage Data</span>
+          <span className="whitespace-nowrap text-sm font-semibold tracking-tight">AutoSage Data</span>
         </div>
 
         {/* Workspace Nav Tabs */}
-        <nav className="flex items-center gap-1">
+        <nav aria-label="Workspace" className="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto">
           <button
             onClick={() => setActiveTab("home")}
+            aria-current={activeTab === "home" ? "page" : undefined}
             className={cn(
-              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
               activeTab === "home"
-                ? "bg-stone-900 text-white shadow-sm"
-                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+                ? "bg-accent text-accent-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <LayoutDashboard className="w-3.5 h-3.5" />
@@ -185,35 +237,41 @@ export default function Home() {
 
           <button
             onClick={handleOpenMlOps}
+            aria-label="Data Intelligence & MLOps"
+            aria-current={activeTab === "mlops" ? "page" : undefined}
             className={cn(
-              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
               activeTab === "mlops"
-                ? "bg-stone-900 text-white shadow-sm"
-                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+                ? "bg-accent text-accent-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <Database className="w-3.5 h-3.5" />
-            Data Intelligence & MLOps
+            <span className="sm:hidden">Data Studio</span>
+            <span className="hidden sm:inline">Data Intelligence &amp; MLOps</span>
           </button>
 
           <button
             onClick={() => setActiveTab("llm")}
+            aria-label="AI & LLM Ops"
+            aria-current={activeTab === "llm" ? "page" : undefined}
             className={cn(
-              "flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
               activeTab === "llm"
-                ? "bg-indigo-700 text-white shadow-sm"
-                : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"
+                ? "bg-accent text-accent-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            AI & LLM Ops
+            <span className="sm:hidden">LLM Ops</span>
+            <span className="hidden sm:inline">AI &amp; LLM Ops</span>
           </button>
         </nav>
 
         {/* Project switcher (only in MLOps tab) */}
         {activeTab === "mlops" && projects.length > 0 && (
           <>
-            <div className="h-5 w-px bg-stone-200 mx-1" />
+            <div aria-hidden="true" className="mx-1 hidden h-5 w-px bg-border sm:block" />
             <ProjectSwitcher
               projects={projects}
               currentId={currentProjectId}
@@ -224,18 +282,19 @@ export default function Home() {
         )}
 
         {/* Right utilities */}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-1.5 sm:ml-auto sm:gap-2">
           <Button
             size="sm"
             variant="outline"
             onClick={() => setCmdOpen(true)}
             className="text-xs gap-1.5 h-8 text-stone-600"
             title="Open Command Palette (Ctrl+K)"
+            aria-label="Open Command Palette"
           >
             <Search className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Search</span>
-            <kbd className="text-[10px] font-mono px-1 py-0.2 bg-stone-100 border border-stone-200 rounded">
-              ⌘K
+            <kbd className="hidden rounded border border-stone-200 bg-stone-100 px-1 py-0.2 font-mono text-[10px] sm:inline">
+              Ctrl / ⌘ K
             </kbd>
           </Button>
           <Button
@@ -259,6 +318,7 @@ export default function Home() {
           </Button>
           <Badge
             variant="outline"
+            role="status"
             className={cn(
               "text-[10px] font-mono",
               backendReady
@@ -266,7 +326,7 @@ export default function Home() {
                 : "border-amber-200 bg-amber-50 text-amber-700"
             )}
           >
-            {backendReady ? "Core Engine Online" : "Core Engine Offline"}
+            <span className="sr-only sm:not-sr-only">Core Engine </span>{backendReady ? "Online" : "Offline"}
           </Badge>
 
           {activeTab === "mlops" && currentProject && (
@@ -275,19 +335,23 @@ export default function Home() {
                 size="sm"
                 variant="outline"
                 onClick={() => setLogsOpen(v => !v)}
+                aria-label="Logs"
+                title="Logs"
                 className="text-xs gap-1.5 h-8"
               >
                 <Terminal className="w-3.5 h-3.5" />
-                Logs
+                <span className="hidden sm:inline">Logs</span>
               </Button>
               <Button
                 size="sm"
                 variant={chatOpen ? "default" : "outline"}
                 onClick={() => setChatOpen(v => !v)}
+                aria-label="Cortex Chat"
+                title="Cortex Chat"
                 className="text-xs gap-1.5 h-8"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                Cortex Chat
+                <span className="hidden sm:inline">Cortex Chat</span>
               </Button>
             </>
           )}
@@ -295,23 +359,25 @@ export default function Home() {
       </header>
 
       {/* Main Workspace Body */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {activeTab === "llm" ? (
-          <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
+          <main id="workspace-content" tabIndex={-1} className="h-full w-full flex-1 overflow-y-auto bg-stone-50/50">
             <LLMOpsPanel />
-          </div>
+          </main>
         ) : activeTab === "home" ? (
           <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
             <HomeDashboard
               projects={projects}
+              backendReady={backendReady}
               onNewDataset={async () => {
                 const pid = await createProject(`Dataset Project ${projects.length + 1}`);
                 selectProject(pid);
                 setStudioMode("stage");
                 setActiveTab("mlops");
               }}
-              onOpenProject={(pid) => {
+              onOpenProject={(pid, stage) => {
                 selectProject(pid);
+                if (stage) navigateStage(stage);
                 setStudioMode("stage");
                 setActiveTab("mlops");
               }}
@@ -327,26 +393,16 @@ export default function Home() {
           </div>
         ) : currentProject ? (
           <>
-            {/* Left Stage Rail (MLOps) */}
-            <div
-              className={cn(
-                "border-r border-stone-200 bg-white transition-all duration-200 shrink-0",
-                railCollapsed ? "w-12" : "w-56"
-              )}
-            >
-              <WorkflowRail
-                project={currentProject}
-                collapsed={railCollapsed}
-                onToggleCollapse={() => setRailCollapsed(!railCollapsed)}
-                onNavigate={(stage) => {
-                  setStudioMode("stage");
-                  navigateStage(stage);
-                }}
-              />
-            </div>
+            <WorkflowRail
+              project={currentProject}
+              onNavigate={(stage) => {
+                setStudioMode("stage");
+                navigateStage(stage);
+              }}
+            />
 
             {/* Center Stage View */}
-            <main className="flex-1 flex flex-col min-w-0 bi-canvas overflow-hidden">
+            <main id="workspace-content" tabIndex={-1} className="flex min-w-0 flex-1 flex-col overflow-hidden bi-canvas">
               <StageHeader
                 project={currentProject}
                 studioMode={studioMode}
@@ -355,7 +411,7 @@ export default function Home() {
                 onToggleCortex={() => setCortexOpen(!cortexOpen)}
               />
 
-              <div className="flex-1 overflow-y-auto p-5 md:p-6 max-w-7xl w-full mx-auto">
+              <div className="min-h-0 w-full flex-1 overflow-auto p-3 sm:p-5 xl:p-6">
                 {studioMode === "lineage" ? (
                   <LineageCanvas
                     project={currentProject}
@@ -372,12 +428,25 @@ export default function Home() {
 
             {/* Right Cortex AI Panel */}
             {cortexOpen && (
-              <div className="w-80 border-l border-stone-200 bg-white shrink-0 overflow-y-auto">
-                <Cortex project={currentProject} />
-              </div>
+              <aside aria-label="Cortex insights" className="absolute inset-y-0 right-0 z-10 flex w-80 max-w-[calc(100%-3rem)] shrink-0 flex-col overflow-hidden border-l border-border bg-card shadow-lg xl:static xl:max-w-none xl:shadow-none">
+                <div className="flex shrink-0 justify-end border-b border-border px-2 py-1 xl:hidden">
+                  <Button variant="ghost" size="sm" onClick={() => setCortexOpen(false)}>Close Cortex</Button>
+                </div>
+                <div className="min-h-0 flex-1">
+                  <Cortex project={currentProject} />
+                </div>
+              </aside>
             )}
           </>
-        ) : null}
+        ) : (
+          <main id="workspace-content" tabIndex={-1} className="w-full overflow-y-auto p-4 sm:p-6">
+            <div className="bi-card mx-auto max-w-lg space-y-3 p-5">
+              <h1 className="font-semibold">Open a project</h1>
+              <p className="text-sm text-muted-foreground">Create a project to start with a file, database, or sample dataset.</p>
+              <Button onClick={() => setActiveTab("home")}>Go to workspace overview</Button>
+            </div>
+          </main>
+        )}
       </div>
 
       {/* Slide-over System Logs Panel */}
@@ -421,27 +490,27 @@ function ProjectSwitcher({
   projects: Project[];
   currentId: string | null;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNew: () => Promise<string>;
 }) {
   const [open, setOpen] = useState(false);
   const current = projects.find(p => p.id === currentId);
 
   return (
-    <div className="relative">
-      <button
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 px-2.5 py-1 rounded transition max-w-xs truncate"
-      >
-        <span className="truncate">{current?.name || "Select Project"}</span>
-        <ChevronRight className={cn("w-3 h-3 transition-transform shrink-0", open && "rotate-90")} />
-      </button>
-
-      {open && (
-        <div className="absolute top-full left-0 mt-1 w-64 bg-white border border-stone-200 rounded-md shadow-lg py-1 z-30">
-          <div className="px-3 py-1 text-[10px] uppercase font-mono text-stone-400 border-b border-stone-100">
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button"
+          aria-label={current ? `Switch project, current project ${current.name}` : "Select Project"}
+          className="flex h-8 min-w-0 max-w-[9.5rem] items-center gap-1 rounded-md bg-muted px-2.5 text-xs font-medium text-foreground hover:bg-accent sm:max-w-52"
+        >
+          <span className="truncate">{current?.name || "Select Project"}</span>
+          <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent aria-label="Active projects" align="start" collisionPadding={12} className="w-64 max-w-[calc(100vw-1.5rem)] p-1 motion-reduce:animate-none!">
+          <div className="border-b px-2.5 py-2 text-xs font-medium text-muted-foreground">
             Active Projects
           </div>
-          <div className="max-h-48 overflow-y-auto py-1">
+          <div className="max-h-[min(14rem,45dvh)] overflow-y-auto py-1">
             {projects.map((p) => (
               <button
                 key={p.id}
@@ -450,31 +519,31 @@ function ProjectSwitcher({
                   setOpen(false);
                 }}
                 className={cn(
-                  "w-full text-left px-3 py-1.5 text-xs hover:bg-stone-100 transition truncate flex items-center justify-between",
-                  p.id === currentId && "bg-stone-50 text-stone-900 font-semibold"
+                  "flex min-h-9 w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs hover:bg-muted",
+                  p.id === currentId && "bg-accent font-semibold text-accent-foreground"
                 )}
+                aria-current={p.id === currentId ? "true" : undefined}
               >
                 <span className="truncate">{p.name}</span>
-                <span className="text-[10px] text-stone-400 font-mono ml-2">
+                <span className="shrink-0 text-xs text-muted-foreground">
                   {STAGE_NAMES[p.currentStage]}
                 </span>
               </button>
             ))}
           </div>
-          <div className="border-t border-stone-100 pt-1 px-1">
+          <div className="border-t pt-1">
             <button
               onClick={() => {
-                onNew();
                 setOpen(false);
+                void onNew().catch(error => toast.error(error instanceof Error ? error.message : "Could not create the project."));
               }}
-              className="w-full text-left px-2 py-1.5 text-xs text-stone-600 hover:bg-stone-100 rounded transition flex items-center gap-1.5 font-medium"
+              className="flex min-h-9 w-full items-center rounded px-2.5 text-left text-xs font-medium hover:bg-muted"
             >
               <span>+ New Project</span>
             </button>
           </div>
-        </div>
-      )}
-    </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ReactFlow,
@@ -20,7 +22,7 @@ import * as api from "@/lib/api";
 import type { DataSource } from "@/lib/types";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
 import {
-  Database, GitMerge, Play, Sparkles, Loader2, Plus, Trash2, CheckCircle2, Plug,
+  Database, GitMerge, Play, Sparkles, Loader2, Plus, Trash2, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -612,32 +614,7 @@ export function VisualJoinBuilder({
       )}
 
       {previewRows && (
-        <div className="border border-slate-200 rounded overflow-x-auto">
-          <div className="bg-slate-50 px-3 py-1.5 border-b border-slate-200 text-[11px] font-medium flex items-center gap-1.5 text-emerald-700">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Dry-Run Preview ({previewRows.rows.length} rows shown · {previewRows.columns.length} columns)
-          </div>
-          <table className="w-full text-[11px] font-mono">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-              <tr>
-                {previewRows.columns.map(c => (
-                  <th key={c} className="text-left px-2.5 py-1.5 whitespace-nowrap">{c}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {previewRows.rows.map((r, i) => (
-                <tr key={i} className="hover:bg-slate-50">
-                  {previewRows.columns.map(c => (
-                    <td key={c} className="px-2.5 py-1 whitespace-nowrap text-slate-700">
-                      {r[c] === null || r[c] === undefined ? "null" : String(r[c])}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataGrid title="Dry-run preview" columns={previewRows.columns} rows={previewRows.rows} />
       )}
     </div>
   );

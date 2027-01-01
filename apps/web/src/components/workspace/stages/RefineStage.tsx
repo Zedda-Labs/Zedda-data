@@ -1,5 +1,7 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
@@ -313,37 +315,8 @@ export function RefineStage() {
         <div className="text-xs text-stone-400 flex items-center gap-2">
           <Loader2 className="w-3 h-3 animate-spin" /> Loading data…
         </div>
-      ) : preview && preview.rows.length > 0 ? (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
-          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-stone-500" />
-            <span className="text-xs font-medium">
-              {project.cleaning ? "Cleaned" : "Raw"} Data Preview ({preview.rows.length} rows × {preview.columns.length} cols)
-            </span>
-          </div>
-          <div className="overflow-auto max-h-96">
-            <table className="w-full text-xs">
-              <thead className="sticky top-0 bg-stone-50">
-                <tr className="border-b border-stone-200 text-stone-500 text-left">
-                  {preview.columns.map(c => (
-                    <th key={c} className="px-3 py-1.5 font-medium whitespace-nowrap">{c}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100">
-                {preview.rows.map((row, i) => (
-                  <tr key={i} className="hover:bg-stone-50">
-                    {preview.columns.map(c => (
-                      <td key={c} className="px-3 py-1.5 font-mono text-stone-700 whitespace-nowrap max-w-[200px] truncate">
-                        {row[c] === null || row[c] === undefined ? <span className="text-stone-300">null</span> : String(row[c])}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      ) : preview ? (
+        <DataGrid key={datasetId} title={project.cleaning ? "Cleaned data preview" : "Raw data preview"} columns={preview.columns} rows={preview.rows} />
       ) : null}
     </div>
   );

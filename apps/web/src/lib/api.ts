@@ -1,6 +1,8 @@
 import type {
   AlertChannelRecord,
   BatchPredictionResponse,
+  BIDashboardConfig,
+  BIReportLayout,
   CustomTrainingConfig,
   DatasetProfile,
   ExplainabilityResult,
@@ -532,6 +534,18 @@ export async function getTrainingRun(runId: string): Promise<any> {
   return requestJson(`/api/v1/training/runs/${encodeURIComponent(runId)}`);
 }
 
+export interface TrainingRunSummary {
+  id: string;
+  status: string;
+  problemType: string;
+  targetColumn: string | null;
+  startedAt: string;
+}
+
+export function listTrainingRuns(projectId: string, signal?: AbortSignal) {
+  return requestJson<TrainingRunSummary[]>(`/api/v1/training/${encodeURIComponent(projectId)}/runs`, { signal });
+}
+
 export async function explainModel(
   runId: string,
   modelId: string
@@ -699,12 +713,16 @@ export async function runBIQuery(
     order_by?: string;
     order_dir?: "asc" | "desc";
     limit?: number;
-  }
+    preserve_null_groups?: boolean;
+    order_as_datetime?: boolean;
+  },
+  signal?: AbortSignal,
 ): Promise<{ columns: string[]; rows: Record<string, any>[]; totalRows: number; filteredRows: number }> {
   return requestJson(`/api/v1/datasets/${encodeURIComponent(datasetId)}/bi-query`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(query),
+    signal,
   });
 }
 
@@ -728,8 +746,8 @@ export async function joinDatasets(
 
 export async function saveBIDashboard(
   projectId: string,
-  payload: { id?: string; name: string; description?: string; layout: Record<string, any> }
-): Promise<any> {
+  payload: { id?: string; name: string; description?: string | null; layout: BIReportLayout }
+): Promise<BIDashboardConfig> {
   return requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/dashboards`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

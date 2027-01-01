@@ -1,5 +1,7 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+
 import { useState, useRef, useCallback, useEffect } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
@@ -351,22 +353,7 @@ export function SourceStage() {
                 </button>
               </div>
               {connPreview && (
-                <div className="overflow-x-auto border border-slate-200 rounded max-h-56">
-                  <table className="w-full text-[11px] text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200">
-                      <tr>
-                        {connPreview.columns.map(col => <th key={col} className="px-2.5 py-1.5 font-mono">{col}</th>)}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {connPreview.rows.slice(0, 10).map((r, i) => (
-                        <tr key={i}>
-                          {connPreview.columns.map(col => <td key={col} className="px-2.5 py-1 font-mono truncate max-w-[160px]">{String(r[col] ?? "")}</td>)}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataGrid title="SQL query preview" columns={connPreview.columns} rows={connPreview.rows} />
               )}
             </div>
           )}

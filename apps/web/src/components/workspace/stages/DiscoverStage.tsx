@@ -1,10 +1,13 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+import { Button } from "@/components/ui/button";
+
 import { useState, useEffect, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import { BIReportCanvas } from "@/components/workspace/BIReportCanvas";
 import {
-  BarChart3, Loader2, Table, BarChart2,
+  ArrowRight, BarChart3, Loader2, Table, BarChart2,
   Grid3x3, Calendar, AlertCircle, PieChart, LayoutGrid,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -34,25 +37,20 @@ export function DiscoverStage() {
 
   return (
     <div className="space-y-4 max-w-7xl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-indigo-600" />
-            Data Intelligence & BI Studio
-          </h2>
-          <p className="text-sm text-stone-500 mt-0.5">Interactive cross-filtered PowerBI-style visuals, custom widgets, and automated EDA.</p>
-        </div>
-        <button
-          onClick={() => completeStage("discover")}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
-        >
-          Continue to Train →
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-semibold">
+          <BarChart3 aria-hidden="true" className="size-5 shrink-0 text-primary" />
+          <span className="sm:hidden">BI Studio</span>
+          <span className="hidden sm:inline">Data Intelligence &amp; BI Studio</span>
+        </h2>
+        <Button size="sm" variant="outline" onClick={() => completeStage("discover")}>
+          Continue to Train <ArrowRight aria-hidden="true" />
+        </Button>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-stone-200 overflow-x-auto">
-        {[
+      <nav aria-label="Data exploration" className="flex gap-1 overflow-x-auto border-b">
+        {([
           { id: "bi", label: "BI Report Studio", icon: LayoutGrid },
           { id: "summary", label: "Summary", icon: Table },
           { id: "numeric", label: "Distributions", icon: BarChart2 },
@@ -60,16 +58,18 @@ export function DiscoverStage() {
           { id: "correlations", label: "Correlations", icon: Grid3x3 },
           { id: "missing", label: "Missing Values", icon: AlertCircle },
           { id: "timeseries", label: "Time Series", icon: Calendar },
-        ].map(t => {
+        ] as const).map(t => {
           const Icon = t.icon;
           return (
             <button
               key={t.id}
-              onClick={() => setActiveTab(t.id as any)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition shrink-0 ${
+              type="button"
+              aria-current={activeTab === t.id ? "page" : undefined}
+              onClick={() => setActiveTab(t.id)}
+              className={`flex min-h-9 shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs transition focus-visible:-outline-offset-2 ${
                 activeTab === t.id
-                  ? "border-indigo-600 text-slate-900 font-semibold"
-                  : "border-transparent text-stone-500 hover:text-stone-700"
+                  ? "border-primary font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -77,11 +77,11 @@ export function DiscoverStage() {
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Tab content */}
       <div className="space-y-4">
-        {activeTab === "bi" && <BIReportCanvas project={project} />}
+        {activeTab === "bi" && <BIReportCanvas key={`${project.id}:${project.activeDatasetId ?? project.source?.id ?? ""}`} project={project} />}
         {activeTab === "summary" && <SummaryTab project={project} computeChart={computeChart} />}
         {activeTab === "numeric" && <NumericTab project={project} computeChart={computeChart} />}
         {activeTab === "categorical" && <CategoricalTab project={project} computeChart={computeChart} />}
@@ -129,44 +129,13 @@ function SummaryTab({ project, computeChart }: any) {
 
   return (
     <div className="space-y-4">
-      <div className="border border-stone-200 rounded-md overflow-hidden">
-        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-          <Table className="w-4 h-4 text-stone-500" />
-          <span className="text-xs font-medium">Numeric Column Statistics ({stats.stats?.length || 0})</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-stone-200 text-stone-500 text-left">
-                <th className="px-3 py-2 font-medium">Column</th>
-                <th className="px-3 py-2 font-medium text-right">Count</th>
-                <th className="px-3 py-2 font-medium text-right">Mean</th>
-                <th className="px-3 py-2 font-medium text-right">Std</th>
-                <th className="px-3 py-2 font-medium text-right">Min</th>
-                <th className="px-3 py-2 font-medium text-right">25%</th>
-                <th className="px-3 py-2 font-medium text-right">Median</th>
-                <th className="px-3 py-2 font-medium text-right">75%</th>
-                <th className="px-3 py-2 font-medium text-right">Max</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {stats.stats?.map((s: any) => (
-                <tr key={s.column} className="hover:bg-stone-50">
-                  <td className="px-3 py-2 font-mono">{s.column}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{s.count}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.mean)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.std)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.min)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.q25)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.median)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.q75)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.max)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <DataGrid
+        title="Numeric column statistics"
+        columns={["column", "count", "mean", "std", "min", "q25", "median", "q75", "max"]}
+        columnLabels={{ column: "Column", count: "Count", mean: "Mean", std: "Std", min: "Min", q25: "25%", median: "Median", q75: "75%", max: "Max" }}
+        rows={stats.stats ?? []}
+        formatCell={(value, column) => column === "count" ? String(value ?? "—") : fmt(value)}
+      />
 
       {catStats?.categorical && (
         <div className="border border-stone-200 rounded-md overflow-hidden">

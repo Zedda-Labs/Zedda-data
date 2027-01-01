@@ -250,6 +250,8 @@ export interface ModelResult {
   trainScore: number;
   testScore: number;
   fitTimeMs: number;
+  reportedScores?: Partial<Record<"trainScore" | "testScore" | "cvScore" | "cvStd" | "fitTimeMs", number>>;
+  error?: string | null;
   params: Record<string, any>;
   isBest: boolean;
   isOverfit: boolean;
@@ -299,6 +301,12 @@ export interface TrainingRun {
   datasetVersionId: string;
 }
 
+export interface TrainingJobStatus {
+  runId?: string;
+  status: "submitting" | "queued" | "running" | "completed" | "failed" | "unavailable";
+  error?: string;
+}
+
 // ============================================================
 // EXPLAINABILITY
 // ============================================================
@@ -333,6 +341,7 @@ export interface ExplainabilityResult {
     prediction: any;
     actual?: any;
     confidence?: number;
+    thumbnailDataUrl?: string;
     topFeatures?: Array<{ feature: string; contribution: number }>;
   }>;
 }
@@ -612,11 +621,29 @@ export interface PredictionFeedbackRecord {
 export interface BIWidgetConfig {
   id: string;
   title: string;
-  type: "kpi" | "bar" | "line" | "donut" | "scatter" | "table";
+  type: "kpi" | "bar" | "line" | "area" | "donut" | "scatter" | "table";
   dimension?: string;
   measure?: string;
   agg: "count" | "sum" | "avg" | "min" | "max";
   limit?: number;
+  sort?: "auto" | "dimensionAsc" | "dimensionDesc" | "metricAsc" | "metricDesc";
+  color?: string;
+  showLabels?: boolean;
+  numberFormat?: "standard" | "compact";
+  width?: number;
+  height?: number;
+}
+
+export interface BIReportPage {
+  id: string;
+  name: string;
+  widgets: BIWidgetConfig[];
+}
+
+export interface BIReportLayout {
+  widgets: BIWidgetConfig[];
+  accentColor?: string;
+  pages?: BIReportPage[];
 }
 
 export interface BIDashboardConfig {
@@ -624,10 +651,7 @@ export interface BIDashboardConfig {
   projectId: string;
   name: string;
   description?: string | null;
-  layout: {
-    widgets: BIWidgetConfig[];
-    accentColor?: string;
-  };
+  layout: BIReportLayout;
   updatedAt: string;
 }
 

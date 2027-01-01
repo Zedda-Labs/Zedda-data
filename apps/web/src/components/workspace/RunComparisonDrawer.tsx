@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { ModelResult, TrainingRun } from "@/lib/types";
+import { displayScore, durationLabel, evaluationScores, finiteScore, measuredScore, metricLabel, recommendedModel, runDuration, runMetric, scoreContext } from "@/lib/model-evaluation";
 import {
-  CheckCircle2,
   GitCompareArrows,
   Loader2,
   ShieldCheck,
@@ -25,24 +25,19 @@ import {
   Line,
 } from "recharts";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 const OVERLAY_COLORS = ["#4f46e5", "#059669", "#f59e0b", "#dc2626"];
 
-function getPrimaryMetricKey(problemType: string): string {
-  if (problemType === "regression") return "r2";
-  if (problemType === "clustering") return "silhouette";
-  return "accuracy";
+function comparableKey(run: TrainingRun) {
+  return JSON.stringify([run.datasetVersionId, run.targetColumn, run.problemType, run.testSize, runMetric(run)]);
 }
 
-function getBestModel(run: TrainingRun): ModelResult | undefined {
-  const trained = run.models.filter(m => m.status === "trained");
-  return trained.find(m => m.isBest) || trained[0] || run.models[0];
-}
-
-function computeGeneralizationGap(m?: ModelResult): number {
-  if (!m) return 0;
-  return Math.max(0, (m.trainScore || 0) - (m.testScore || 0));
+function generalizationGap(run: TrainingRun, model?: ModelResult) {
+  const scores = evaluationScores(run, model);
+  if (runMetric(run) === "mAP_50" || scores.train == null || scores.primary == null) return undefined;
+  return scores.train - scores.primary;
 }
 
 export function RunComparisonDrawer({
@@ -61,6 +56,8 @@ export function RunComparisonDrawer({
     return runs.slice(0, Math.min(3, runs.length)).map(r => r.id);
   });
   const [registering, setRegistering] = useState(false);
+  const [registrationError, setRegistrationError] = useState("");
+  const opener = useRef<HTMLElement | null>(null);
 
   const runIndexMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -76,6 +73,8 @@ export function RunComparisonDrawer({
     () => runs.filter(r => selectedIds.includes(r.id)).slice(0, 4),
     [runs, selectedIds]
   );
+  const comparable = compared.length >= 2 && Boolean(compared[0].datasetVersionId) &&
+    compared.every(run => comparableKey(run) === comparableKey(compared[0]));
 
   const toggleRun = (runId: string) => {
     setSelectedIds(prev => {
@@ -89,44 +88,38 @@ export function RunComparisonDrawer({
   };
 
   const verdict = useMemo(() => {
-    if (compared.length < 2) return null;
+    if (!comparable) return null;
     const candidates = compared
       .map(run => {
-        const best = getBestModel(run);
-        if (!best) return null;
-        const gap = computeGeneralizationGap(best);
-        const overfitPenalty = best.isOverfit ? 0.05 : 0;
-        const compositeScore = (best.testScore || 0) - gap * 0.2 - overfitPenalty;
-        return { run, best, gap, compositeScore };
+        const best = recommendedModel(run);
+        const score = evaluationScores(run, best).primary;
+        if (!best || score == null) return null;
+        return { run, best, score };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    if (candidates.length === 0) return null;
-    candidates.sort((a, b) => b.compositeScore - a.compositeScore);
+    if (candidates.length < 2) return null;
+    candidates.sort((a, b) => b.score - a.score || Number(a.best.isOverfit) - Number(b.best.isOverfit));
     const winner = candidates[0];
     const runnerUp = candidates[1];
-    const scoreDelta = runnerUp ? winner.best.testScore - runnerUp.best.testScore : 0;
-    const gapDelta = runnerUp ? runnerUp.gap - winner.gap : 0;
+    const scoreDelta = winner.score - runnerUp.score;
 
     return {
       winner,
       runnerUp,
       scoreDelta,
-      gapDelta,
       runNumber: runIndexMap[winner.run.id] || 1,
     };
-  }, [compared, runIndexMap]);
+  }, [compared, comparable, runIndexMap]);
 
   const barChartData = useMemo(() => {
     return compared.map(run => {
-      const best = getBestModel(run);
-      const metricKey = getPrimaryMetricKey(run.problemType);
-      const testVal = best?.metrics?.[metricKey] ?? best?.testScore ?? 0;
+      const scores = evaluationScores(run, recommendedModel(run));
       return {
-        label: `Run #${runIndexMap[run.id] || "?"} (${best?.algorithm || "—"})`,
-        testScore: Number((testVal || 0).toFixed(4)),
-        cvScore: Number((best?.cvScore || 0).toFixed(4)),
-        trainScore: Number((best?.trainScore || 0).toFixed(4)),
+        label: `Run #${runIndexMap[run.id] || "?"}`,
+        testScore: scores.primary ?? null,
+        cvScore: scores.cv ?? null,
+        trainScore: runMetric(run) === "mAP_50" ? null : scores.train ?? null,
       };
     });
   }, [compared, runIndexMap]);
@@ -136,7 +129,7 @@ export function RunComparisonDrawer({
     const dlEntries = compared
       .map((run, idx) => {
         const dlModel = run.models.find(m => Array.isArray(m.trainingHistory) && m.trainingHistory.length > 0);
-        if (!dlModel?.trainingHistory) return null;
+        if (!dlModel?.trainingHistory?.some(point => finiteScore(point.val_loss) !== undefined)) return null;
         return {
           key: `run_${runIndexMap[run.id] || idx + 1}`,
           label: `Run #${runIndexMap[run.id] || idx + 1} (${dlModel.name})`,
@@ -148,32 +141,33 @@ export function RunComparisonDrawer({
 
     if (dlEntries.length === 0) return { series: dlEntries, rows: [] as Record<string, number>[] };
 
-    const maxEpochs = Math.max(...dlEntries.map(s => s.history.length));
-    const rows: Record<string, number>[] = [];
-    for (let i = 0; i < maxEpochs; i++) {
-      const row: Record<string, number> = { epoch: i + 1 };
-      for (const s of dlEntries) {
-        const pt = s.history[i];
-        if (pt) {
-          row[s.key] = Number((pt.val_metric ?? pt.val_loss ?? pt.train_loss).toFixed(4));
-        }
+    const epochs = new Map<number, Record<string, number>>();
+    for (const series of dlEntries) {
+      for (const point of series.history) {
+        const loss = finiteScore(point.val_loss);
+        if (loss === undefined) continue;
+        const row = epochs.get(point.epoch) ?? { epoch: point.epoch };
+        row[series.key] = loss;
+        epochs.set(point.epoch, row);
       }
-      rows.push(row);
     }
-    return { series: dlEntries, rows };
+    return { series: dlEntries, rows: [...epochs.values()].sort((a, b) => a.epoch - b.epoch) };
   }, [compared, runIndexMap]);
 
   const diffRows = useMemo(() => {
     const extractors: Array<{ label: string; get: (r: TrainingRun) => string }> = [
       { label: "Target Column", get: r => r.targetColumn || "(unsupervised)" },
       { label: "Problem Type", get: r => r.problemType },
-      { label: "Best Algorithm", get: r => getBestModel(r)?.algorithm || "—" },
-      { label: "Test / Primary Score", get: r => (getBestModel(r)?.testScore ?? 0).toFixed(4) },
-      { label: "CV Mean ± Std", get: r => { const m = getBestModel(r); return m ? `${m.cvScore.toFixed(4)} ± ${m.cvStd.toFixed(4)}` : "—"; } },
-      { label: "Overfit Gap (Train - Test)", get: r => computeGeneralizationGap(getBestModel(r)).toFixed(4) },
+      { label: "Best algorithm", get: r => recommendedModel(r)?.algorithm || "—" },
+      { label: "Evaluation metric", get: r => `${metricLabel(runMetric(r))} · ${scoreContext(r)}` },
+      { label: "Evaluation score", get: r => displayScore(evaluationScores(r, recommendedModel(r)).primary) },
+      { label: "Train score", get: r => displayScore(evaluationScores(r, recommendedModel(r)).train) },
+      { label: "CV and spread", get: r => { const s = evaluationScores(r, recommendedModel(r)); return s.cv == null ? "—" : `${displayScore(s.cv)}${s.cvStd == null ? "" : ` ± ${displayScore(s.cvStd)}`}`; } },
+      { label: "Train − evaluation", get: r => displayScore(generalizationGap(r, recommendedModel(r))) },
       { label: "Test Split / CV Folds", get: r => `${Math.round(r.testSize * 100)}% / ${r.cvFolds}x` },
-      { label: "Optuna HPO", get: r => (r.params?.enable_optuna || getBestModel(r)?.optunaParams ? "enabled" : "off") },
-      { label: "Duration", get: r => r.cacheHit ? "0ms (cache hit)" : `${Math.round(r.durationMs || Math.max(0, r.completedAt - r.startedAt))}ms` },
+      { label: "Optuna HPO", get: r => (r.params?.enable_optuna || recommendedModel(r)?.optunaParams ? "enabled" : "off") },
+      { label: "Duration", get: r => `${durationLabel(runDuration(r))}${r.cacheHit ? " (cached)" : ""}` },
+      { label: "Best model fit time", get: r => durationLabel(measuredScore(recommendedModel(r), "fitTimeMs")) },
       { label: "MLflow Run ID", get: r => r.mlflowRunId ? r.mlflowRunId.slice(0, 12) + "…" : "—" },
       { label: "Python / Sklearn Env", get: r => {
         const py = r.envSnapshot?.python ? String(r.envSnapshot.python) : "";
@@ -192,19 +186,25 @@ export function RunComparisonDrawer({
   const handleRegisterWinner = async () => {
     if (!verdict || !onRegisterWinner) return;
     setRegistering(true);
+    setRegistrationError("");
     try {
       await onRegisterWinner(
         verdict.winner.best.id,
         `Promoted from Run #${verdict.runNumber} comparison auto-verdict`
       );
+    } catch (error) {
+      setRegistrationError(error instanceof Error ? error.message : "Could not register this model.");
     } finally {
       setRegistering(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex justify-end">
-      <div className="w-full max-w-4xl bg-white h-full shadow-2xl border-l border-stone-200 flex flex-col overflow-hidden">
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+      <DialogContent showCloseButton={false}
+        onOpenAutoFocus={() => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; }}
+        onCloseAutoFocus={event => { if (opener.current?.isConnected) { event.preventDefault(); opener.current.focus(); } }}
+        className="inset-y-0 right-0 left-auto flex h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none bg-card p-0 motion-reduce:animate-none sm:max-w-4xl">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between bg-stone-50">
           <div className="flex items-center gap-2">
@@ -212,18 +212,18 @@ export function RunComparisonDrawer({
               <GitCompareArrows className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-stone-900">
-                Experiment Run Comparison & Auto-Verdict
-              </h3>
-              <p className="text-[11px] text-stone-500">
-                Compare hyperparameters, generalization gap, Optuna params & latency across 2–4 runs
-              </p>
+              <DialogTitle className="text-sm">Compare training runs</DialogTitle>
+              <DialogDescription className="mt-1 text-xs">
+                Review evaluation scores, fit time and configuration across 2–4 runs.
+              </DialogDescription>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded hover:bg-stone-200 text-stone-500"
             title="Close comparison"
+            aria-label="Close comparison"
           >
             <X className="w-4 h-4" />
           </button>
@@ -239,11 +239,12 @@ export function RunComparisonDrawer({
             <div className="flex flex-wrap gap-2">
               {runs.map((r) => {
                 const active = selectedIds.includes(r.id);
-                const best = getBestModel(r);
+                const best = recommendedModel(r);
                 return (
                   <button
                     key={r.id}
                     onClick={() => toggleRun(r.id)}
+                    aria-pressed={active}
                     className={cn(
                       "px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1.5 transition",
                       active
@@ -256,7 +257,7 @@ export function RunComparisonDrawer({
                     </span>
                     <span>{best?.algorithm || r.problemType}</span>
                     <span className="font-mono text-[10px] text-stone-500">
-                      ({(best?.testScore ?? 0).toFixed(3)})
+                      ({displayScore(evaluationScores(r, best).primary, 3)})
                     </span>
                     {r.cacheHit && <Zap className="w-3 h-3 text-amber-500" />}
                   </button>
@@ -272,61 +273,54 @@ export function RunComparisonDrawer({
                 <div className="flex items-center gap-2">
                   <Trophy className="w-4 h-4 text-amber-500" />
                   <span className="text-xs font-semibold text-emerald-950">
-                    Auto-Verdict: Run #{verdict.runNumber} ({verdict.winner.best.name}) leads comparison
+                    {verdict.scoreDelta === 0 ? "Highest score tied" : `Run #${verdict.runNumber} leads on ${metricLabel(runMetric(verdict.winner.run))}`}
                   </span>
-                  {!verdict.winner.best.isOverfit ? (
-                    <Badge variant="outline" className="text-[9px] bg-white border-emerald-300 text-emerald-700">
-                      <CheckCircle2 className="w-2.5 h-2.5 mr-1" /> Well-fit
-                    </Badge>
-                  ) : (
+                  {verdict.winner.best.isOverfit && (
                     <Badge variant="outline" className="text-[9px] bg-amber-50 border-amber-300 text-amber-700">
-                      Monitor overfit gap ({verdict.winner.gap.toFixed(3)})
+                      Overfit flag
                     </Badge>
                   )}
                 </div>
                 <p className="text-xs text-emerald-900">
-                  Test score <span className="font-mono font-semibold">{verdict.winner.best.testScore.toFixed(4)}</span>
-                  {verdict.runnerUp && (
-                    <>
-                      {" "}({verdict.scoreDelta >= 0 ? "+" : ""}{verdict.scoreDelta.toFixed(4)} vs Run #{runIndexMap[verdict.runnerUp.run.id]})
-                      {verdict.gapDelta > 0.005 ? ` with ${(verdict.gapDelta).toFixed(3)} lower generalization gap` : ""}
-                    </>
-                  )}
-                  .
+                  {verdict.winner.best.name} · {scoreContext(verdict.winner.run)} {displayScore(verdict.winner.score)}
+                  {verdict.scoreDelta > 0 && ` (+${displayScore(verdict.scoreDelta)} vs Run #${runIndexMap[verdict.runnerUp.run.id]})`}
                 </p>
               </div>
 
-              {onRegisterWinner && (
+              {onRegisterWinner && verdict.scoreDelta > 0 && (
                 <button
                   onClick={() => void handleRegisterWinner()}
                   disabled={registering}
                   className="text-xs px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                 >
-                  {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                  {registering ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
                   Register Winner to Staging
                 </button>
               )}
             </div>
           )}
+          {registrationError && <p role="alert" className="text-sm text-destructive">{registrationError}</p>}
 
           {/* Metric Overlay Chart */}
-          <div className="bi-card p-4 space-y-2">
+          {comparable && barChartData.some(row => row.testScore !== null) ? <div className="bi-card p-4 space-y-2">
             <h4 className="text-xs font-semibold text-stone-800">
-              Train vs CV vs Held-Out Test Score Comparison
+              {metricLabel(runMetric(compared[0]))} across runs
             </h4>
             <ResponsiveContainer width="100%" height={230}>
               <BarChart data={barChartData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
                 <XAxis dataKey="label" tick={{ fontSize: 10 }} />
-                <YAxis domain={[0, 1]} tick={{ fontSize: 10 }} />
+                <YAxis domain={[(min: number) => Math.min(0, min), 1]} tick={{ fontSize: 10 }} />
                 <Tooltip contentStyle={{ fontSize: 11 }} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="trainScore" name="Train" fill="#cbd5e1" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="cvScore" name="CV Mean" fill="#6366f1" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="testScore" name="Test" fill="#059669" radius={[3, 3, 0, 0]} />
+                {barChartData.some(row => row.trainScore !== null) && <Bar dataKey="trainScore" name="Train" fill="#8295b3" isAnimationActive={false} />}
+                {barChartData.some(row => row.cvScore !== null) && <Bar dataKey="cvScore" name="CV" fill="#0e827b" isAnimationActive={false} />}
+                <Bar dataKey="testScore" name={scoreContext(compared[0])} fill="var(--primary)" isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
-          </div>
+          </div> : <p className="bi-card p-4 text-sm text-muted-foreground">
+            {comparable ? "Comparable evaluation scores are unavailable." : "A shared ranking requires the same dataset version, target, split and metric. Individual results are shown below."}
+          </p>}
 
           {/* DL Epoch Curve Overlay if present */}
           {dlCurveData.series.length > 0 && (
@@ -336,7 +330,7 @@ export function RunComparisonDrawer({
                   <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
                   Neural Network / CNN Epoch Overlay
                 </h4>
-                <span className="text-[10px] font-mono text-stone-400">Val metric / loss by epoch</span>
+                <span className="text-[10px] font-mono text-stone-400">Validation loss</span>
               </div>
               <ResponsiveContainer width="100%" height={210}>
                 <LineChart data={dlCurveData.rows}>
@@ -354,6 +348,7 @@ export function RunComparisonDrawer({
                       stroke={s.color}
                       strokeWidth={2}
                       dot={false}
+                      isAnimationActive={false}
                     />
                   ))}
                 </LineChart>
@@ -403,7 +398,7 @@ export function RunComparisonDrawer({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

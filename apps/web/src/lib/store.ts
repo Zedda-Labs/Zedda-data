@@ -26,7 +26,11 @@ import type {
   ChatMessage,
   User,
   Organization,
+  BIDashboardConfig,
+  BIReportLayout,
+  TrainingJobStatus,
 } from "./types";
+import { finiteScore } from "./model-evaluation";
 import * as db from "./db";
 import { generateAllInsights, answerQuestion } from "./agent";
 import { toast } from "sonner";
@@ -156,6 +160,41 @@ function mapBackendDriftReport(r: any, defaultBaselineRows = 0): DriftReport {
   };
 }
 
+async function trackTraining(
+  submit: () => Promise<any>,
+  report: (update: TrainingJobStatus) => void,
+) {
+  let last: TrainingJobStatus = { status: "submitting" };
+  report(last);
+  try {
+    let run = await submit();
+    const deadline = Date.now() + 10 * 60 * 1000;
+    while (run?.status === "queued" || run?.status === "running") {
+      const update = { runId: String(run.id), status: run.status as "queued" | "running" };
+      if (last.status !== update.status || last.runId !== update.runId) report(update);
+      last = update;
+      if (Date.now() > deadline) throw new Error("Stopped waiting for training. Check the run status before starting another job.");
+      await new Promise(resolve => setTimeout(resolve, 800));
+      run = await api.getTrainingRun(run.id);
+    }
+    if (run?.status === "failed") {
+      last = { runId: run.id, status: "failed", error: run.error || "Training failed on the server." };
+      report(last);
+      throw new Error(last.error);
+    }
+    if (!run?.id || (run.status != null && run.status !== "completed")) {
+      throw new Error("The server did not confirm completion.");
+    }
+    report({ runId: run.id, status: "completed" });
+    return run;
+  } catch (error) {
+    if (last.status !== "failed") {
+      report({ runId: last.runId, status: "unavailable", error: error instanceof Error ? error.message : "Could not verify training status." });
+    }
+    throw error;
+  }
+}
+
 function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId = ""): TrainingRun {
   return {
     id: run.id,
@@ -188,6 +227,14 @@ function mapBackendRunToFrontend(run: any, projectId: string, fallbackDatasetId 
       trainScore: m.trainScore ?? m.train_score ?? 0,
       testScore: m.testScore ?? m.test_score ?? 0,
       fitTimeMs: m.fitTimeMs ?? m.fit_time_ms ?? 0,
+      reportedScores: {
+        trainScore: finiteScore(m.trainScore ?? m.train_score),
+        testScore: finiteScore(m.testScore ?? m.test_score),
+        cvScore: finiteScore(m.cvScore ?? m.cv_score),
+        cvStd: finiteScore(m.cvStd ?? m.cv_std),
+        fitTimeMs: finiteScore(m.fitTimeMs ?? m.fit_time_ms),
+      },
+      error: m.error ?? m.error_message ?? null,
       params: m.params || m.params_json || {},
       isBest: Boolean(m.isBest ?? m.is_best),
       isOverfit: Boolean(m.isOverfit ?? m.is_overfit),
@@ -354,10 +401,9 @@ function hydrateBackendProject(detail: api.BackendProjectDetail, existing?: Proj
   const hydratedExplainability: Record<string, ExplainabilityResult> = {
     ...(existing?.explainability || {}),
   };
-  const latestRunRaw = detail.training_runs?.[0];
-  for (const m of latestRunRaw?.models || []) {
-    if (m.explainability && m.id) {
-      hydratedExplainability[m.id] = m.explainability;
+  for (const run of detail.training_runs ?? []) {
+    for (const model of run.models ?? []) {
+      if (model.explainability && model.id) hydratedExplainability[model.id] = model.explainability;
     }
   }
 
@@ -445,6 +491,7 @@ interface AutoSageStore {
   // projects
   projects: Project[];
   currentProjectId: string | null;
+  trainingJobs: Record<string, TrainingJobStatus>;
 
   // chat (per-project, in-memory)
   chatMessages: Record<string, ChatMessage[]>;
@@ -485,7 +532,7 @@ interface AutoSageStore {
     joinType: "inner" | "left" | "right" | "outer";
     outputName?: string;
   }) => Promise<{ success: boolean; error?: string }>;
-  saveBIDashboard: (name: string, layout: { widgets: any[]; accentColor?: string }, existingId?: string) => Promise<void>;
+  saveBIDashboard: (name: string, layout: BIReportLayout, existingId?: string, description?: string | null) => Promise<BIDashboardConfig>;
 
   // profile
   runProfile: (options?: { force?: boolean; stayOnStage?: boolean }) => Promise<void>;
@@ -545,7 +592,7 @@ interface AutoSageStore {
   submitFeedback: (deploymentId: string, predictionLogId: string | null, actualValue: any) => Promise<void>;
 
   // governance registry
-  refreshProjectDetail: () => Promise<void>;
+  refreshProjectDetail: (projectId?: string) => Promise<void>;
   registerModelVersion: (modelArtifactId: string, registeredModelName?: string, initialStage?: "draft" | "staging", notes?: string) => Promise<void>;
   approveModelVersion: (versionId: string, approved: boolean, notes?: string) => Promise<void>;
   promoteModelVersion: (versionId: string, targetStage: "draft" | "staging" | "production" | "archived", force?: boolean, reason?: string) => Promise<void>;
@@ -675,6 +722,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
   projects: [],
   currentProjectId: null,
+  trainingJobs: {},
   chatMessages: {},
 
   // ----------------------------------------------------------
@@ -864,6 +912,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         planTier: "free",
         projects: [],
         currentProjectId: null,
+        trainingJobs: {},
         chatMessages: {},
         backendDatasetIds: {},
         backendDeployments: {},
@@ -883,6 +932,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     set({
       projects: [],
       currentProjectId: null,
+      trainingJobs: {},
       chatMessages: {},
       backendDatasetIds: {},
       backendDeployments: {},
@@ -903,6 +953,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     set({
       projects: [],
       currentProjectId: null,
+      trainingJobs: {},
       chatMessages: {},
       backendDatasetIds: {},
       backendDeployments: {},
@@ -928,6 +979,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       planTier: "free",
       projects: [],
       currentProjectId: null,
+      trainingJobs: {},
       chatMessages: {},
       backendDatasetIds: {},
       backendDeployments: {},
@@ -946,6 +998,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     set({
       projects: [],
       currentProjectId: null,
+      trainingJobs: {},
       chatMessages: {},
       backendDatasetIds: {},
       backendDeployments: {},
@@ -1302,12 +1355,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
   },
 
-  saveBIDashboard: async (name, layout, existingId) => {
+  saveBIDashboard: async (name, layout, existingId, description) => {
     const pid = get().currentProjectId;
-    if (!pid) return;
-    await api.saveBIDashboard(pid, { id: existingId, name, layout });
+    if (!pid) throw new Error("Select a project before saving a report.");
+    const dashboard = await api.saveBIDashboard(pid, { id: existingId, name, layout, description });
     await get().refreshProjectDetail();
     await get().log("audit", "discover", `Saved BI dashboard '${name}' (${layout.widgets.length} widgets)`);
+    return dashboard;
   },
 
   // ----------------------------------------------------------
@@ -1579,6 +1633,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   runAutoML: async (targetColumn, problemType, testSize, cvFolds, options) => {
     const pid = get().currentProjectId;
     if (!pid) return;
+    const generation = activeAuthGeneration;
 
     const project = get().projects.find(p => p.id === pid);
     const datasetId = resolveDatasetId(project, get().backendDatasetIds);
@@ -1592,7 +1647,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
 
     let trainingRun: TrainingRun;
     try {
-      let result = await api.startTrainingRun(pid, {
+      const result = await trackTraining(() => api.startTrainingRun(pid, {
         dataset_id: datasetId,
         target_column: problemType === "clustering" ? null : targetColumn,
         problem_type: problemType,
@@ -1604,20 +1659,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         enable_optuna: options?.enableOptuna ?? false,
         optuna_trials: options?.optunaTrials ?? 8,
         custom_config: options?.customConfig,
+      }), update => {
+        if (generation === activeAuthGeneration) set(state => ({ trainingJobs: { ...state.trainingJobs, [pid]: update } }));
       });
-
-      const pollDeadline = Date.now() + 10 * 60 * 1000;
-      while (result && (result.status === "queued" || result.status === "running")) {
-        if (Date.now() > pollDeadline) {
-          throw new Error("AutoML training timed out while waiting for completion.");
-        }
-        await new Promise(resolve => setTimeout(resolve, 800));
-        result = await api.getTrainingRun(result.id);
-      }
-
-      if (result?.status === "failed") {
-        throw new Error(result.error || "AutoML training failed on backend.");
-      }
+      if (generation !== activeAuthGeneration) return;
 
       if (!result || !Array.isArray(result.models) || result.models.length === 0) {
         throw new Error("Backend training completed without returning any trained models.");
@@ -1791,12 +1836,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
   runVisionTraining: async (options) => {
     const pid = get().currentProjectId;
     if (!pid) return;
+    const generation = activeAuthGeneration;
     const project = get().projects.find(p => p.id === pid);
     const datasetId = resolveDatasetId(project, get().backendDatasetIds);
     if (!datasetId) throw new Error("Upload a Vision image ZIP or load the sample image dataset first.");
 
     await get().log("info", "train", "Starting PyTorch CNN Vision training job...");
-    let result = await api.startVisionTraining(pid, {
+    const result = await trackTraining(() => api.startVisionTraining(pid, {
       dataset_id: datasetId,
       epochs: options?.epochs ?? 10,
       image_size: options?.imageSize ?? 48,
@@ -1805,17 +1851,11 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       architecture: options?.architecture ?? "compact_cnn",
       pretrained: options?.pretrained ?? true,
       task_type: options?.taskType ?? "classification",
+    }), update => {
+      if (generation === activeAuthGeneration) set(state => ({ trainingJobs: { ...state.trainingJobs, [pid]: update } }));
     });
-
-    const deadline = Date.now() + 10 * 60 * 1000;
-    while (result && (result.status === "queued" || result.status === "running")) {
-      if (Date.now() > deadline) throw new Error("Vision CNN training timed out.");
-      await new Promise(resolve => setTimeout(resolve, 800));
-      result = await api.getTrainingRun(result.id);
-    }
-    if (result?.status === "failed") throw new Error(result.error || "Vision training failed.");
-
-    await get().refreshProjectDetail();
+    if (generation !== activeAuthGeneration) return;
+    await get().refreshProjectDetail(pid);
     await get().log("audit", "train", `Completed PyTorch CNN training run ${result.id}`);
     await get().refreshInsights();
   },
@@ -1877,6 +1917,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     } catch (e: any) {
       await get().log("error", "interpret", `Explainability failed: ${e?.message || e}`);
       toast.error(`Explainability failed: ${e?.message || e}`);
+      throw e;
     }
   },
 
@@ -2101,10 +2142,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     await get().log("audit", "monitor", `Recorded ground-truth feedback (${String(actualValue)}) on deployment ${deploymentId}`);
   },
 
-  refreshProjectDetail: async () => {
-    const pid = get().currentProjectId;
+  refreshProjectDetail: async (projectId) => {
+    const pid = projectId ?? get().currentProjectId;
     if (!pid) return;
+    const generation = activeAuthGeneration;
     const detail = await api.getProjectDetail(pid);
+    if (generation !== activeAuthGeneration) return;
     const existing = get().projects.find(p => p.id === pid);
     const hydrated = hydrateBackendProject(detail, existing);
     set(state => ({
