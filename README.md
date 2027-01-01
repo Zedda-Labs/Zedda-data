@@ -53,6 +53,8 @@ Zedda-data/
 
 Run AutoSage Data locally without Docker, Postgres, Redis, or MinIO (uses embedded SQLite, DuckDB federation, inline worker, and the static Studio bundle when staged):
 
+`zedda` is the command-line tool for AutoSage Data. The source checkout requires a Studio build before the local interface is available. For deep learning, SHAP, and database connectors, install the `dl` and `connectors` extras described in [the CLI guide](packages/zedda-data/README.md).
+
 ```bash
 pip install -e packages/zedda-data
 zedda info
@@ -68,7 +70,15 @@ cd ../..
 python packages/zedda-data/build_bundle.py
 ```
 
-### Docker Compose (Full Production Stack: Postgres + MinIO + Redis + Core Engine + ML Worker + Web)
+### Try a sample dataset
+
+Start Studio, create a project, and upload [the synthetic passenger dataset](examples/passengers.csv). Profile the data, then train a classification model with `survived` as the target. Compare the models and inspect the predictions and explanations. The data is synthetic and is intended for learning the workflow.
+
+The local package supports optional features through `pip install "zedda-data[dl]"` for deep learning, SHAP, Optuna, and MLflow, and `pip install "zedda-data[connectors]"` for database drivers. Redis-backed online features require a Redis service. The CLI package guide describes the available extras.
+
+### Docker Compose (Postgres + MinIO + Redis + Core Engine + ML Worker + Web)
+
+Copy `.env.example` to `.env` and set the required credentials and application keys before starting the stack. Treat this deployment as a preview until you have verified backups, recovery, and access controls in your environment.
 
 ```bash
 docker compose up --build
