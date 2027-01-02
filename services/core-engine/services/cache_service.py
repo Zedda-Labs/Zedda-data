@@ -8,6 +8,7 @@ import os
 import platform
 import socket
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
@@ -82,30 +83,23 @@ async def invalidate_cache_entry(db: AsyncSession, cache_key: str) -> None:
 
 
 def collect_env_snapshot(extra_params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Capture ClearML-style execution environment & package telemetry cleanly."""
-    import sklearn
-
+    """Record installed versions without importing ML runtimes on job submission."""
     snap: Dict[str, Any] = {
         "python": sys.version.split()[0],
         "platform": platform.platform(terse=True),
         "cpuCount": os.cpu_count() or 1,
-        "sklearn": getattr(sklearn, "__version__", "unknown"),
     }
-    try:
-        import lightgbm
-        snap["lightgbm"] = getattr(lightgbm, "__version__", "unknown")
-    except Exception:
-        pass
-    try:
-        import xgboost
-        snap["xgboost"] = getattr(xgboost, "__version__", "unknown")
-    except Exception:
-        pass
-    try:
-        import torch
-        snap["torch"] = getattr(torch, "__version__", "unknown")
-    except Exception:
-        pass
+    for key, distribution in (
+        ("sklearn", "scikit-learn"),
+        ("lightgbm", "lightgbm"),
+        ("xgboost", "xgboost"),
+        ("torch", "torch"),
+    ):
+        try:
+            snap[key] = version(distribution)
+        except PackageNotFoundError:
+            if key == "sklearn":
+                snap[key] = "unknown"
     if extra_params:
         snap["runConfig"] = extra_params
     return snap
