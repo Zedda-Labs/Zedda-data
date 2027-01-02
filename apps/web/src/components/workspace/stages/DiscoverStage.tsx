@@ -1,13 +1,15 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+import { Button } from "@/components/ui/button";
+
 import { useState, useEffect, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import { BIReportCanvas } from "@/components/workspace/BIReportCanvas";
 import {
-  BarChart3, Loader2, Table, BarChart2,
+  ArrowRight, BarChart3, Loader2, Table, BarChart2,
   Grid3x3, Calendar, AlertCircle, PieChart, LayoutGrid,
 } from "lucide-react";
-import { toast } from "sonner";
 import {
   LineChart, Line, BarChart, Bar, PieChart as RPieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from "recharts";
@@ -29,30 +31,25 @@ export function DiscoverStage() {
   const [activeTab, setActiveTab] = useState<"bi" | "summary" | "numeric" | "categorical" | "correlations" | "missing" | "timeseries">("bi");
 
   if (!project || !project.profile) {
-    return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
+    return <div className="text-sm text-muted-foreground">Profile the dataset first.</div>;
   }
 
   return (
     <div className="space-y-4 max-w-7xl">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-indigo-600" />
-            Data Intelligence & BI Studio
-          </h2>
-          <p className="text-sm text-stone-500 mt-0.5">Interactive cross-filtered PowerBI-style visuals, custom widgets, and automated EDA.</p>
-        </div>
-        <button
-          onClick={() => completeStage("discover")}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
-        >
-          Continue to Train →
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 workspace-title">
+          <BarChart3 aria-hidden="true" className="size-5 shrink-0 text-primary" />
+          <span className="sm:hidden">BI Studio</span>
+          <span className="hidden sm:inline">Data Intelligence &amp; BI Studio</span>
+        </h2>
+        <Button size="sm" variant="outline" onClick={() => completeStage("discover")}>
+          Continue to Train <ArrowRight aria-hidden="true" />
+        </Button>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-stone-200 overflow-x-auto">
-        {[
+      <nav aria-label="Data exploration" className="flex gap-1 overflow-x-auto border-b">
+        {([
           { id: "bi", label: "BI Report Studio", icon: LayoutGrid },
           { id: "summary", label: "Summary", icon: Table },
           { id: "numeric", label: "Distributions", icon: BarChart2 },
@@ -60,16 +57,18 @@ export function DiscoverStage() {
           { id: "correlations", label: "Correlations", icon: Grid3x3 },
           { id: "missing", label: "Missing Values", icon: AlertCircle },
           { id: "timeseries", label: "Time Series", icon: Calendar },
-        ].map(t => {
+        ] as const).map(t => {
           const Icon = t.icon;
           return (
             <button
               key={t.id}
-              onClick={() => setActiveTab(t.id as any)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition shrink-0 ${
+              type="button"
+              aria-current={activeTab === t.id ? "page" : undefined}
+              onClick={() => setActiveTab(t.id)}
+              className={`flex min-h-9 shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs transition focus-visible:-outline-offset-2 ${
                 activeTab === t.id
-                  ? "border-indigo-600 text-slate-900 font-semibold"
-                  : "border-transparent text-stone-500 hover:text-stone-700"
+                  ? "border-primary font-semibold text-foreground"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -77,11 +76,13 @@ export function DiscoverStage() {
             </button>
           );
         })}
-      </div>
+      </nav>
 
       {/* Tab content */}
       <div className="space-y-4">
-        {activeTab === "bi" && <BIReportCanvas project={project} />}
+        <div hidden={activeTab !== "bi"}>
+          <BIReportCanvas key={`${project.id}:${project.activeDatasetId ?? project.source?.id ?? ""}`} project={project} />
+        </div>
         {activeTab === "summary" && <SummaryTab project={project} computeChart={computeChart} />}
         {activeTab === "numeric" && <NumericTab project={project} computeChart={computeChart} />}
         {activeTab === "categorical" && <CategoricalTab project={project} computeChart={computeChart} />}
@@ -122,68 +123,37 @@ function SummaryTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!stats || stats.error) return <ErrorBox msg={stats?.error || "Failed to load stats"} />;
 
   return (
     <div className="space-y-4">
-      <div className="border border-stone-200 rounded-md overflow-hidden">
-        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-          <Table className="w-4 h-4 text-stone-500" />
-          <span className="text-xs font-medium">Numeric Column Statistics ({stats.stats?.length || 0})</span>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="border-b border-stone-200 text-stone-500 text-left">
-                <th className="px-3 py-2 font-medium">Column</th>
-                <th className="px-3 py-2 font-medium text-right">Count</th>
-                <th className="px-3 py-2 font-medium text-right">Mean</th>
-                <th className="px-3 py-2 font-medium text-right">Std</th>
-                <th className="px-3 py-2 font-medium text-right">Min</th>
-                <th className="px-3 py-2 font-medium text-right">25%</th>
-                <th className="px-3 py-2 font-medium text-right">Median</th>
-                <th className="px-3 py-2 font-medium text-right">75%</th>
-                <th className="px-3 py-2 font-medium text-right">Max</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100">
-              {stats.stats?.map((s: any) => (
-                <tr key={s.column} className="hover:bg-stone-50">
-                  <td className="px-3 py-2 font-mono">{s.column}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{s.count}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.mean)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.std)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.min)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.q25)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.median)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.q75)}</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{fmt(s.max)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <DataGrid
+        title="Numeric column statistics"
+        columns={["column", "count", "mean", "std", "min", "q25", "median", "q75", "max"]}
+        columnLabels={{ column: "Column", count: "Count", mean: "Mean", std: "Std", min: "Min", q25: "25%", median: "Median", q75: "75%", max: "Max" }}
+        rows={stats.stats ?? []}
+        formatCell={(value, column) => column === "count" ? String(value ?? "—") : fmt(value)}
+      />
 
       {catStats?.categorical && (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
-          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-            <PieChart className="w-4 h-4 text-stone-500" />
+        <div className="border border-border rounded-md overflow-hidden">
+          <div className="bg-muted px-4 py-2 border-b border-border flex items-center gap-2">
+            <PieChart className="w-4 h-4 text-muted-foreground" />
             <span className="text-xs font-medium">Categorical Summary ({catStats.categorical.length})</span>
           </div>
-          <div className="divide-y divide-stone-100">
+          <div className="divide-y divide-border">
             {catStats.categorical.map((c: any) => (
               <div key={c.column} className="px-4 py-3">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-mono">{c.column}</span>
-                  <span className="text-[10px] text-stone-400">{c.unique} unique values</span>
+                  <span className="text-[13px] text-muted-foreground">{c.unique} unique values</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {c.topValues.map((v: any, i: number) => (
-                    <span key={i} className="text-[10px] px-2 py-0.5 bg-stone-100 rounded">
+                    <span key={i} className="text-[13px] px-2 py-0.5 bg-muted rounded">
                       {v.value}: <span className="font-medium">{v.count}</span>
                     </span>
                   ))}
@@ -254,7 +224,7 @@ function NumericTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeCol, computeChart]);
+  }, [activeCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   // build histogram - either from pre-binned data (large datasets) or raw values (small)
   const histogramData = (() => {
@@ -267,7 +237,6 @@ function NumericTab({ project, computeChart }: any) {
       const out: { bin: string; count: number }[] = [];
       for (let i = 0; i < counts.length; i++) {
         const lo = parseFloat(String(bins[i]));
-        const hi = bins[i + 1] != null ? parseFloat(String(bins[i + 1])) : lo + (lo - parseFloat(String(bins[0] ?? 0)));
         out.push({
           bin: `${isNaN(lo) ? bins[i] : lo.toFixed(1)}`,
           count: counts[i],
@@ -303,8 +272,8 @@ function NumericTab({ project, computeChart }: any) {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <label className="text-xs text-stone-500">Column:</label>
-        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
+        <label className="text-xs text-muted-foreground">Column:</label>
+        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-border rounded">
           {numericCols.map((c: any) => (
             <option key={c.name} value={c.name}>{c.name}</option>
           ))}
@@ -312,8 +281,8 @@ function NumericTab({ project, computeChart }: any) {
       </div>
 
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
-        <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">Distribution of {activeCol}</h3>
+        <div className="border border-border rounded-md p-4">
+          <h3 className="workspace-heading mb-3">Distribution of {activeCol}</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={histogramData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -375,7 +344,7 @@ function CategoricalTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeCol, computeChart]);
+  }, [activeCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   const pieData = (chartData?.labels || []).map((label: string, i: number) => ({
     name: label,
@@ -385,8 +354,8 @@ function CategoricalTab({ project, computeChart }: any) {
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
-        <label className="text-xs text-stone-500">Column:</label>
-        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-stone-300 rounded">
+        <label className="text-xs text-muted-foreground">Column:</label>
+        <select value={activeCol} onChange={e => setSelectedCol(e.target.value)} className="text-xs px-2 py-1 border border-border rounded">
           {catCols.map((c: any) => (
             <option key={c.name} value={c.name}>{c.name}</option>
           ))}
@@ -395,8 +364,8 @@ function CategoricalTab({ project, computeChart }: any) {
 
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Bar Chart — {activeCol}</h3>
+          <div className="border border-border rounded-md p-4">
+            <h3 className="workspace-heading mb-3">Bar Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <BarChart data={pieData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -408,8 +377,8 @@ function CategoricalTab({ project, computeChart }: any) {
             </ResponsiveContainer>
           </div>
 
-          <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Pie Chart — {activeCol}</h3>
+          <div className="border border-border rounded-md p-4">
+            <h3 className="workspace-heading mb-3">Pie Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <RPieChart>
                 <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}>
@@ -449,12 +418,12 @@ function CorrelationsTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!data || data.error) return <ErrorBox msg={data?.error || "No correlations available"} />;
   if (!data.columns || data.columns.length < 2) {
-    return <div className="text-xs text-stone-400">Not enough numeric columns for correlation.</div>;
+    return <div className="text-xs text-muted-foreground">Not enough numeric columns for correlation.</div>;
   }
 
   // render as heatmap using colored cells
@@ -462,10 +431,10 @@ function CorrelationsTab({ project, computeChart }: any) {
   const cols = data.columns;
 
   return (
-    <div className="border border-stone-200 rounded-md p-4">
-      <h3 className="text-xs font-medium mb-3">Correlation Matrix ({cols.length} numeric columns)</h3>
+    <div className="border border-border rounded-md p-4">
+      <h3 className="workspace-heading mb-3">Correlation Matrix ({cols.length} numeric columns)</h3>
       <div className="overflow-auto">
-        <table className="text-[10px]">
+        <table className="text-[13px]">
           <thead>
             <tr>
               <th className="p-1"></th>
@@ -498,7 +467,7 @@ function CorrelationsTab({ project, computeChart }: any) {
           </tbody>
         </table>
       </div>
-      <div className="mt-3 flex items-center gap-2 text-[10px] text-stone-500">
+      <div className="mt-3 flex items-center gap-2 text-[13px] text-muted-foreground">
         <span>-1</span>
         <div className="h-2 flex-1 rounded" style={{ background: "linear-gradient(to right, #2563eb, #f3f4f6, #dc2626)" }} />
         <span>+1</span>
@@ -511,7 +480,7 @@ function CorrelationsTab({ project, computeChart }: any) {
           {getTopCorrelations(cols, matrix).slice(0, 8).map((c, i) => (
             <div key={i} className="flex items-center gap-2 text-xs">
               <span className="font-mono">{c.x}</span>
-              <span className="text-stone-400">↔</span>
+              <span className="text-muted-foreground">↔</span>
               <span className="font-mono">{c.y}</span>
               <span className="ml-auto font-mono" style={{ color: c.value > 0 ? "#dc2626" : "#2563eb" }}>
                 {c.value.toFixed(3)}
@@ -566,7 +535,7 @@ function MissingTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!data) return null;
@@ -582,17 +551,17 @@ function MissingTab({ project, computeChart }: any) {
 
   if (chartData.length === 0) {
     return (
-      <div className="border border-stone-200 rounded-md p-6 text-center">
+      <div className="border border-border rounded-md p-6 text-center">
         <AlertCircle className="w-6 h-6 mx-auto text-emerald-500 mb-2" />
-        <p className="text-sm text-stone-600">No missing values detected</p>
-        <p className="text-xs text-stone-400 mt-1">Your dataset is fully populated.</p>
+        <p className="text-sm text-muted-foreground">No missing values detected</p>
+        <p className="text-xs text-muted-foreground mt-1">Your dataset is fully populated.</p>
       </div>
     );
   }
 
   return (
-    <div className="border border-stone-200 rounded-md p-4">
-      <h3 className="text-xs font-medium mb-3">Missing Values by Column</h3>
+    <div className="border border-border rounded-md p-4">
+      <h3 className="workspace-heading mb-3">Missing Values by Column</h3>
       <ResponsiveContainer width="100%" height={300}>
         <BarChart data={chartData} layout="vertical">
           <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -661,14 +630,14 @@ function TimeSeriesTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeDateCol, activeValueCol, computeChart]);
+  }, [activeDateCol, activeValueCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (dateCols.length === 0) {
     return (
-      <div className="border border-stone-200 rounded-md p-6 text-center">
-        <Calendar className="w-6 h-6 mx-auto text-stone-300 mb-2" />
-        <p className="text-sm text-stone-600">No datetime columns detected</p>
-        <p className="text-xs text-stone-400 mt-1">Time-series analysis requires at least one datetime column.</p>
+      <div className="border border-border rounded-md p-6 text-center">
+        <Calendar className="w-6 h-6 mx-auto text-muted-foreground mb-2" />
+        <p className="text-sm text-muted-foreground">No datetime columns detected</p>
+        <p className="text-xs text-muted-foreground mt-1">Time-series analysis requires at least one datetime column.</p>
       </div>
     );
   }
@@ -682,22 +651,22 @@ function TimeSeriesTab({ project, computeChart }: any) {
     <div className="space-y-3">
       <div className="flex items-center gap-3">
         <div>
-          <label className="text-[10px] text-stone-500 uppercase">Date column</label>
-          <select value={activeDateCol} onChange={e => setDateCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
+          <label className="text-[13px] text-muted-foreground uppercase">Date column</label>
+          <select value={activeDateCol} onChange={e => setDateCol(e.target.value)} className="block text-xs px-2 py-1 border border-border rounded">
             {dateCols.map((c: string) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
         <div>
-          <label className="text-[10px] text-stone-500 uppercase">Value column</label>
-          <select value={activeValueCol} onChange={e => setValueCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
+          <label className="text-[13px] text-muted-foreground uppercase">Value column</label>
+          <select value={activeValueCol} onChange={e => setValueCol(e.target.value)} className="block text-xs px-2 py-1 border border-border rounded">
             {numericCols.map((c: any) => <option key={c.name} value={c.name}>{c.name}</option>)}
           </select>
         </div>
       </div>
 
       {loading ? <Loading /> : data?.error ? <ErrorBox msg={data.error} /> : (
-        <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">{activeValueCol} over time (by {activeDateCol})</h3>
+        <div className="border border-border rounded-md p-4">
+          <h3 className="workspace-heading mb-3">{activeValueCol} over time (by {activeDateCol})</h3>
           <ResponsiveContainer width="100%" height={300}>
             <LineChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -719,7 +688,7 @@ function TimeSeriesTab({ project, computeChart }: any) {
 
 function Loading() {
   return (
-    <div className="text-xs text-stone-400 flex items-center gap-2 py-8 justify-center">
+    <div className="text-xs text-muted-foreground flex items-center gap-2 py-8 justify-center">
       <Loader2 className="w-4 h-4 animate-spin" /> Computing…
     </div>
   );

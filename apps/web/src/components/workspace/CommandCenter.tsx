@@ -17,7 +17,7 @@ import {
   Rocket,
   ScanLine,
   ShieldCheck,
-  Sparkles,
+  Cpu,
   Terminal,
   Upload,
   Wand2,
@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/command";
 import { STAGE_NAMES, STAGE_ORDER, useAutoSage } from "@/lib/store";
 import type { Project, StageId } from "@/lib/types";
+import { toast } from "sonner";
 
 const STAGE_ICONS: Record<StageId, LucideIcon> = {
   source: Upload,
@@ -96,9 +97,11 @@ export function CommandCenter({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onOpenChange]);
 
-  const closeAnd = (fn: () => void) => {
+  const closeAnd = (fn: () => void | Promise<void>) => {
     onOpenChange(false);
-    fn();
+    void Promise.resolve()
+      .then(fn)
+      .catch((e: any) => toast.error(e?.message || "Command failed"));
   };
 
   const activeDeployment = currentProject?.deployments.find(d => d.status === "active");
@@ -120,7 +123,7 @@ export function CommandCenter({
             onSelect={() => closeAnd(() => onSelectTab("home"))}
             value="home launchpad overview dashboard"
           >
-            <LayoutDashboard className="w-4 h-4 text-stone-500" />
+            <LayoutDashboard className="w-4 h-4 text-muted-foreground" />
             <span>Home Launchpad</span>
             <CommandShortcut>Home</CommandShortcut>
           </CommandItem>
@@ -133,7 +136,7 @@ export function CommandCenter({
             }
             value="mlops lifecycle studio stages"
           >
-            <Database className="w-4 h-4 text-stone-600" />
+            <Database className="w-4 h-4 text-muted-foreground" />
             <span>Lifecycle Studio</span>
             <CommandShortcut>Stages</CommandShortcut>
           </CommandItem>
@@ -146,7 +149,7 @@ export function CommandCenter({
             }
             value="lineage dag canvas pipeline graph zenml"
           >
-            <GitBranch className="w-4 h-4 text-indigo-600" />
+            <GitBranch className="w-4 h-4 text-primary" />
             <span>Live Lineage DAG Canvas</span>
             <CommandShortcut>DAG</CommandShortcut>
           </CommandItem>
@@ -154,7 +157,7 @@ export function CommandCenter({
             onSelect={() => closeAnd(() => onSelectTab("llm"))}
             value="ai llm ops gateway security evals cost"
           >
-            <Sparkles className="w-4 h-4 text-indigo-600" />
+            <Cpu className="w-4 h-4 text-primary" />
             <span>AI & LLM Ops Console</span>
             <CommandShortcut>LLM</CommandShortcut>
           </CommandItem>
@@ -179,7 +182,7 @@ export function CommandCenter({
                       })
                     }
                   >
-                    <Icon className="w-4 h-4 text-stone-500" />
+                    <Icon className="w-4 h-4 text-muted-foreground" />
                     <span>Go to {STAGE_NAMES[stageId]}</span>
                     <CommandShortcut>{stageMeta?.status || "pending"}</CommandShortcut>
                   </CommandItem>
@@ -211,31 +214,33 @@ export function CommandCenter({
               <CommandItem
                 value="run profile dataset duckdb"
                 onSelect={() =>
-                  closeAnd(() => {
+                  closeAnd(async () => {
                     onSelectTab("mlops");
                     onSelectStudioMode("stage");
                     navigateStage("profile");
-                    void runProfile();
+                    await runProfile({ force: true, stayOnStage: true });
                   })
                 }
               >
-                <ScanLine className="w-4 h-4 text-indigo-600" />
+                <ScanLine className="w-4 h-4 text-primary" />
                 <span>Run Dataset Profile</span>
               </CommandItem>
-              <CommandItem
-                value="auto clean dataset refine"
-                onSelect={() =>
-                  closeAnd(() => {
-                    onSelectTab("mlops");
-                    onSelectStudioMode("stage");
-                    navigateStage("refine");
-                    void autoClean();
-                  })
-                }
-              >
-                <Wand2 className="w-4 h-4 text-amber-600" />
-                <span>Auto-Clean Active Dataset</span>
-              </CommandItem>
+              {currentProject.profile && (
+                <CommandItem
+                  value="auto clean dataset refine"
+                  onSelect={() =>
+                    closeAnd(async () => {
+                      onSelectTab("mlops");
+                      onSelectStudioMode("stage");
+                      navigateStage("refine");
+                      await autoClean();
+                    })
+                  }
+                >
+                  <Wand2 className="w-4 h-4 text-amber-600" />
+                  <span>Auto-Clean Active Dataset</span>
+                </CommandItem>
+              )}
             </>
           )}
 
@@ -243,11 +248,11 @@ export function CommandCenter({
             <CommandItem
               value="run drift check psi monitor"
               onSelect={() =>
-                closeAnd(() => {
+                closeAnd(async () => {
                   onSelectTab("mlops");
                   onSelectStudioMode("stage");
                   navigateStage("monitor");
-                  void runDriftCheck(activeDeployment.id);
+                  await runDriftCheck(activeDeployment.id);
                 })
               }
             >
@@ -257,19 +262,19 @@ export function CommandCenter({
           )}
 
           <CommandItem value="toggle cortex insights drawer" onSelect={() => closeAnd(onToggleCortex)}>
-            <Activity className="w-4 h-4 text-stone-500" />
+            <Activity className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Cortex Insights Panel</span>
           </CommandItem>
           <CommandItem value="toggle cortex chat assistant" onSelect={() => closeAnd(onToggleChat)}>
-            <MessageSquare className="w-4 h-4 text-stone-500" />
+            <MessageSquare className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Cortex AI Chat</span>
           </CommandItem>
           <CommandItem value="toggle system execution logs" onSelect={() => closeAnd(onToggleLogs)}>
-            <Terminal className="w-4 h-4 text-stone-500" />
+            <Terminal className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Execution Logs</span>
           </CommandItem>
           <CommandItem value="auth account organization billing plans" onSelect={() => closeAnd(onOpenAuthModal)}>
-            <ShieldCheck className="w-4 h-4 text-indigo-600" />
+            <ShieldCheck className="w-4 h-4 text-primary" />
             <span>Open Account, Org & Billing</span>
           </CommandItem>
         </CommandGroup>
@@ -289,7 +294,7 @@ export function CommandCenter({
                     })
                   }
                 >
-                  <FolderKanban className="w-4 h-4 text-stone-500" />
+                  <FolderKanban className="w-4 h-4 text-muted-foreground" />
                   <span className="truncate">{p.name}</span>
                   <CommandShortcut>
                     {p.id === currentProjectId ? "active" : STAGE_NAMES[p.currentStage]}
@@ -300,6 +305,14 @@ export function CommandCenter({
           </>
         )}
       </CommandList>
+      <div className="flex items-center justify-between border-t border-border bg-muted/60 px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-3">
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">↑↓</kbd> Navigate</span>
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">↵</kbd> Select</span>
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">Esc</kbd> Close</span>
+        </div>
+        <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">Ctrl / ⌘ K</kbd> Toggle</span>
+      </div>
     </CommandDialog>
   );
 }

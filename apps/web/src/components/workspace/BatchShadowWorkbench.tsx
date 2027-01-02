@@ -5,7 +5,7 @@ import * as api from "@/lib/api";
 import type { BatchPredictionResponse, Deployment, Project } from "@/lib/types";
 import {
   Layers, Split, Play, Loader2, CheckCircle2, AlertTriangle,
-  Gauge, Key, Image as ImageIcon, Plus, Trash2, Sparkles, ArrowRight,
+  Gauge, Key, Image as ImageIcon, Plus, Trash2, ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
@@ -127,9 +127,9 @@ export function BatchShadowWorkbench({
 
   if (activeDeployments.length === 0) {
     return (
-      <div className="border border-dashed border-stone-300 rounded-md p-6 text-center space-y-2">
-        <p className="text-sm font-medium text-stone-700">No active deployment available</p>
-        <p className="text-xs text-stone-500">
+      <div className="border border-border bg-card shadow-xs rounded-md p-6 text-center space-y-2">
+        <p className="text-sm font-medium text-foreground">No active deployment available</p>
+        <p className="text-xs text-muted-foreground">
           Deploy a trained model in the Deployments tab first to run vectorized micro-batches or Shadow Comparisons.
         </p>
       </div>
@@ -277,12 +277,12 @@ export function BatchShadowWorkbench({
         <div className="bi-card p-4 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-indigo-600" />
+              <Layers className="w-4 h-4 text-primary" />
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-800">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
                   Vectorized Micro-Batch Benchmark
                 </h3>
-                <p className="text-[11px] text-stone-500">
+                <p className="text-[11px] text-muted-foreground">
                   {isVisionModel
                     ? "Evaluate up to 64 images in one vectorized PyTorch batch request with per-item latency telemetry."
                     : "Score up to 500 JSON feature payloads in a single vectorized NumPy/ONNX/PyTorch pass."}
@@ -294,7 +294,7 @@ export function BatchShadowWorkbench({
               <select
                 value={batchDep?.id || ""}
                 onChange={e => setSelectedBatchDepId(e.target.value)}
-                className="text-xs px-2.5 py-1.5 border border-stone-300 rounded bg-white font-mono"
+                className="text-xs px-2.5 py-1.5 border border-border rounded bg-white font-mono"
                 aria-label="Target deployment"
               >
                 {activeDeployments.map(d => (
@@ -307,7 +307,7 @@ export function BatchShadowWorkbench({
               <button
                 onClick={handleRunBatch}
                 disabled={runningBatch}
-                className="text-xs px-3.5 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+                className="text-xs px-3.5 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
               >
                 {runningBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
                 {runningBatch ? "Running Batch…" : "Run Micro-Batch"}
@@ -332,7 +332,7 @@ export function BatchShadowWorkbench({
           {isVisionModel ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
-                <label className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-50 cursor-pointer inline-flex items-center gap-1.5">
+                <label className="text-xs px-3 py-1.5 border border-border rounded hover:bg-muted cursor-pointer inline-flex items-center gap-1.5">
                   <Plus className="w-3.5 h-3.5" />
                   Add Images (max 64)
                   <input
@@ -352,7 +352,7 @@ export function BatchShadowWorkbench({
                 {batchFiles.length > 0 && (
                   <button
                     onClick={() => setBatchFiles([])}
-                    className="text-xs text-stone-500 hover:text-red-600 flex items-center gap-1"
+                    className="text-xs text-muted-foreground hover:text-red-600 flex items-center gap-1"
                   >
                     <Trash2 className="w-3 h-3" /> Clear ({batchFiles.length})
                   </button>
@@ -360,8 +360,8 @@ export function BatchShadowWorkbench({
               </div>
 
               {batchFiles.length === 0 ? (
-                <div className="border border-dashed border-stone-300 rounded-md p-6 text-center text-xs text-stone-400">
-                  <ImageIcon className="w-6 h-6 mx-auto mb-1.5 text-stone-300" />
+                <div className="border border-border bg-card shadow-xs rounded-md p-6 text-center text-xs text-muted-foreground">
+                  <ImageIcon className="w-6 h-6 mx-auto mb-1.5 text-muted-foreground" />
                   Select multiple images to benchmark batch PyTorch CNN / YOLO throughput.
                 </div>
               ) : (
@@ -369,13 +369,13 @@ export function BatchShadowWorkbench({
                   {batchFiles.map((f, idx) => (
                     <span
                       key={`${f.name}-${idx}`}
-                      className="text-[11px] px-2 py-1 bg-stone-100 border border-stone-200 rounded font-mono flex items-center gap-1.5"
+                      className="text-[11px] px-2 py-1 bg-muted border border-border rounded font-mono flex items-center gap-1.5"
                     >
                       {f.name}
                       <button
                         type="button"
                         onClick={() => setBatchFiles(prev => prev.filter((_, i) => i !== idx))}
-                        className="text-stone-400 hover:text-stone-800"
+                        className="text-muted-foreground hover:text-foreground"
                         aria-label={`Remove ${f.name}`}
                       >
                         ×
@@ -388,7 +388,7 @@ export function BatchShadowWorkbench({
           ) : (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+                <label className="text-[10px] text-muted-foreground uppercase tracking-wider">
                   Batch Input Records (JSON Array)
                 </label>
                 <div className="flex items-center gap-1.5">
@@ -397,9 +397,9 @@ export function BatchShadowWorkbench({
                       key={n}
                       type="button"
                       onClick={() => handleLoadSampleBatch(n)}
-                      className="text-[10px] px-2 py-0.5 border border-stone-200 rounded hover:bg-stone-100 text-stone-600 flex items-center gap-1"
+                      className="text-[10px] px-2 py-0.5 border border-border rounded hover:bg-muted text-muted-foreground flex items-center gap-1"
                     >
-                      <Sparkles className="w-2.5 h-2.5" /> {n} rows
+                      <Layers className="w-2.5 h-2.5" /> {n} rows
                     </button>
                   ))}
                 </div>
@@ -408,7 +408,7 @@ export function BatchShadowWorkbench({
                 value={batchJsonText}
                 onChange={e => setBatchJsonText(e.target.value)}
                 rows={9}
-                className="w-full text-xs font-mono p-3 border border-stone-300 rounded bg-stone-50"
+                className="w-full text-xs font-mono p-3 border border-border rounded bg-muted"
               />
             </div>
           )}
@@ -418,9 +418,9 @@ export function BatchShadowWorkbench({
         {batchResult && (
           <div className="bi-card p-4 space-y-4">
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div className="p-3 rounded bg-stone-50 border border-stone-200">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider">Items Scored</span>
-                <p className="text-lg font-mono font-semibold text-stone-900">{batchResult.count}</p>
+              <div className="p-3 rounded bg-muted border border-border">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider">Items Scored</span>
+                <p className="text-lg font-mono font-semibold text-foreground">{batchResult.count}</p>
               </div>
               <div className="p-3 rounded bg-emerald-50 border border-emerald-200">
                 <span className="text-[10px] text-emerald-700 uppercase tracking-wider">Batch Wall Time</span>
@@ -428,17 +428,17 @@ export function BatchShadowWorkbench({
                   {batchResult.batch_latency_ms.toFixed(2)} ms
                 </p>
               </div>
-              <div className="p-3 rounded bg-indigo-50 border border-indigo-200">
-                <span className="text-[10px] text-indigo-700 uppercase tracking-wider">Per-Item Latency</span>
-                <p className="text-lg font-mono font-semibold text-indigo-800">
+              <div className="p-3 rounded bg-accent border border-primary/40">
+                <span className="text-[10px] text-primary uppercase tracking-wider">Per-Item Latency</span>
+                <p className="text-lg font-mono font-semibold text-primary">
                   {batchResult.per_item_latency_ms.toFixed(2)} ms
                 </p>
               </div>
-              <div className="p-3 rounded bg-stone-50 border border-stone-200">
-                <span className="text-[10px] text-stone-500 uppercase tracking-wider flex items-center gap-1">
+              <div className="p-3 rounded bg-muted border border-border">
+                <span className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
                   <Gauge className="w-3 h-3" /> Throughput
                 </span>
-                <p className="text-lg font-mono font-semibold text-stone-900">
+                <p className="text-lg font-mono font-semibold text-foreground">
                   {batchResult.batch_latency_ms > 0
                     ? `${Math.round((batchResult.count / batchResult.batch_latency_ms) * 1000)} req/s`
                     : "—"}
@@ -446,9 +446,9 @@ export function BatchShadowWorkbench({
               </div>
             </div>
 
-            <div className="border border-stone-200 rounded overflow-hidden">
+            <div className="border border-border rounded overflow-hidden">
               <table className="w-full text-xs">
-                <thead className="bg-stone-50 border-b border-stone-200 text-stone-600">
+                <thead className="bg-muted border-b border-border text-muted-foreground">
                   <tr>
                     <th className="text-left px-3 py-2">#</th>
                     {isVisionModel && <th className="text-left px-3 py-2">Image</th>}
@@ -458,27 +458,27 @@ export function BatchShadowWorkbench({
                     <th className="text-right px-3 py-2">Prediction ID</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-100">
+                <tbody className="divide-y divide-border">
                   {batchResult.predictions.map(item => (
-                    <tr key={`${item.index}-${item.prediction_id}`} className="hover:bg-stone-50">
-                      <td className="px-3 py-1.5 font-mono text-stone-500">{item.index + 1}</td>
+                    <tr key={`${item.index}-${item.prediction_id}`} className="hover:bg-muted">
+                      <td className="px-3 py-1.5 font-mono text-muted-foreground">{item.index + 1}</td>
                       {isVisionModel && (
-                        <td className="px-3 py-1.5 font-mono text-stone-700">{item.filename || "image"}</td>
+                        <td className="px-3 py-1.5 font-mono text-foreground">{item.filename || "image"}</td>
                       )}
-                      <td className="px-3 py-1.5 font-mono font-semibold text-stone-900">
+                      <td className="px-3 py-1.5 font-mono font-semibold text-foreground">
                         {String(item.prediction)}
                       </td>
-                      <td className="px-3 py-1.5 font-mono text-right text-stone-700">
+                      <td className="px-3 py-1.5 font-mono text-right text-foreground">
                         {item.probability !== undefined && item.probability !== null
                           ? `${(item.probability * 100).toFixed(1)}%`
                           : "—"}
                       </td>
                       {isVisionModel && (
-                        <td className="px-3 py-1.5 font-mono text-right text-stone-600">
+                        <td className="px-3 py-1.5 font-mono text-right text-muted-foreground">
                           {item.boxes ? `${item.boxes.length} box(es)` : "—"}
                         </td>
                       )}
-                      <td className="px-3 py-1.5 font-mono text-right text-[10px] text-stone-400">
+                      <td className="px-3 py-1.5 font-mono text-right text-[10px] text-muted-foreground">
                         {item.prediction_id.slice(0, 8)}
                       </td>
                     </tr>
@@ -517,10 +517,10 @@ export function BatchShadowWorkbench({
           <div className="flex items-center gap-2">
             <Split className="w-4 h-4 text-amber-600" />
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-800">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
                 Shadow Champion vs Challenger Compare
               </h3>
-              <p className="text-[11px] text-stone-500">
+              <p className="text-[11px] text-muted-foreground">
                 Replay identical requests side-by-side against Production and Staging endpoints to verify output parity and latency before promotion.
               </p>
             </div>
@@ -529,7 +529,7 @@ export function BatchShadowWorkbench({
           <button
             onClick={handleRunShadowCompare}
             disabled={runningShadow}
-            className="text-xs px-3.5 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+            className="text-xs px-3.5 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
           >
             {runningShadow ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
             {runningShadow ? "Shadow Running…" : "Run Shadow Compare"}
@@ -591,7 +591,7 @@ export function BatchShadowWorkbench({
 
         {isVisionModel ? (
           <div className="flex items-center gap-4">
-            <label className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-50 cursor-pointer inline-flex items-center gap-1.5">
+            <label className="text-xs px-3 py-1.5 border border-border rounded hover:bg-muted cursor-pointer inline-flex items-center gap-1.5">
               <ImageIcon className="w-3.5 h-3.5" />
               {shadowFile ? shadowFile.name : "Select Image for Shadow Test"}
               <input
@@ -611,20 +611,20 @@ export function BatchShadowWorkbench({
               <img
                 src={shadowPreviewUrl}
                 alt="Shadow target"
-                className="w-16 h-16 object-contain rounded border border-stone-200 bg-stone-50"
+                className="w-16 h-16 object-contain rounded border border-border bg-muted"
               />
             )}
           </div>
         ) : (
           <div className="space-y-1.5">
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+            <label className="text-[10px] text-muted-foreground uppercase tracking-wider">
               Shared Feature Payload (JSON)
             </label>
             <textarea
               value={shadowJsonText}
               onChange={e => setShadowJsonText(e.target.value)}
               rows={6}
-              className="w-full text-xs font-mono p-3 border border-stone-300 rounded bg-stone-50"
+              className="w-full text-xs font-mono p-3 border border-border rounded bg-muted"
             />
           </div>
         )}
@@ -635,7 +635,7 @@ export function BatchShadowWorkbench({
           <div className={cn(
             "p-3 rounded border flex flex-wrap items-center justify-between gap-2 text-xs",
             sameDeploymentSelected
-              ? "bg-stone-50 border-stone-200 text-stone-700"
+              ? "bg-muted border-border text-foreground"
               : agree
               ? "bg-emerald-50 border-emerald-200 text-emerald-900"
               : "bg-amber-50 border-amber-200 text-amber-900"
@@ -676,8 +676,8 @@ export function BatchShadowWorkbench({
             ].map(card => (
               <div key={card.role} className={cn("p-3 rounded border space-y-2", card.accent)}>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-stone-800">{card.role}</span>
-                  <span className="font-mono text-[11px] text-stone-500">
+                  <span className="font-semibold text-foreground">{card.role}</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
                     {card.data.target.version} · {card.data.target.modelName}
                   </span>
                 </div>
@@ -686,22 +686,22 @@ export function BatchShadowWorkbench({
                 ) : (
                   <div className="flex items-baseline justify-between">
                     <div>
-                      <span className="text-[10px] uppercase tracking-wider text-stone-400 block">
+                      <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
                         Prediction
                       </span>
-                      <span className="text-xl font-mono font-bold text-stone-900">
+                      <span className="text-xl font-mono font-bold text-foreground">
                         {card.data.prediction}
                       </span>
                     </div>
                     <div className="text-right font-mono text-xs space-y-0.5">
                       {card.data.probability !== null && (
-                        <div className="text-stone-700">
+                        <div className="text-foreground">
                           Conf: {(card.data.probability * 100).toFixed(1)}%
                         </div>
                       )}
-                      <div className="text-stone-500">{card.data.latencyMs.toFixed(2)} ms</div>
+                      <div className="text-muted-foreground">{card.data.latencyMs.toFixed(2)} ms</div>
                       {card.data.boxesCount !== undefined && (
-                        <div className="text-stone-500">{card.data.boxesCount} detections</div>
+                        <div className="text-muted-foreground">{card.data.boxesCount} detections</div>
                       )}
                     </div>
                   </div>

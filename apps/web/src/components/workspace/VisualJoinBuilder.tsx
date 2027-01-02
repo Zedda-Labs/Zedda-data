@@ -1,5 +1,7 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ReactFlow,
@@ -20,7 +22,7 @@ import * as api from "@/lib/api";
 import type { DataSource } from "@/lib/types";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
 import {
-  Database, GitMerge, Play, Sparkles, Loader2, Plus, Trash2, CheckCircle2, Plug,
+  Database, GitMerge, Play, Code2, Loader2, Plus, Trash2, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -39,33 +41,33 @@ interface TableNodeData extends Record<string, unknown> {
 function TableNodeCard({ data }: NodeProps<Node<TableNodeData>>) {
   const isExternal = data.sourceType === "connection";
   return (
-    <div className={`bg-white border-2 ${isExternal ? "border-emerald-300" : "border-indigo-200"} rounded-lg shadow-sm min-w-[200px] max-w-[240px] text-xs`}>
-      <Handle type="target" position={Position.Left} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-indigo-500"}`} />
-      <div className={`${isExternal ? "bg-emerald-50 border-emerald-100" : "bg-indigo-50 border-indigo-100"} px-3 py-1.5 border-b flex items-center justify-between gap-2 rounded-t-md`}>
-        <span className={`font-semibold truncate flex items-center gap-1 ${isExternal ? "text-emerald-950" : "text-indigo-950"}`}>
-          {isExternal ? <Plug className="w-3 h-3 text-emerald-600 shrink-0" /> : <Database className="w-3 h-3 text-indigo-600 shrink-0" />}
+    <div className={`bg-white border-2 ${isExternal ? "border-emerald-300" : "border-primary/40"} rounded-lg shadow-sm min-w-[200px] max-w-[240px] text-xs`}>
+      <Handle type="target" position={Position.Left} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-primary"}`} />
+      <div className={`${isExternal ? "bg-emerald-50 border-emerald-200" : "bg-accent border-primary/20"} px-3 py-1.5 border-b flex items-center justify-between gap-2 rounded-t-md`}>
+        <span className={`font-semibold truncate flex items-center gap-1 ${isExternal ? "text-emerald-950" : "text-foreground"}`}>
+          {isExternal ? <Plug className="w-3 h-3 text-emerald-600 shrink-0" /> : <Database className="w-3 h-3 text-primary shrink-0" />}
           {data.label}
         </span>
-        <span className={`font-mono text-[10px] px-1.5 py-0.5 bg-white border rounded shrink-0 ${isExternal ? "border-emerald-200 text-emerald-700" : "border-indigo-200 text-indigo-700"}`}>
+        <span className={`font-mono text-[10px] px-1.5 py-0.5 bg-white border rounded shrink-0 ${isExternal ? "border-emerald-200 text-emerald-700" : "border-primary/40 text-primary"}`}>
           {data.alias}
         </span>
       </div>
       <div className="p-2.5 space-y-1">
-        <div className="text-[10px] text-stone-400 font-mono">
+        <div className="text-[10px] text-muted-foreground font-mono">
           {isExternal ? `${data.connectorType || "db"} · live ATTACH` : `${data.rowCount} rows`} · {data.columns.length} cols
         </div>
         <div className="flex flex-wrap gap-1 max-h-16 overflow-hidden">
           {data.columns.slice(0, 6).map(col => (
-            <span key={col} className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-700 rounded font-mono">
+            <span key={col} className="text-[10px] px-1.5 py-0.5 bg-muted text-foreground rounded font-mono">
               {col}
             </span>
           ))}
           {data.columns.length > 6 && (
-            <span className="text-[10px] text-stone-400">+{data.columns.length - 6}</span>
+            <span className="text-[10px] text-muted-foreground">+{data.columns.length - 6}</span>
           )}
         </div>
       </div>
-      <Handle type="source" position={Position.Right} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-indigo-500"}`} />
+      <Handle type="source" position={Position.Right} className={`w-2.5 h-2.5 ${isExternal ? "bg-emerald-600" : "bg-primary"}`} />
     </div>
   );
 }
@@ -293,19 +295,16 @@ export function VisualJoinBuilder({
   );
 
   const updateEdgeSpec = (id: string, patch: Partial<JoinSpec>) => {
-    setJoinSpecs(prev =>
-      prev.map(spec => {
-        if (spec.id !== id) return spec;
-        const next = { ...spec, ...patch };
-        setEdges(eds =>
-          eds.map(e =>
-            e.id === id
-              ? { ...e, label: `${next.joinType.toUpperCase()}: ${next.leftKey} = ${next.rightKey}` }
-              : e
-          )
-        );
-        return next;
-      })
+    const current = joinSpecs.find(spec => spec.id === id);
+    if (!current) return;
+    const next = { ...current, ...patch };
+    setJoinSpecs(prev => prev.map(spec => (spec.id === id ? next : spec)));
+    setEdges(eds =>
+      eds.map(e =>
+        e.id === id
+          ? { ...e, label: `${next.joinType.toUpperCase()}: ${next.leftKey} = ${next.rightKey}` }
+          : e
+      )
     );
   };
 
@@ -391,13 +390,13 @@ export function VisualJoinBuilder({
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <p className="text-[11px] text-slate-500">
+        <p className="text-[11px] text-muted-foreground">
           Drag tables and connect handles to define joins. Everything compiles safely via <code className="font-mono">sqlglot</code> AST inspection before DuckDB executes.
         </p>
         <button
           type="button"
           onClick={handleSyncTables}
-          className="text-[11px] px-2.5 py-1 border border-slate-300 rounded hover:bg-slate-50 text-slate-700"
+          className="text-[11px] px-2.5 py-1 border border-border rounded hover:bg-muted text-foreground"
         >
           Sync Canvas Tables ({datasets.length})
         </button>
@@ -447,12 +446,16 @@ export function VisualJoinBuilder({
       )}
 
       {/* React Flow Drag-and-Drop Canvas */}
-      <div className="h-[290px] w-full border border-slate-200 rounded-md overflow-hidden bg-slate-50">
+      <div className="h-[290px] w-full border border-border rounded-md overflow-hidden bg-muted">
         <ReactFlow
           nodes={syncedNodes}
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onEdgesDelete={(deleted) => {
+            const ids = new Set(deleted.map(d => d.id));
+            setJoinSpecs(prev => prev.filter(spec => !ids.has(spec.id)));
+          }}
           onConnect={onConnect}
           nodeTypes={NODE_TYPES}
           fitView
@@ -465,19 +468,19 @@ export function VisualJoinBuilder({
       {/* Join Edge Configurator */}
       {joinSpecs.length > 0 && (
         <div className="space-y-2">
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Configured Join Edges</p>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Configured Join Edges</p>
           {joinSpecs.map(spec => {
             const leftNode = syncedNodes.find(n => n.id === spec.leftAlias);
             const rightNode = syncedNodes.find(n => n.id === spec.rightAlias);
             const lCols = leftNode?.data.columns || [];
             const rCols = rightNode?.data.columns || [];
             return (
-              <div key={spec.id} className="grid grid-cols-1 md:grid-cols-6 gap-2 items-center p-2 border border-slate-200 rounded bg-white text-xs">
-                <span className="font-mono font-semibold text-indigo-700">{spec.leftAlias} → {spec.rightAlias}</span>
+              <div key={spec.id} className="grid grid-cols-1 md:grid-cols-6 gap-2 items-center p-2 border border-border rounded bg-white text-xs">
+                <span className="font-mono font-semibold text-primary">{spec.leftAlias} → {spec.rightAlias}</span>
                 <select
                   value={spec.joinType}
                   onChange={e => updateEdgeSpec(spec.id, { joinType: e.target.value as JoinSpec["joinType"] })}
-                  className="px-2 py-1 border border-slate-300 rounded uppercase bg-white"
+                  className="px-2 py-1 border border-border rounded uppercase bg-white"
                 >
                   <option value="inner">INNER</option>
                   <option value="left">LEFT</option>
@@ -487,14 +490,14 @@ export function VisualJoinBuilder({
                 <select
                   value={spec.leftKey}
                   onChange={e => updateEdgeSpec(spec.id, { leftKey: e.target.value })}
-                  className="px-2 py-1 border border-slate-300 rounded font-mono bg-white md:col-span-2"
+                  className="px-2 py-1 border border-border rounded font-mono bg-white md:col-span-2"
                 >
                   {lCols.map(c => <option key={c} value={c}>{spec.leftAlias}.{c}</option>)}
                 </select>
                 <select
                   value={spec.rightKey}
                   onChange={e => updateEdgeSpec(spec.id, { rightKey: e.target.value })}
-                  className="px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                  className="px-2 py-1 border border-border rounded font-mono bg-white"
                 >
                   {rCols.map(c => <option key={c} value={c}>{spec.rightAlias}.{c}</option>)}
                 </select>
@@ -504,7 +507,7 @@ export function VisualJoinBuilder({
                     setJoinSpecs(prev => prev.filter(x => x.id !== spec.id));
                     setEdges(eds => eds.filter(e => e.id !== spec.id));
                   }}
-                  className="text-slate-400 hover:text-red-600 justify-self-end p-1"
+                  className="text-muted-foreground hover:text-red-600 justify-self-end p-1"
                   aria-label="Remove join edge"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -516,10 +519,10 @@ export function VisualJoinBuilder({
       )}
 
       {/* Low-Code Computed SQL Column */}
-      <div className="border border-slate-200 rounded-md p-3 space-y-2 bg-slate-50/70">
+      <div className="border border-border rounded-md p-3 space-y-2 bg-muted">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-600 flex items-center gap-1">
-            <Sparkles className="w-3 h-3 text-indigo-600" /> Optional Computed SQL Columns (AST Whitelisted)
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+            <Code2 className="w-3 h-3 text-primary" /> Optional Computed SQL Columns (AST Whitelisted)
           </span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
@@ -528,14 +531,14 @@ export function VisualJoinBuilder({
             value={newCompName}
             onChange={e => setNewCompName(e.target.value)}
             placeholder="column_name"
-            className="text-xs px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+            className="text-xs px-2 py-1.5 border border-border rounded bg-white font-mono"
           />
           <input
             type="text"
             value={newCompExpr}
             onChange={e => setNewCompExpr(e.target.value)}
             placeholder="e.g. ROUND(t1.monthly_charges / NULLIF(t1.tenure, 0), 2)"
-            className="md:col-span-2 text-xs px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+            className="md:col-span-2 text-xs px-2 py-1.5 border border-border rounded bg-white font-mono"
           />
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -545,17 +548,17 @@ export function VisualJoinBuilder({
               if (!newCompName.trim() || !newCompExpr.trim()) return;
               setComputedCols(prev => [...prev, { name: newCompName.trim(), expression: newCompExpr.trim() }]);
             }}
-            className="text-[11px] px-2.5 py-1 border border-slate-300 bg-white rounded hover:bg-slate-100 flex items-center gap-1"
+            className="text-[11px] px-2.5 py-1 border border-border bg-white rounded hover:bg-muted flex items-center gap-1"
           >
             <Plus className="w-3 h-3" /> Add Computed Column
           </button>
           {computedCols.map((cc, idx) => (
-            <span key={`${cc.name}-${idx}`} className="text-[11px] px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-mono flex items-center gap-1.5">
+            <span key={`${cc.name}-${idx}`} className="text-[11px] px-2 py-0.5 rounded bg-accent border border-primary/40 text-primary font-mono flex items-center gap-1.5">
               {cc.name} = {cc.expression}
               <button
                 type="button"
                 onClick={() => setComputedCols(prev => prev.filter((_, i) => i !== idx))}
-                className="text-indigo-500 hover:text-indigo-900"
+                className="text-primary hover:text-primary"
               >
                 ×
               </button>
@@ -566,7 +569,7 @@ export function VisualJoinBuilder({
 
       {/* Live Compiled SQL in Monaco + Action Bar */}
       <div className="space-y-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           Compiled DuckDB SQL (Read-Only Verified Output)
         </span>
         <LowCodeEditor value={compiledSql} language="sql" height={110} readOnly />
@@ -578,13 +581,13 @@ export function VisualJoinBuilder({
           value={outputName}
           onChange={e => setOutputName(e.target.value)}
           placeholder="Joined dataset name (optional)"
-          className="text-xs px-2.5 py-1.5 border border-slate-300 rounded bg-white flex-1 min-w-[200px]"
+          className="text-xs px-2.5 py-1.5 border border-border rounded bg-white flex-1 min-w-[200px]"
         />
         <button
           type="button"
           onClick={() => handleExecute(true)}
           disabled={running || syncedNodes.length < 1}
-          className="text-xs px-3 py-1.5 border border-indigo-300 bg-indigo-50 text-indigo-800 rounded hover:bg-indigo-100 flex items-center gap-1.5 disabled:opacity-50"
+          className="text-xs px-3 py-1.5 border border-primary/40 bg-accent text-primary rounded hover:bg-accent flex items-center gap-1.5 disabled:opacity-50"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
           Preview SQL (10 Rows)
@@ -593,7 +596,7 @@ export function VisualJoinBuilder({
           type="button"
           onClick={() => handleExecute(false)}
           disabled={running || syncedNodes.length < 1}
-          className="text-xs px-3.5 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center gap-1.5 disabled:opacity-50"
+          className="text-xs px-3.5 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
         >
           {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
           Materialize Dataset
@@ -602,7 +605,7 @@ export function VisualJoinBuilder({
 
       {fedMeta?.executionModes && (
         <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="text-stone-500 font-medium">DuckDB Federation Modes ({fedMeta.latencyMs ?? 0}ms):</span>
+          <span className="text-muted-foreground font-medium">DuckDB Federation Modes ({fedMeta.latencyMs ?? 0}ms):</span>
           {Object.entries(fedMeta.executionModes).map(([al, mode]) => (
             <span key={al} className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono">
               {al}: {mode}
@@ -612,32 +615,7 @@ export function VisualJoinBuilder({
       )}
 
       {previewRows && (
-        <div className="border border-slate-200 rounded overflow-x-auto">
-          <div className="bg-slate-50 px-3 py-1.5 border-b border-slate-200 text-[11px] font-medium flex items-center gap-1.5 text-emerald-700">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Dry-Run Preview ({previewRows.rows.length} rows shown · {previewRows.columns.length} columns)
-          </div>
-          <table className="w-full text-[11px] font-mono">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
-              <tr>
-                {previewRows.columns.map(c => (
-                  <th key={c} className="text-left px-2.5 py-1.5 whitespace-nowrap">{c}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {previewRows.rows.map((r, i) => (
-                <tr key={i} className="hover:bg-slate-50">
-                  {previewRows.columns.map(c => (
-                    <td key={c} className="px-2.5 py-1 whitespace-nowrap text-slate-700">
-                      {r[c] === null || r[c] === undefined ? "null" : String(r[c])}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataGrid title="Dry-run preview" columns={previewRows.columns} rows={previewRows.rows} />
       )}
     </div>
   );

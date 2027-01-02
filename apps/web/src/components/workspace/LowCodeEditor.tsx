@@ -15,7 +15,7 @@ const MonacoEditor = dynamic(
   {
     ssr: false,
     loading: () => (
-      <div className="w-full h-full min-h-[140px] rounded border border-stone-200 bg-stone-900/95 text-stone-400 text-xs font-mono p-3 flex items-center">
+      <div className="w-full h-full min-h-[140px] rounded border border-border bg-muted text-muted-foreground text-xs font-mono p-3 flex items-center">
         Loading Low-Code Editor…
       </div>
     ),
@@ -42,7 +42,7 @@ export function LowCodeEditor({
   language = "sql",
   height = 180,
   readOnly = false,
-  theme = "vs-dark",
+  theme = "vs",
 }: LowCodeEditorProps) {
   const isOfflineConfigured =
     process.env.NEXT_PUBLIC_MONACO_OFFLINE === "1" ||
@@ -67,7 +67,7 @@ export function LowCodeEditor({
 
   if (useFallback) {
     return (
-      <div className="border border-stone-300 rounded-md overflow-hidden">
+      <div className="border border-border rounded-md overflow-hidden">
         <textarea
           aria-label={`Low-code ${language} editor`}
           value={value}
@@ -79,8 +79,8 @@ export function LowCodeEditor({
           style={{ height: heightStyle }}
           className={`w-full font-mono text-xs p-3 resize-y focus:outline-none ${
             theme === "vs-dark"
-              ? "bg-stone-900 text-stone-100"
-              : "bg-white text-stone-900"
+              ? "bg-foreground text-background"
+              : "bg-card text-foreground"
           }`}
         />
       </div>
@@ -88,7 +88,7 @@ export function LowCodeEditor({
   }
 
   return (
-    <div className="border border-stone-300 rounded-md overflow-hidden">
+    <div className="border border-border rounded-md overflow-hidden">
       <MonacoEditor
         height={height}
         language={language}

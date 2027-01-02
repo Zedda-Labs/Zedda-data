@@ -1,9 +1,11 @@
 "use client";
 
+import { DataGrid } from "@/components/ui/data-grid";
+
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
-import { Loader2, ScanLine, Table2, AlertTriangle, CheckCircle2, FileText } from "lucide-react";
+import { Loader2, ScanLine, Table2, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import type { SuggestedTypeConversion } from "@/lib/types";
@@ -32,7 +34,7 @@ export function ProfileStage() {
     setProfileError(null);
     setIsProfiling(true);
     try {
-      await runProfile(force ? { force: true } : undefined);
+      await runProfile({ force: Boolean(force), stayOnStage: true });
     } catch (e: any) {
       setProfileError(e?.message || "Failed to profile dataset.");
     } finally {
@@ -63,7 +65,7 @@ export function ProfileStage() {
   }, [projectId, projectSource, projectProfile, datasetId, triggerProfile]);
 
   if (!project || !project.source) {
-    return <div className="text-sm text-stone-500">No dataset uploaded.</div>;
+    return <div className="text-sm text-muted-foreground">No dataset uploaded.</div>;
   }
 
   // Show error + retry if profiling failed; otherwise spinner while running
@@ -79,16 +81,16 @@ export function ProfileStage() {
               type="button"
               onClick={() => void triggerProfile(true)}
               disabled={isProfiling}
-              className="text-xs px-3.5 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
+              className="text-xs px-3.5 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50"
             >
               Retry Profiling
             </button>
           </div>
         ) : (
           <div className="text-center space-y-3">
-            <Loader2 className="w-8 h-8 mx-auto text-stone-400 animate-spin" />
-            <h2 className="text-lg font-semibold">Profiling your dataset…</h2>
-            <p className="text-sm text-stone-500">AutoSage is analyzing schema, types, quality, and detecting target candidates.</p>
+            <Loader2 className="w-8 h-8 mx-auto text-muted-foreground animate-spin" />
+            <h2 className="workspace-title">Profiling your dataset…</h2>
+            <p className="text-sm text-muted-foreground">AutoSage is analyzing schema, types, quality, and detecting target candidates.</p>
           </div>
         )}
       </div>
@@ -102,28 +104,43 @@ export function ProfileStage() {
       {/* Quality banner */}
       <QualityBanner profile={profile} />
 
-      {/* Overview stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatCard label="Rows" value={profile.rowCount.toLocaleString()} />
-        <StatCard label="Columns" value={profile.colCount.toString()} />
-        <StatCard label="Completeness" value={`${(profile.overallCompleteness * 100).toFixed(1)}%`} />
-        <StatCard label="Memory" value={formatBytes(profile.memoryBytes)} />
-      </div>
-
-      {/* Issue cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <IssueCard label="Missing cells" value={profile.totalNullCells} severity={profile.totalNullCells > 0 ? "warning" : "ok"} />
-        <IssueCard label="Duplicate rows" value={profile.duplicateRowCount} severity={profile.duplicateRowCount > 0 ? "warning" : "ok"} />
-        <IssueCard label="Duplicate cols" value={profile.duplicateColumnCount} severity={profile.duplicateColumnCount > 0 ? "warning" : "ok"} />
-        <IssueCard label="Constant cols" value={profile.columns.filter(c => c.isConstant).length} severity={profile.columns.filter(c => c.isConstant).length > 0 ? "warning" : "ok"} />
-      </div>
-
-      {/* Detection */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <DetectionCard label="Target Column" value={profile.detectedTargetColumn || "Not detected"} />
-        <DetectionCard label="Problem Type" value={profile.detectedProblemType || "Unknown"} />
-        <DetectionCard label="Primary Key" value={profile.detectedPrimaryKey || "None"} />
-      </div>
+      {/* Consolidated shape & integrity strip */}
+      <section aria-label="Dataset summary metrics" className="bi-card overflow-hidden">
+        <dl className="grid grid-cols-2 divide-y divide-border sm:grid-cols-4 sm:divide-x xl:grid-cols-8 xl:divide-y-0">
+          {[
+            { label: "Rows", value: profile.rowCount.toLocaleString(), warn: false },
+            { label: "Columns", value: profile.colCount.toString(), warn: false },
+            { label: "Completeness", value: `${(profile.overallCompleteness * 100).toFixed(1)}%`, warn: false },
+            { label: "Memory", value: formatBytes(profile.memoryBytes), warn: false },
+            { label: "Missing cells", value: profile.totalNullCells.toLocaleString(), warn: profile.totalNullCells > 0 },
+            { label: "Dup. rows", value: profile.duplicateRowCount.toLocaleString(), warn: profile.duplicateRowCount > 0 },
+            { label: "Dup. cols", value: profile.duplicateColumnCount.toLocaleString(), warn: profile.duplicateColumnCount > 0 },
+            {
+              label: "Constant cols",
+              value: profile.columns.filter(c => c.isConstant).length.toLocaleString(),
+              warn: profile.columns.some(c => c.isConstant),
+            },
+          ].map(item => (
+            <div key={item.label} className={cn("px-3.5 py-3", item.warn && "bg-amber-50/40")}>
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{item.label}</dt>
+              <dd className={cn("mt-1 font-mono text-base font-semibold tabular-nums", item.warn ? "text-amber-700" : "text-foreground")}>
+                {item.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+          <span>
+            Target: <strong className="font-mono text-foreground">{profile.detectedTargetColumn || "Not detected"}</strong>
+          </span>
+          <span>
+            Problem: <strong className="font-mono text-foreground">{profile.detectedProblemType || "Unknown"}</strong>
+          </span>
+          <span>
+            Primary Key: <strong className="font-mono text-foreground">{profile.detectedPrimaryKey || "None"}</strong>
+          </span>
+        </div>
+      </section>
 
       {/* Suggested type conversions requiring explicit user approval (F1-F3) */}
       {profile.suggestedTypeConversions && profile.suggestedTypeConversions.length > 0 && (
@@ -140,15 +157,15 @@ export function ProfileStage() {
       )}
 
       {/* Column profiles */}
-      <div className="border border-stone-200 rounded-md overflow-hidden">
-        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-          <Table2 className="w-4 h-4 text-stone-500" />
+      <div className="border border-border rounded-md overflow-hidden">
+        <div className="bg-muted px-4 py-2 border-b border-border flex items-center gap-2">
+          <Table2 className="w-4 h-4 text-muted-foreground" />
           <span className="text-xs font-medium">Column Profiles ({profile.columns.length})</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-b border-stone-200 text-stone-500 text-left">
+              <tr className="border-b border-border text-muted-foreground text-left">
                 <th className="px-3 py-2 font-medium">Column</th>
                 <th className="px-3 py-2 font-medium">Type</th>
                 <th className="px-3 py-2 font-medium">Role</th>
@@ -158,10 +175,10 @@ export function ProfileStage() {
                 <th className="px-3 py-2 font-medium">Issues</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-stone-100">
+            <tbody className="divide-y divide-border">
               {profile.columns.map(c => (
-                <tr key={c.name} className="hover:bg-stone-50">
-                  <td className="px-3 py-2 font-mono text-stone-900">{c.name}</td>
+                <tr key={c.name} className="hover:bg-muted">
+                  <td className="px-3 py-2 font-mono text-foreground">{c.name}</td>
                   <td className="px-3 py-2">
                     <TypeBadge type={c.type} />
                   </td>
@@ -172,22 +189,22 @@ export function ProfileStage() {
                   <td className="px-3 py-2 text-right font-mono">{c.uniqueCount.toLocaleString()}</td>
                   <td className="px-3 py-2 max-w-xs">
                     {c.type === "integer" || c.type === "float" ? (
-                      <div className="text-[10px] text-stone-500 space-y-0.5">
+                      <div className="text-[13px] text-muted-foreground space-y-0.5">
                         <div>min: {c.min?.toFixed?.(2) ?? c.min}</div>
                         <div>max: {c.max?.toFixed?.(2) ?? c.max}</div>
                         <div>mean: {c.mean?.toFixed?.(2) ?? c.mean}</div>
                       </div>
                     ) : c.type === "categorical" && c.topValues ? (
-                      <div className="text-[10px] text-stone-500 truncate">
+                      <div className="text-[13px] text-muted-foreground truncate">
                         {c.topValues.slice(0, 3).map(v => v.value).join(" · ")}
                       </div>
                     ) : c.type === "datetime" ? (
-                      <div className="text-[10px] text-stone-500">
+                      <div className="text-[13px] text-muted-foreground">
                         <div>min: {c.minDate}</div>
                         <div>max: {c.maxDate}</div>
                       </div>
                     ) : (
-                      <div className="text-[10px] text-stone-500 truncate">
+                      <div className="text-[13px] text-muted-foreground truncate">
                         {c.sample.slice(0, 3).map(v => String(v)).join(", ")}
                       </div>
                     )}
@@ -198,7 +215,7 @@ export function ProfileStage() {
                     ) : (
                       <div className="flex flex-col gap-0.5">
                         {c.issues.map((iss, i) => (
-                          <span key={i} className="text-[10px] text-amber-600 flex items-center gap-0.5">
+                          <span key={i} className="text-[13px] text-amber-600 flex items-center gap-0.5">
                             <AlertTriangle className="w-2.5 h-2.5" />
                             {iss}
                           </span>
@@ -215,38 +232,11 @@ export function ProfileStage() {
 
       {/* Data preview */}
       {loadingPreview ? (
-        <div className="text-xs text-stone-400 flex items-center gap-2">
+        <div className="text-xs text-muted-foreground flex items-center gap-2">
           <Loader2 className="w-3 h-3 animate-spin" /> Loading data preview…
         </div>
-      ) : preview && preview.rows.length > 0 ? (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
-          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-stone-500" />
-            <span className="text-xs font-medium">Raw Data Preview (first {preview.rows.length} rows)</span>
-          </div>
-          <div className="overflow-x-auto max-h-96 overflow-y-auto">
-            <table className="w-full text-xs">
-              <thead className="sticky top-0 bg-stone-50">
-                <tr className="border-b border-stone-200 text-stone-500 text-left">
-                  {preview.columns.map(c => (
-                    <th key={c} className="px-3 py-1.5 font-medium whitespace-nowrap">{c}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100">
-                {preview.rows.map((row, i) => (
-                  <tr key={i} className="hover:bg-stone-50">
-                    {preview.columns.map(c => (
-                      <td key={c} className="px-3 py-1.5 font-mono text-stone-700 whitespace-nowrap max-w-[200px] truncate">
-                        {row[c] === null || row[c] === undefined ? <span className="text-stone-300">null</span> : String(row[c])}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+      ) : preview ? (
+        <DataGrid key={datasetId} title="Raw data preview" columns={preview.columns} rows={preview.rows} />
       ) : null}
     </div>
   );
@@ -306,10 +296,10 @@ function TypeConversionApprovalPanel({
     <div className="border border-amber-200 bg-amber-50/40 rounded-md p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold text-stone-900">
+          <h3 className="workspace-heading text-foreground">
             Suggested Type Conversions (Approval Required)
           </h3>
-          <p className="text-[11px] text-stone-600 mt-0.5">
+          <p className="text-[13px] text-muted-foreground mt-0.5">
             Raw values stay as text until you approve conversions. Ambiguous dates and invalid numeric values are never silently altered.
           </p>
         </div>
@@ -317,7 +307,7 @@ function TypeConversionApprovalPanel({
           type="button"
           onClick={() => void handleSubmit()}
           disabled={chosenCols.length === 0 || missingAmbiguousDateFormat || submitting}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
+          className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50"
         >
           {submitting ? "Converting…" : `Approve & Convert (${chosenCols.length})`}
         </button>
@@ -339,14 +329,14 @@ function TypeConversionApprovalPanel({
             : ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "iso_and_dmy", "iso_and_mdy"];
 
           return (
-            <div key={s.column} className="bg-white border border-stone-200 rounded p-3 flex flex-wrap items-center gap-3 text-xs">
+            <div key={s.column} className="bg-white border border-border rounded p-3 flex flex-wrap items-center gap-3 text-xs">
               <label className="flex items-center gap-2 min-w-[160px] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={isChecked}
                   onChange={e => setSelectedCols(prev => ({ ...prev, [s.column]: e.target.checked }))}
                 />
-                <span className="font-mono font-medium text-stone-900">{s.column}</span>
+                <span className="font-mono font-medium text-foreground">{s.column}</span>
               </label>
 
               <select
@@ -357,7 +347,7 @@ function TypeConversionApprovalPanel({
                     [s.column]: e.target.value as SuggestedTypeConversion["suggestedType"],
                   }))
                 }
-                className="px-2 py-1 border border-stone-300 rounded text-xs"
+                className="px-2 py-1 border border-border rounded text-xs"
               >
                 <option value="integer">integer</option>
                 <option value="float">float</option>
@@ -370,7 +360,7 @@ function TypeConversionApprovalPanel({
                 <select
                   value={chosenFormat}
                   onChange={e => setDateFormats(prev => ({ ...prev, [s.column]: e.target.value }))}
-                  className="px-2 py-1 border border-stone-300 rounded text-xs"
+                  className="px-2 py-1 border border-border rounded text-xs"
                 >
                   <option value="">Choose date format (required)...</option>
                   {formatChoices.map(fmt => (
@@ -385,10 +375,10 @@ function TypeConversionApprovalPanel({
                 </select>
               )}
 
-              <div className="flex-1 text-[11px] text-stone-500">
+              <div className="flex-1 text-[13px] text-muted-foreground">
                 <span>{s.reason}</span>
                 {s.sampleValues.length > 0 && (
-                  <span className="ml-2 font-mono text-stone-400">
+                  <span className="ml-2 font-mono text-muted-foreground">
                     [{s.sampleValues.slice(0, 3).join(", ")}]
                   </span>
                 )}
@@ -422,7 +412,7 @@ function QualityBanner({ profile }: { profile: any }) {
     <div className={cn("border rounded-md p-4 flex items-center gap-4", color)}>
       <div className="flex flex-col items-center">
         <span className="text-3xl font-bold tabular-nums">{score}</span>
-        <span className="text-[10px] uppercase tracking-wider opacity-75">/ 100</span>
+        <span className="text-[13px] uppercase tracking-wider opacity-75">/ 100</span>
       </div>
       <div>
         <p className="text-sm font-medium">Dataset Quality Score</p>
@@ -437,36 +427,6 @@ function QualityBanner({ profile }: { profile: any }) {
   );
 }
 
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="border border-stone-200 rounded-md p-3">
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
-      <p className="text-lg font-semibold tabular-nums">{value}</p>
-    </div>
-  );
-}
-
-function IssueCard({ label, value, severity }: { label: string; value: number; severity: "ok" | "warning" }) {
-  return (
-    <div className={cn(
-      "border rounded-md p-3",
-      severity === "warning" && value > 0 ? "border-amber-200 bg-amber-50/50" : "border-stone-200"
-    )}>
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
-      <p className="text-lg font-semibold tabular-nums">{value.toLocaleString()}</p>
-    </div>
-  );
-}
-
-function DetectionCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="border border-stone-200 rounded-md p-3">
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
-      <p className="text-sm font-medium font-mono mt-1">{value}</p>
-    </div>
-  );
-}
-
 function TypeBadge({ type }: { type: string }) {
   const colors: Record<string, string> = {
     integer: "bg-blue-50 text-blue-700",
@@ -474,13 +434,13 @@ function TypeBadge({ type }: { type: string }) {
     boolean: "bg-purple-50 text-purple-700",
     datetime: "bg-cyan-50 text-cyan-700",
     categorical: "bg-amber-50 text-amber-700",
-    text: "bg-stone-100 text-stone-700",
+    text: "bg-muted text-foreground",
     id: "bg-rose-50 text-rose-700",
-    constant: "bg-stone-100 text-stone-500",
-    unknown: "bg-stone-100 text-stone-500",
+    constant: "bg-muted text-muted-foreground",
+    unknown: "bg-muted text-muted-foreground",
   };
   return (
-    <span className={cn("text-[10px] px-1.5 py-0.5 rounded font-mono", colors[type] || "bg-stone-100")}>
+    <span className={cn("text-[13px] px-1.5 py-0.5 rounded font-mono", colors[type] || "bg-muted")}>
       {type}
     </span>
   );
@@ -489,14 +449,14 @@ function TypeBadge({ type }: { type: string }) {
 function RoleBadge({ role }: { role: string }) {
   const colors: Record<string, string> = {
     target_candidate: "bg-emerald-100 text-emerald-700",
-    feature: "bg-stone-100 text-stone-600",
+    feature: "bg-muted text-muted-foreground",
     id: "bg-rose-100 text-rose-700",
     datetime: "bg-cyan-100 text-cyan-700",
-    ignore: "bg-stone-100 text-stone-400",
+    ignore: "bg-muted text-muted-foreground",
     free_text: "bg-amber-100 text-amber-700",
   };
   return (
-    <span className={cn("text-[10px] px-1.5 py-0.5 rounded", colors[role] || "bg-stone-100")}>
+    <span className={cn("text-[13px] px-1.5 py-0.5 rounded", colors[role] || "bg-muted")}>
       {role}
     </span>
   );

@@ -9,7 +9,6 @@ import type {
   DatasetProfile,
   CleaningResult,
   TrainingRun,
-  ModelResult,
   ExplainabilityResult,
   DriftReport,
   AgentInsight,
@@ -667,7 +666,7 @@ export function generateTrainInsights(training: TrainingRun): Omit<AgentInsight,
 
 export function generateInterpretInsights(
   explainability: ExplainabilityResult,
-  training: TrainingRun
+  _training: TrainingRun
 ): Omit<AgentInsight, "id" | "createdAt" | "status">[] {
   const insights: Omit<AgentInsight, "id" | "createdAt" | "status">[] = [];
 
@@ -713,7 +712,6 @@ export function generateInterpretInsights(
       const fp = cm[0][1];
       const fn = cm[1][0];
       const tp = cm[1][1];
-      const total = tn + fp + fn + tp;
       if (fn > tp) {
         insights.push(
           makeInsight(

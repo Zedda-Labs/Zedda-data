@@ -21,7 +21,6 @@ import {
   RefreshCw,
   Rocket,
   ShieldCheck,
-  Sparkles,
   Workflow,
   X,
   Zap,
@@ -80,9 +79,9 @@ function getNodeVisualMeta(node: LineageNode) {
       };
     case "training_run":
       return {
-        border: "border-indigo-300",
-        headerBg: "bg-indigo-50 text-indigo-800",
-        dot: "bg-indigo-600",
+        border: "border-primary/40",
+        headerBg: "bg-accent text-primary",
+        dot: "bg-primary",
         Icon: Brain,
         badgeLabel: node.nodeType === "training_sdk" ? "sdk run" : "automl",
       };
@@ -91,7 +90,7 @@ function getNodeVisualMeta(node: LineageNode) {
         border: node.nodeType === "model_best" ? "border-amber-400" : "border-violet-200",
         headerBg: node.nodeType === "model_best" ? "bg-amber-50 text-amber-800" : "bg-violet-50 text-violet-800",
         dot: node.nodeType === "model_best" ? "bg-amber-500" : "bg-violet-500",
-        Icon: Sparkles,
+        Icon: Layers,
         badgeLabel: node.nodeType === "model_best" ? "best model" : "candidate",
       };
     case "model_version":
@@ -128,9 +127,9 @@ function getNodeVisualMeta(node: LineageNode) {
       };
     default:
       return {
-        border: "border-stone-300",
-        headerBg: "bg-stone-50 text-stone-700",
-        dot: "bg-stone-500",
+        border: "border-border",
+        headerBg: "bg-muted text-foreground",
+        dot: "bg-muted-foreground",
         Icon: Layers,
         badgeLabel: node.kind,
       };
@@ -387,26 +386,26 @@ export function LineageCanvas({
       <div className="bi-card p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-accent text-primary flex items-center justify-center">
               <GitBranch className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-stone-900">
+              <h2 className="text-sm font-semibold text-foreground">
                 Lineage & Pipeline DAG Studio — {project.name}
               </h2>
-              <p className="text-[11px] text-stone-500">
+              <p className="text-[11px] text-muted-foreground">
                 {lineage?.summary?.totalNodes ?? 0} artifacts/steps • {lineage?.summary?.totalEdges ?? 0} verified edges •{" "}
                 {lineage?.summary?.pipelineRuns ?? 0} SDK pipeline runs
               </p>
             </div>
           </div>
 
-          <div className="inline-flex rounded-md border border-stone-200 bg-stone-50 p-0.5 text-[11px]">
+          <div className="inline-flex rounded-md border border-border bg-muted p-0.5 text-[11px]">
             <button
               onClick={() => setActiveTab("graph")}
               className={cn(
                 "px-2.5 py-1 rounded font-medium transition",
-                activeTab === "graph" ? "bg-white text-stone-900 shadow-xs" : "text-stone-500 hover:text-stone-800"
+                activeTab === "graph" ? "bg-white text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               )}
             >
               Interactive DAG
@@ -415,7 +414,7 @@ export function LineageCanvas({
               onClick={() => setActiveTab("timeline")}
               className={cn(
                 "px-2.5 py-1 rounded font-medium transition",
-                activeTab === "timeline" ? "bg-white text-stone-900 shadow-xs" : "text-stone-500 hover:text-stone-800"
+                activeTab === "timeline" ? "bg-white text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               )}
             >
               Timeline & SDK Runs ({pipelines.length})
@@ -424,7 +423,7 @@ export function LineageCanvas({
               onClick={() => setActiveTab("code")}
               className={cn(
                 "px-2.5 py-1 rounded font-medium transition flex items-center gap-1",
-                activeTab === "code" ? "bg-indigo-600 text-white shadow-xs" : "text-stone-500 hover:text-stone-800"
+                activeTab === "code" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               )}
             >
               <Code2 className="w-3 h-3" />
@@ -436,7 +435,7 @@ export function LineageCanvas({
         <div className="flex items-center gap-2">
           <button
             onClick={() => setRefreshNonce(n => n + 1)}
-            className="text-xs px-2.5 py-1.5 border border-stone-200 rounded hover:bg-stone-100 flex items-center gap-1 text-stone-600"
+            className="text-xs px-2.5 py-1.5 border border-border rounded hover:bg-muted flex items-center gap-1 text-muted-foreground"
             title="Refresh lineage from Core Engine"
           >
             <RefreshCw className={cn("w-3.5 h-3.5", loading && "animate-spin")} />
@@ -450,7 +449,7 @@ export function LineageCanvas({
           {/* Canvas Card */}
           <div className={cn("bi-card overflow-hidden", selectedNode ? "lg:col-span-8" : "lg:col-span-12")}>
             {/* Canvas Filter & Zoom Header */}
-            <div className="border-b border-stone-200 px-3.5 py-2 bg-stone-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="border-b border-border px-3.5 py-2 bg-muted flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-1 flex-wrap text-[11px]">
                 {(
                   [
@@ -467,8 +466,8 @@ export function LineageCanvas({
                     className={cn(
                       "px-2 py-0.5 rounded font-medium transition",
                       filter === key
-                        ? "bg-stone-900 text-white"
-                        : "text-stone-600 hover:bg-stone-200/70"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:bg-muted"
                     )}
                   >
                     {label}
@@ -479,52 +478,52 @@ export function LineageCanvas({
               <div className="flex items-center gap-1 text-[11px]">
                 <button
                   onClick={() => setZoom(z => Math.max(0.55, Number((z - 0.15).toFixed(2))))}
-                  className="p-1 border border-stone-200 rounded bg-white hover:bg-stone-100"
+                  className="p-1 border border-border rounded bg-white hover:bg-muted"
                   title="Zoom out"
                 >
-                  <ZoomOut className="w-3.5 h-3.5 text-stone-600" />
+                  <ZoomOut className="w-3.5 h-3.5 text-muted-foreground" />
                 </button>
-                <span className="font-mono text-[10px] w-10 text-center text-stone-600">
+                <span className="font-mono text-[10px] w-10 text-center text-muted-foreground">
                   {Math.round(zoom * 100)}%
                 </span>
                 <button
                   onClick={() => setZoom(z => Math.min(1.45, Number((z + 0.15).toFixed(2))))}
-                  className="p-1 border border-stone-200 rounded bg-white hover:bg-stone-100"
+                  className="p-1 border border-border rounded bg-white hover:bg-muted"
                   title="Zoom in"
                 >
-                  <ZoomIn className="w-3.5 h-3.5 text-stone-600" />
+                  <ZoomIn className="w-3.5 h-3.5 text-muted-foreground" />
                 </button>
                 <button
                   onClick={() => setZoom(1)}
-                  className="p-1 border border-stone-200 rounded bg-white hover:bg-stone-100"
+                  className="p-1 border border-border rounded bg-white hover:bg-muted"
                   title="Reset zoom"
                 >
-                  <Maximize2 className="w-3.5 h-3.5 text-stone-600" />
+                  <Maximize2 className="w-3.5 h-3.5 text-muted-foreground" />
                 </button>
               </div>
             </div>
 
             {loading ? (
-              <div className="p-12 text-center text-xs text-stone-500 flex items-center justify-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
+              <div className="p-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-primary" />
                 <span>Building validated artifact DAG…</span>
               </div>
             ) : filteredNodes.length === 0 ? (
               <div className="p-12 text-center space-y-3">
-                <GitBranch className="w-8 h-8 text-stone-300 mx-auto" />
-                <p className="text-sm font-medium text-stone-700">No lineage nodes match this view yet</p>
-                <p className="text-xs text-stone-500 max-w-md mx-auto">
+                <GitBranch className="w-8 h-8 text-muted-foreground mx-auto" />
+                <p className="text-sm font-medium text-foreground">No lineage nodes match this view yet</p>
+                <p className="text-xs text-muted-foreground max-w-md mx-auto">
                   Upload a dataset, clean/engineer features, train AutoML/DL models, or run an `@pipeline` Python script to see every step connected automatically.
                 </p>
                 <button
                   onClick={() => onSwitchToStages("source")}
-                  className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
+                  className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90"
                 >
                   Go to Source Stage →
                 </button>
               </div>
             ) : (
-              <div className="overflow-auto bg-stone-50/40 relative max-h-[600px]">
+              <div className="overflow-auto bg-muted relative max-h-[600px]">
                 <div
                   style={{
                     width: layout.width * zoom,
@@ -636,7 +635,7 @@ export function LineageCanvas({
                           className={cn(
                             "absolute rounded-lg border bg-white text-left shadow-xs transition p-2.5 flex flex-col justify-between",
                             meta.border,
-                            isSelected && "ring-2 ring-indigo-600 shadow-md",
+                            isSelected && "ring-2 ring-primary shadow-md",
                             isDimmed ? "opacity-30" : "hover:shadow-md"
                           )}
                         >
@@ -654,18 +653,18 @@ export function LineageCanvas({
                                 </span>
                               )}
                               {durMs !== null && durMs > 0 && !isCached && (
-                                <span className="text-[9px] font-mono text-stone-400">
+                                <span className="text-[9px] font-mono text-muted-foreground">
                                   {durMs >= 1000 ? `${(durMs / 1000).toFixed(1)}s` : `${Math.round(durMs)}ms`}
                                 </span>
                               )}
                             </div>
                           </div>
 
-                          <p className="text-xs font-semibold text-stone-900 truncate" title={node.label}>
+                          <p className="text-xs font-semibold text-foreground truncate" title={node.label}>
                             {node.label}
                           </p>
 
-                          <div className="flex items-center justify-between text-[10px] font-mono text-stone-500">
+                          <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
                             <span className="flex items-center gap-1 truncate">
                               <span className={cn("w-1.5 h-1.5 rounded-full shrink-0", meta.dot)} />
                               {node.status}
@@ -685,21 +684,21 @@ export function LineageCanvas({
           {/* Slide-Over Node Inspector Drawer */}
           {selectedNode && (
             <aside className="lg:col-span-4 bi-card p-4 space-y-4">
-              <div className="flex items-start justify-between gap-2 border-b border-stone-100 pb-3">
+              <div className="flex items-start justify-between gap-2 border-b border-border pb-3">
                 <div className="min-w-0">
                   <Badge variant="outline" className="text-[10px] font-mono mb-1">
                     {selectedNode.nodeType}
                   </Badge>
-                  <h3 className="text-sm font-semibold text-stone-900 break-words">
+                  <h3 className="text-sm font-semibold text-foreground break-words">
                     {selectedNode.label}
                   </h3>
-                  <p className="text-[10px] font-mono text-stone-400 truncate mt-0.5">
+                  <p className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">
                     ID: {selectedNode.entityId}
                   </p>
                 </div>
                 <button
                   onClick={() => setSelectedNodeId(null)}
-                  className="p-1 text-stone-400 hover:text-stone-700 rounded hover:bg-stone-100"
+                  className="p-1 text-muted-foreground hover:text-foreground rounded hover:bg-muted"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -709,7 +708,7 @@ export function LineageCanvas({
               <div className="flex flex-wrap gap-2">
                 <button
                   onClick={() => onSwitchToStages(KIND_TO_STAGE[selectedNode.kind] || "source")}
-                  className="text-xs px-2.5 py-1.5 rounded bg-stone-900 text-white hover:bg-stone-800 flex items-center gap-1"
+                  className="text-xs px-2.5 py-1.5 rounded bg-primary text-primary-foreground hover:bg-primary/90 flex items-center gap-1"
                 >
                   <ExternalLink className="w-3 h-3" />
                   Open {KIND_TO_STAGE[selectedNode.kind] || "Stage"}
@@ -719,7 +718,7 @@ export function LineageCanvas({
                   <button
                     onClick={() => void handleReplayNode(selectedNode)}
                     disabled={replaying}
-                    className="text-xs px-2.5 py-1.5 rounded border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 flex items-center gap-1 disabled:opacity-50"
+                    className="text-xs px-2.5 py-1.5 rounded border border-primary/40 bg-accent text-primary hover:bg-accent flex items-center gap-1 disabled:opacity-50"
                   >
                     {replaying ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
                     Force Re-Run
@@ -729,11 +728,11 @@ export function LineageCanvas({
 
               {/* Cache Key & Telemetry */}
               {typeof selectedNode.metrics?.cacheKey === "string" && selectedNode.metrics.cacheKey && (
-                <div className="bg-stone-50 border border-stone-200 rounded p-2.5 space-y-1">
-                  <p className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                <div className="bg-muted border border-border rounded p-2.5 space-y-1">
+                  <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                     SHA-256 Content Cache Key
                   </p>
-                  <p className="text-[10px] font-mono text-stone-700 break-all">
+                  <p className="text-[10px] font-mono text-foreground break-all">
                     {selectedNode.metrics.cacheKey}
                   </p>
                 </div>
@@ -741,16 +740,16 @@ export function LineageCanvas({
 
               {/* Metrics Breakdown */}
               <div className="space-y-1.5">
-                <p className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                   Telemetry & Properties
                 </p>
-                <div className="border border-stone-200 rounded divide-y divide-stone-100 text-xs">
+                <div className="border border-border rounded divide-y divide-border text-xs">
                   {Object.entries(selectedNode.metrics || {})
                     .filter(([k]) => k !== "cacheKey")
                     .map(([k, v]) => (
                       <div key={k} className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                        <span className="text-stone-500 font-mono text-[11px]">{k}</span>
-                        <span className="font-mono text-stone-900 text-[11px] truncate max-w-[180px]" title={JSON.stringify(v)}>
+                        <span className="text-muted-foreground font-mono text-[11px]">{k}</span>
+                        <span className="font-mono text-foreground text-[11px] truncate max-w-[180px]" title={JSON.stringify(v)}>
                           {typeof v === "object" ? JSON.stringify(v) : String(v)}
                         </span>
                       </div>
@@ -763,7 +762,7 @@ export function LineageCanvas({
                 <div className="space-y-2 pt-1">
                   {upstreamNeighbors.length > 0 && (
                     <div className="space-y-1">
-                      <p className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                         Upstream Inputs ({upstreamNeighbors.length})
                       </p>
                       <div className="flex flex-wrap gap-1">
@@ -771,7 +770,7 @@ export function LineageCanvas({
                           <button
                             key={`up-${node.id}-${edge}`}
                             onClick={() => setSelectedNodeId(node.id)}
-                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 hover:bg-indigo-50 hover:text-indigo-700 text-stone-700"
+                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted hover:bg-accent hover:text-primary text-foreground"
                           >
                             {edge} ← {node.label}
                           </button>
@@ -782,7 +781,7 @@ export function LineageCanvas({
 
                   {downstreamNeighbors.length > 0 && (
                     <div className="space-y-1">
-                      <p className="text-[10px] uppercase tracking-wider text-stone-500 font-semibold">
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                         Downstream Consumers ({downstreamNeighbors.length})
                       </p>
                       <div className="flex flex-wrap gap-1">
@@ -790,7 +789,7 @@ export function LineageCanvas({
                           <button
                             key={`dn-${node.id}-${edge}`}
                             onClick={() => setSelectedNodeId(node.id)}
-                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-stone-100 hover:bg-indigo-50 hover:text-indigo-700 text-stone-700"
+                            className="text-[10px] font-mono px-2 py-0.5 rounded bg-muted hover:bg-accent hover:text-primary text-foreground"
                           >
                             {edge} → {node.label}
                           </button>
@@ -808,31 +807,31 @@ export function LineageCanvas({
       {activeTab === "timeline" && (
         <div className="space-y-4">
           <div className="bi-card p-4 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Chronological Execution Waterfall ({lineage?.timeline.length ?? 0} events)
             </h3>
             {!lineage || lineage.timeline.length === 0 ? (
-              <p className="text-xs text-stone-400">No execution events recorded yet.</p>
+              <p className="text-xs text-muted-foreground">No execution events recorded yet.</p>
             ) : (
               <div className="space-y-2">
                 {lineage.timeline.map((ev) => {
                   const pct = Math.max(4, Math.min(100, Math.round(((ev.durationMs || 5) / maxTimelineMs) * 100)));
                   return (
-                    <div key={`${ev.kind}-${ev.id}`} className="grid grid-cols-12 items-center gap-2 text-xs py-1 border-b border-stone-100 last:border-0">
-                      <div className="col-span-4 truncate font-medium text-stone-800">{ev.label}</div>
-                      <div className="col-span-2 text-[10px] font-mono text-stone-500">{ev.kind}</div>
+                    <div key={`${ev.kind}-${ev.id}`} className="grid grid-cols-12 items-center gap-2 text-xs py-1 border-b border-border last:border-0">
+                      <div className="col-span-4 truncate font-medium text-foreground">{ev.label}</div>
+                      <div className="col-span-2 text-[10px] font-mono text-muted-foreground">{ev.kind}</div>
                       <div className="col-span-4">
-                        <div className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
+                        <div className="h-2.5 bg-muted rounded-full overflow-hidden">
                           <div
                             className={cn(
                               "h-full rounded-full",
-                              ev.cacheHit ? "bg-amber-400" : "bg-indigo-500"
+                              ev.cacheHit ? "bg-amber-400" : "bg-primary"
                             )}
                             style={{ width: `${pct}%` }}
                           />
                         </div>
                       </div>
-                      <div className="col-span-2 text-right font-mono text-[10px] text-stone-600">
+                      <div className="col-span-2 text-right font-mono text-[10px] text-muted-foreground">
                         {ev.cacheHit ? "⚡ cached" : `${Math.round(ev.durationMs)}ms`}
                       </div>
                     </div>
@@ -844,34 +843,34 @@ export function LineageCanvas({
 
           {/* SDK Pipeline Runs */}
           <div className="bi-card p-4 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Python SDK @pipeline Runs ({pipelines.length})
             </h3>
             {pipelines.length === 0 ? (
-              <p className="text-xs text-stone-400">
+              <p className="text-xs text-muted-foreground">
                 No `@pipeline` runs recorded yet. Use `@pipeline` / `@step` in `packages/sdk-python` (see code tab) to push code-first DAG telemetry here.
               </p>
             ) : (
               <div className="space-y-2.5">
                 {pipelines.map((pr) => (
-                  <div key={pr.id} className="border border-stone-200 rounded-lg p-3 bg-stone-50/50 space-y-2">
+                  <div key={pr.id} className="border border-border rounded-lg p-3 bg-muted space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <div className="flex items-center gap-2">
                         <Workflow className="w-4 h-4 text-teal-600" />
-                        <span className="text-xs font-semibold text-stone-900">{pr.name}</span>
+                        <span className="text-xs font-semibold text-foreground">{pr.name}</span>
                         <Badge variant="outline" className="text-[10px] font-mono">
                           {pr.status}
                         </Badge>
                       </div>
-                      <span className="text-[11px] font-mono text-stone-500">
+                      <span className="text-[11px] font-mono text-muted-foreground">
                         {pr.steps.filter(s => s.cache_hit).length}/{pr.steps.length} cached • {Math.round(pr.duration_ms)}ms
                       </span>
                     </div>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
                       {pr.steps.map((s) => (
-                        <div key={s.id} className="bg-white border border-stone-200 rounded p-2 text-[11px]">
+                        <div key={s.id} className="bg-white border border-border rounded p-2 text-[11px]">
                           <div className="flex items-center justify-between">
-                            <span className="font-mono font-medium text-stone-800">{s.step_name}</span>
+                            <span className="font-mono font-medium text-foreground">{s.step_name}</span>
                             <span className={cn(
                               "text-[9px] font-mono px-1.5 py-0.5 rounded",
                               s.cache_hit ? "bg-amber-100 text-amber-800" : "bg-emerald-50 text-emerald-700"
@@ -880,7 +879,7 @@ export function LineageCanvas({
                             </span>
                           </div>
                           {s.cache_key && (
-                            <p className="text-[9px] font-mono text-stone-400 truncate mt-1">
+                            <p className="text-[9px] font-mono text-muted-foreground truncate mt-1">
                               sha256: {s.cache_key.slice(0, 16)}…
                             </p>
                           )}
@@ -897,40 +896,40 @@ export function LineageCanvas({
 
       {activeTab === "code" && (
         <div className="bi-card overflow-hidden">
-          <div className="border-b border-stone-200 px-4 py-2.5 bg-stone-50 flex items-center justify-between flex-wrap gap-2">
+          <div className="border-b border-border px-4 py-2.5 bg-muted flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 className="text-xs font-semibold text-stone-900">
+              <h3 className="text-xs font-semibold text-foreground">
                 Bidirectional `@pipeline` & `@step` SDK Export
               </h3>
-              <p className="text-[11px] text-stone-500">
+              <p className="text-[11px] text-muted-foreground">
                 Reproducible Python script bound to `{project.name}` with SHA-256 caching
               </p>
             </div>
             <div className="flex items-center gap-2">
               <button
                 onClick={() => void exportPythonScript()}
-                className="text-xs px-2.5 py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
+                className="text-xs px-2.5 py-1.5 border border-border bg-white rounded hover:bg-muted flex items-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" />
                 Download AutoML Script
               </button>
               <button
                 onClick={handleDownloadCode}
-                className="text-xs px-2.5 py-1.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
+                className="text-xs px-2.5 py-1.5 border border-border bg-white rounded hover:bg-muted flex items-center gap-1"
               >
                 <Download className="w-3.5 h-3.5" />
                 Download SDK `.py`
               </button>
               <button
                 onClick={() => void handleCopyCode()}
-                className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center gap-1"
+                className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 flex items-center gap-1"
               >
                 {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedCode ? "Copied" : "Copy Script"}
               </button>
             </div>
           </div>
-          <pre className="p-4 text-[11px] font-mono bg-slate-950 text-slate-100 overflow-x-auto leading-relaxed max-h-[540px]">
+          <pre className="p-4 text-[11px] font-mono bg-muted border border-border text-foreground overflow-x-auto leading-relaxed max-h-[540px]">
             <code>{sdkCode}</code>
           </pre>
         </div>

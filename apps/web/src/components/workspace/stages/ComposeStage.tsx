@@ -3,7 +3,7 @@
 import { useState, useMemo } from "react";
 import { useAutoSage } from "@/lib/store";
 import { LowCodeEditor } from "@/components/workspace/LowCodeEditor";
-import { Layers, Plus, Sparkles, X, Code2 } from "lucide-react";
+import { Layers, Plus, Wand2, X, Code2 } from "lucide-react";
 import type { FeatureStep, FeatureOp } from "@/lib/types";
 import { toast } from "sonner";
 
@@ -42,7 +42,7 @@ export function ComposeStage() {
   const [running, setRunning] = useState(false);
 
   if (!project || !project.profile) {
-    return <div className="text-sm text-stone-500">Profile the dataset first.</div>;
+    return <div className="text-sm text-muted-foreground">Profile the dataset first.</div>;
   }
 
   const profile = project.profile;
@@ -116,6 +116,7 @@ export function ComposeStage() {
     try {
       await applyFeatureSteps(steps);
       toast.success(`Applied ${steps.length} feature step(s)`);
+      setShowBuilder(false);
     } catch (e: any) {
       toast.error(`Feature engineering failed: ${e?.message || e}`);
     } finally {
@@ -127,19 +128,19 @@ export function ComposeStage() {
     <div className="space-y-6 max-w-6xl">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">Feature Engineering</h2>
-          <p className="text-sm text-stone-500 mt-0.5">Create new features to give your model more signal.</p>
+          <h2 className="workspace-title">Feature Engineering</h2>
+          <p className="text-sm text-muted-foreground mt-0.5">Create new features to give your model more signal.</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={() => setShowBuilder(s => !s)}
-            className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1.5"
+            className="text-xs px-3 py-1.5 border border-border rounded hover:bg-muted flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" /> Custom Feature
           </button>
           <button
             onClick={() => navigateStage("discover")}
-            className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
+            className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90"
           >
             Continue to Discover →
           </button>
@@ -149,6 +150,7 @@ export function ComposeStage() {
       {showBuilder && (
         <CustomFeatureBuilder
           project={project}
+          running={running}
           onCancel={() => setShowBuilder(false)}
           onApply={handleApply}
         />
@@ -156,11 +158,11 @@ export function ComposeStage() {
 
       {/* Quick suggestions */}
       <div>
-        <p className="text-xs font-medium text-stone-700 mb-2 flex items-center gap-1">
-          <Sparkles className="w-3 h-3" /> Recommended feature operations
+        <p className="text-xs font-medium text-foreground mb-2 flex items-center gap-1">
+          <Wand2 className="w-3 h-3 text-primary" /> Recommended feature operations
         </p>
         {suggestions.length === 0 ? (
-          <div className="border border-dashed border-stone-300 rounded-md p-4 text-center text-xs text-stone-400">
+          <div className="border border-border bg-card shadow-xs rounded-md p-4 text-center text-xs text-muted-foreground">
             No automatic suggestions for this dataset. Try a custom feature.
           </div>
         ) : (
@@ -170,10 +172,10 @@ export function ComposeStage() {
                 key={i}
                 onClick={() => handleApply(s.steps)}
                 disabled={running}
-                className="text-left p-3 border border-stone-200 rounded-md hover:bg-stone-50 disabled:opacity-50"
+                className="text-left p-3 border border-border rounded-md hover:bg-muted disabled:opacity-50"
               >
                 <p className="text-xs font-medium">{s.label}</p>
-                <p className="text-[11px] text-stone-500 mt-0.5">{s.steps.length} step(s) will be applied</p>
+                <p className="text-[13px] text-muted-foreground mt-0.5">{s.steps.length} step(s) will be applied</p>
               </button>
             ))}
           </div>
@@ -182,32 +184,32 @@ export function ComposeStage() {
 
       {/* Applied feature steps */}
       {project.featureSteps && project.featureSteps.length > 0 ? (
-        <div className="border border-stone-200 rounded-md">
-          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-            <Layers className="w-4 h-4 text-stone-500" />
+        <div className="border border-border rounded-md">
+          <div className="bg-muted px-4 py-2 border-b border-border flex items-center gap-2">
+            <Layers className="w-4 h-4 text-muted-foreground" />
             <span className="text-xs font-medium">Applied Feature Steps ({project.featureSteps.length})</span>
           </div>
-          <div className="divide-y divide-stone-100">
+          <div className="divide-y divide-border">
             {project.featureSteps.map((s, i) => (
               <div key={s.id} className="px-4 py-2 flex items-start gap-3">
-                <span className="text-[10px] font-mono text-stone-400 mt-0.5">{String(i + 1).padStart(2, "0")}</span>
+                <span className="text-[13px] font-mono text-muted-foreground mt-0.5">{String(i + 1).padStart(2, "0")}</span>
                 <div className="flex-1">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-medium">{OP_LABELS[s.op]}</span>
-                    <span className="text-xs font-mono text-stone-500">{s.sourceColumns.join(" → ")}</span>
-                    {s.autoGenerated && <span className="text-[9px] px-1 py-0.5 bg-stone-100 text-stone-500 rounded">auto</span>}
+                    <span className="text-xs font-mono text-muted-foreground">{s.sourceColumns.join(" → ")}</span>
+                    {s.autoGenerated && <span className="text-[9px] px-1 py-0.5 bg-muted text-muted-foreground rounded">auto</span>}
                   </div>
-                  <p className="text-[11px] text-stone-500 mt-0.5">{s.reason}</p>
+                  <p className="text-[13px] text-muted-foreground mt-0.5">{s.reason}</p>
                 </div>
               </div>
             ))}
           </div>
         </div>
       ) : (
-        <div className="border border-dashed border-stone-300 rounded-md p-6 text-center">
-          <Layers className="w-6 h-6 mx-auto text-stone-300 mb-2" />
-          <p className="text-sm text-stone-600">No feature engineering applied yet</p>
-          <p className="text-xs text-stone-400 mt-1">You can proceed to Discover without adding features — AutoSage will handle encoding during training.</p>
+        <div className="border border-border bg-card shadow-xs rounded-md p-6 text-center">
+          <Layers className="w-6 h-6 mx-auto text-muted-foreground mb-2" />
+          <p className="text-sm text-muted-foreground">No feature engineering applied yet</p>
+          <p className="text-xs text-muted-foreground mt-1">You can proceed to Discover without adding features — AutoSage will handle encoding during training.</p>
         </div>
       )}
     </div>
@@ -220,10 +222,12 @@ export function ComposeStage() {
 
 function CustomFeatureBuilder({
   project,
+  running,
   onCancel,
   onApply,
 }: {
   project: any;
+  running: boolean;
   onCancel: () => void;
   onApply: (steps: FeatureStep[]) => void;
 }) {
@@ -293,27 +297,27 @@ function CustomFeatureBuilder({
   };
 
   return (
-    <div className="border border-stone-300 rounded-md p-4 space-y-3 bg-stone-50">
+    <div className="border border-border rounded-md p-4 space-y-3 bg-muted">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium">Custom Feature Builder</span>
-        <button onClick={onCancel} className="text-stone-400 hover:text-stone-600"><X className="w-3.5 h-3.5" /></button>
+        <button onClick={onCancel} className="text-muted-foreground hover:text-muted-foreground"><X className="w-3.5 h-3.5" /></button>
       </div>
 
       <div>
-        <label className="text-[10px] text-stone-500 uppercase tracking-wider">Operation</label>
-        <select value={op} onChange={e => setOp(e.target.value as FeatureOp)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+        <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Operation</label>
+        <select value={op} onChange={e => setOp(e.target.value as FeatureOp)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5">
           {Object.entries(OP_LABELS).map(([k, v]) => (
             <option key={k} value={k}>{v}</option>
           ))}
         </select>
-        <p className="text-[10px] text-stone-500 mt-1">{OP_DESCRIPTIONS[op]}</p>
+        <p className="text-[13px] text-muted-foreground mt-1">{OP_DESCRIPTIONS[op]}</p>
       </div>
 
       {isSqlExpr ? (
         <div className="space-y-2">
           <div className="flex items-center justify-between flex-wrap gap-1.5">
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider flex items-center gap-1">
-              <Code2 className="w-3 h-3 text-indigo-600" /> SQL Formula (click columns to insert)
+            <label className="text-[13px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
+              <Code2 className="w-3 h-3 text-primary" /> SQL Formula (click columns to insert)
             </label>
             <div className="flex flex-wrap gap-1">
               {columns.slice(0, 10).map((c: any) => (
@@ -321,7 +325,7 @@ function CustomFeatureBuilder({
                   key={c.name}
                   type="button"
                   onClick={() => setSqlExpr(prev => (prev === "1.0" ? c.name : `${prev} + ${c.name}`))}
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-white border border-stone-200 font-mono text-stone-700 hover:bg-indigo-50"
+                  className="text-[13px] px-1.5 py-0.5 rounded bg-white border border-border font-mono text-foreground hover:bg-accent"
                 >
                   {c.name}
                 </button>
@@ -333,8 +337,8 @@ function CustomFeatureBuilder({
       ) : (
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Source column</label>
-            <select value={activeSrc1} onChange={e => setSrc1(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+            <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Source column</label>
+            <select value={activeSrc1} onChange={e => setSrc1(e.target.value)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5">
               {srcOptions.map((c: any) => (
                 <option key={c.name} value={c.name}>{c.name} ({c.type})</option>
               ))}
@@ -343,8 +347,8 @@ function CustomFeatureBuilder({
 
           {needsSrc2 && (
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Second column</label>
-              <select value={activeSrc2} onChange={e => setSrc2(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Second column</label>
+              <select value={activeSrc2} onChange={e => setSrc2(e.target.value)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5">
                 {numericCols.map((c: any) => (
                   <option key={c.name} value={c.name}>{c.name}</option>
                 ))}
@@ -354,22 +358,22 @@ function CustomFeatureBuilder({
 
           {op === "bin_numeric" && (
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Number of bins</label>
-              <input type="number" value={nBins} onChange={e => setNBins(parseInt(e.target.value, 10) || 5)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5" min={2} max={20} />
+              <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Number of bins</label>
+              <input type="number" value={nBins} onChange={e => setNBins(parseInt(e.target.value, 10) || 5)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5" min={2} max={20} />
             </div>
           )}
 
           {op === "polynomial" && (
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Degree</label>
-              <input type="number" value={degree} onChange={e => setDegree(parseInt(e.target.value, 10) || 2)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5" min={2} max={5} />
+              <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Degree</label>
+              <input type="number" value={degree} onChange={e => setDegree(parseInt(e.target.value, 10) || 2)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5" min={2} max={5} />
             </div>
           )}
 
           {op === "aggregate" && (
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Aggregation</label>
-              <select value={aggFunc} onChange={e => setAggFunc(e.target.value)} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5">
+              <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Aggregation</label>
+              <select value={aggFunc} onChange={e => setAggFunc(e.target.value)} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5">
                 <option value="mean">Mean</option>
                 <option value="sum">Sum</option>
                 <option value="count">Count</option>
@@ -383,16 +387,16 @@ function CustomFeatureBuilder({
       )}
 
       <div>
-        <label className="text-[10px] text-stone-500 uppercase tracking-wider">Output column name</label>
-        <input type="text" value={output} onChange={e => setOutput(e.target.value)} placeholder={isSqlExpr ? "custom_sql_feat" : `${activeSrc1}_${op}`} className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5" />
+        <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Output column name</label>
+        <input type="text" value={output} onChange={e => setOutput(e.target.value)} placeholder={isSqlExpr ? "custom_sql_feat" : `${activeSrc1}_${op}`} className="w-full text-xs px-2 py-1 border border-border rounded mt-0.5" />
       </div>
 
       <button
         onClick={() => onApply([buildStep()])}
-        disabled={isSqlExpr ? !sqlExpr.trim() : (!activeSrc1 || (needsSrc2 && !activeSrc2))}
-        className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
+        disabled={running || (isSqlExpr ? !sqlExpr.trim() : (!activeSrc1 || (needsSrc2 && !activeSrc2)))}
+        className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50"
       >
-        Apply Feature
+        {running ? "Applying…" : "Apply Feature"}
       </button>
     </div>
   );

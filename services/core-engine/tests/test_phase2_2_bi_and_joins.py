@@ -131,6 +131,23 @@ def test_bi_query_slicing_multi_table_join_and_dashboard_persistence(isolated_cl
     assert len(list_res.json()) == 1
     assert list_res.json()[0]["name"] == "Revenue Executive Board"
 
+    legacy_layout = list_res.json()[0]["layout"]
+    first_page = [{**legacy_layout["widgets"][0], "width": 8, "height": 340}]
+    pages = [
+        {"id": "overview", "name": "Overview", "widgets": first_page},
+        {"id": "details", "name": "Details", "widgets": []},
+    ]
+    updated_layout = {**legacy_layout, "widgets": first_page, "pages": pages}
+    update = client.post(
+        f"/api/v1/projects/{project_id}/dashboards",
+        json={"id": dash_id, "name": "Revenue Executive Board", "layout": updated_layout},
+    )
+    assert update.status_code == 200, update.text
+    dashboards = client.get(f"/api/v1/projects/{project_id}/dashboards").json()
+    assert len(dashboards) == 1
+    assert dashboards[0]["id"] == dash_id
+    assert dashboards[0]["layout"] == updated_layout
+
     del_res = client.delete(f"/api/v1/dashboards/{dash_id}")
     assert del_res.status_code == 200
     assert len(client.get(f"/api/v1/projects/{project_id}/dashboards").json()) == 0

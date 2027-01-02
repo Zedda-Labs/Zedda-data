@@ -320,7 +320,11 @@ def test_real_browser_ask_assistant_strips_deployment_secrets_and_history_metada
                               const txt = document.body ? (document.body.innerText || '') : '';
                               if (!txt.includes('Core Engine Online') || !txt.includes('Browser Canary Studio')) return false;
                               const mlBtn = Array.from(document.querySelectorAll('button'))
-                                .find(b => (b.textContent || '').includes('Data Intelligence'));
+                                .find(b =>
+                                  (b.textContent || '').includes('Data Intelligence') ||
+                                  (b.textContent || '').includes('Data Studio') ||
+                                  (b.getAttribute('aria-label') || '').includes('Data Intelligence')
+                                );
                               if (!mlBtn) return false;
                               mlBtn.click();
                               return true;
@@ -355,11 +359,25 @@ def test_real_browser_ask_assistant_strips_deployment_secrets_and_history_metada
                     await asyncio.sleep(0.15)
                 assert clicked_toggle, "Timed out waiting for Cortex Chat toggle button in built UI"
 
+                # Wait for dynamic CortexChat panel chunk & input field to mount
+                deadline3 = time.monotonic() + 10.0
+                chat_mounted = False
+                while time.monotonic() < deadline3:
+                    chat_mounted = bool(
+                        await cdp.eval_js(
+                            "Boolean(document.querySelector('input[aria-label=\"Ask Cortex\"], input[placeholder*=\"Ask about your dataset\"]'))"
+                        )
+                    )
+                    if chat_mounted:
+                        break
+                    await asyncio.sleep(0.15)
+                assert chat_mounted, "Timed out waiting for CortexChat input field to mount"
+
                 async def _submit_question(text: str):
                     ok = await cdp.eval_js(
                         f"""
                         (() => {{
-                          const inp = document.querySelector('input[placeholder*="Kuch bhi poochho"]');
+                          const inp = document.querySelector('input[aria-label="Ask Cortex"], input[placeholder*="Ask about your dataset"], input[placeholder*="Kuch bhi poochho"]');
                           if (!inp) return false;
                           const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
                           setter.call(inp, {json.dumps(text)});
@@ -373,7 +391,7 @@ def test_real_browser_ask_assistant_strips_deployment_secrets_and_history_metada
                     sent = await cdp.eval_js(
                         """
                         (() => {
-                          const inp = document.querySelector('input[placeholder*="Kuch bhi poochho"]');
+                          const inp = document.querySelector('input[aria-label="Ask Cortex"], input[placeholder*="Ask about your dataset"], input[placeholder*="Kuch bhi poochho"]');
                           if (!inp || !inp.parentElement) return false;
                           const btn = inp.parentElement.querySelector('button');
                           if (!btn || btn.disabled) return false;

@@ -7,15 +7,15 @@ import type { ModelVersionRecord, RegisteredModelRecord } from "@/lib/types";
 import { ModelVersionTraceDrawer } from "@/components/workspace/ModelVersionTraceDrawer";
 import {
   RefreshCw, Loader2, GitCompareArrows, History, Zap,
-  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play, GitBranch,
+  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play, GitBranch, Pause, Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 
 const STAGE_BADGE: Record<string, string> = {
   production: "bg-emerald-100 text-emerald-800 border-emerald-200",
   staging: "bg-amber-100 text-amber-800 border-amber-200",
-  draft: "bg-slate-100 text-slate-700 border-slate-200",
-  archived: "bg-stone-100 text-stone-500 border-stone-200",
+  draft: "bg-muted text-foreground border-border",
+  archived: "bg-muted text-muted-foreground border-border",
 };
 
 export function EvolveStage() {
@@ -86,8 +86,34 @@ export function EvolveStage() {
     }
   };
 
+  const handleToggleSchedule = async (jobId: string, enabled: boolean) => {
+    setSchedBusy(true);
+    try {
+      await api.updateSchedule(jobId, { enabled });
+      toast.success(enabled ? "Schedule enabled" : "Schedule paused");
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to update schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
+  const handleDeleteSchedule = async (jobId: string) => {
+    setSchedBusy(true);
+    try {
+      await api.deleteSchedule(jobId);
+      toast.success("Schedule deleted");
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to delete schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
   if (!project || !project.trainingRun) {
-    return <div className="text-sm text-stone-500">Train a model first to manage registry versions and governance gates.</div>;
+    return <div className="text-sm text-muted-foreground">Train a model first to manage registry versions and governance gates.</div>;
   }
 
   const trainedModels = project.trainingRun.models.filter(m => m.status === "trained");
@@ -188,18 +214,18 @@ export function EvolveStage() {
     <div className="space-y-6 max-w-6xl">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-indigo-600" />
+          <h2 className="workspace-title flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-primary" />
             Model Governance, Registry & Evolution
           </h2>
-          <p className="text-sm text-stone-500 mt-0.5">
+          <p className="text-sm text-muted-foreground mt-0.5">
             Promote verified models from Draft → Staging → Production with explicit reviewer gates, feedback telemetry, and rollback.
           </p>
         </div>
         <button
           onClick={handleRetrain}
           disabled={retraining}
-          className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5 disabled:opacity-50"
+          className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
         >
           {retraining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
           {retraining ? "Retraining…" : "Retrain Candidate"}
@@ -215,7 +241,7 @@ export function EvolveStage() {
           <p className="font-medium">
             {needsRetrain ? "Drift threshold exceeded — challenger retrain recommended" : "Production health healthy"}
           </p>
-          <p className="text-stone-600 mt-0.5">
+          <p className="text-muted-foreground mt-0.5">
             {latestDrift
               ? `Latest drift score: ${latestDrift.overallDriftScore.toFixed(4)} (${latestDrift.driftDetected ? "drift detected" : "stable"}). `
               : "No drift alerts recorded. "}
@@ -230,11 +256,11 @@ export function EvolveStage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bi-card p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Production Champion</span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">stage=production</span>
+            <span className="text-[13px] font-semibold uppercase tracking-wider text-emerald-700">Production Champion</span>
+            <span className="text-[13px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">stage=production</span>
           </div>
           {prodVersions.length === 0 ? (
-            <p className="text-xs text-stone-400 py-2">No model promoted to Production yet.</p>
+            <p className="text-xs text-muted-foreground py-2">No model promoted to Production yet.</p>
           ) : (
             prodVersions.map(({ rm, v }) => {
               const metric = v.modelCard?.primaryMetric || "accuracy";
@@ -242,10 +268,10 @@ export function EvolveStage() {
               return (
                 <div key={v.id} className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
+                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-muted-foreground">v{v.version}</span></span>
                     <span className="font-mono text-sm font-bold text-emerald-700">{metric}: {Number(score).toFixed(4)}</span>
                   </div>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[13px] text-muted-foreground">
                     {v.algorithm} ({v.framework}) · Approved by {v.approvedBy || "override"}
                   </p>
                 </div>
@@ -256,11 +282,11 @@ export function EvolveStage() {
 
         <div className="bi-card p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-700">Staging Challenger</span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono">stage=staging</span>
+            <span className="text-[13px] font-semibold uppercase tracking-wider text-amber-700">Staging Challenger</span>
+            <span className="text-[13px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono">stage=staging</span>
           </div>
           {stagingVersions.length === 0 ? (
-            <p className="text-xs text-stone-400 py-2">No challenger currently in Staging.</p>
+            <p className="text-xs text-muted-foreground py-2">No challenger currently in Staging.</p>
           ) : (
             stagingVersions.map(({ rm, v }) => {
               const metric = v.modelCard?.primaryMetric || "accuracy";
@@ -268,15 +294,15 @@ export function EvolveStage() {
               return (
                 <div key={v.id} className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
+                    <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-muted-foreground">v{v.version}</span></span>
                     <span className="font-mono text-sm font-bold text-amber-700">{metric}: {Number(score).toFixed(4)}</span>
                   </div>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[13px] text-muted-foreground">
                     {v.algorithm} ({v.framework}) · {v.isApproved ? "Approved for Prod" : "Awaiting reviewer approval"}
                   </p>
                   <button
                     onClick={() => navigateStage("deploy")}
-                    className="text-[11px] text-amber-800 underline hover:text-amber-950 font-medium"
+                    className="text-[13px] text-amber-800 underline hover:text-amber-950 font-medium"
                   >
                     Open Deploy & Shadow Compare →
                   </button>
@@ -290,16 +316,16 @@ export function EvolveStage() {
       {/* Register Trained Model into Registry */}
       <div className="bi-card p-4 space-y-3">
         <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-indigo-600" />
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Register Model Version</h3>
+          <Layers className="w-4 h-4 text-primary" />
+          <h3 className="workspace-heading text-foreground">Register Model Version</h3>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Trained artifact</label>
+            <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Trained artifact</label>
             <select
               value={activeArtifactId}
               onChange={e => setSelectedArtifactId(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white"
             >
               {trainedModels.map(m => (
                 <option key={m.id} value={m.id}>
@@ -309,21 +335,21 @@ export function EvolveStage() {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Registered model name</label>
+            <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Registered model name</label>
             <input
               type="text"
               value={modelNameInput}
               onChange={e => setModelNameInput(e.target.value)}
               placeholder={`${project.name} Classifier`}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5"
             />
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Initial stage</label>
+            <label className="text-[13px] text-muted-foreground uppercase tracking-wider">Initial stage</label>
             <select
               value={initialStage}
               onChange={e => setInitialStage(e.target.value as "staging" | "draft")}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white"
             >
               <option value="staging">Staging (activates Staging endpoint)</option>
               <option value="draft">Draft (card & review only)</option>
@@ -332,7 +358,7 @@ export function EvolveStage() {
           <button
             onClick={handleRegister}
             disabled={registering || !activeArtifactId}
-            className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center justify-center gap-1.5 disabled:opacity-50 h-8"
+            className="text-xs px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 flex items-center justify-center gap-1.5 disabled:opacity-50 h-8"
           >
             {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileCheck2 className="w-3.5 h-3.5" />}
             Register Version
@@ -343,21 +369,21 @@ export function EvolveStage() {
       {/* Registered Models & Promotion Gates */}
       <div className="space-y-4">
         {registeredModels.length === 0 ? (
-          <div className="bi-card p-6 text-center text-xs text-stone-500">
+          <div className="bi-card p-6 text-center text-xs text-muted-foreground">
             No registered models yet. Register your best trained model above to enforce Staging → Production gates.
           </div>
         ) : (
           registeredModels.map(rm => (
             <div key={rm.id} className="bi-card overflow-hidden">
-              <div className="bg-stone-50 px-4 py-2.5 border-b border-stone-200 flex items-center gap-2">
-                <GitCompareArrows className="w-4 h-4 text-stone-600" />
+              <div className="bg-muted px-4 py-2.5 border-b border-border flex items-center gap-2">
+                <GitCompareArrows className="w-4 h-4 text-muted-foreground" />
                 <span className="text-xs font-semibold">{rm.name}</span>
-                <span className="text-[10px] px-1.5 py-0.5 bg-white border border-stone-200 rounded font-mono text-stone-600">
+                <span className="text-[13px] px-1.5 py-0.5 bg-white border border-border rounded font-mono text-muted-foreground">
                   {rm.modelType}
                 </span>
-                <span className="text-[11px] text-stone-400 ml-auto">{rm.versions.length} version(s)</span>
+                <span className="text-[13px] text-muted-foreground ml-auto">{rm.versions.length} version(s)</span>
               </div>
-              <div className="divide-y divide-stone-100">
+              <div className="divide-y divide-border">
                 {rm.versions.map(v => {
                   const metric = v.modelCard?.primaryMetric || "accuracy";
                   const primaryVal = v.metrics?.[metric] ?? v.modelCard?.testScore ?? 0;
@@ -365,34 +391,35 @@ export function EvolveStage() {
                   const isBusy = busyVersionId === v.id;
                   return (
                     <div key={v.id} className="p-4 space-y-2.5">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <span className="font-mono text-xs font-semibold">v{v.version}</span>
-                        <span className={`text-[10px] px-2 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
-                          {v.stage}
-                        </span>
-                        <span className="text-xs font-medium">{v.algorithm}</span>
-                        <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-600 rounded font-mono">{v.framework}</span>
-                        <span className="text-xs font-mono text-stone-700 ml-auto">
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold tabular-nums">v{v.version}</span>
+                          <span className={`text-[11px] px-1.5 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
+                            {v.stage}
+                          </span>
+                          <span className="text-xs font-medium text-foreground">{v.algorithm}</span>
+                          <span className="text-xs text-muted-foreground">
+                            · {v.framework}
+                            {v.modelCard?.cvScore != null ? ` · CV ${Number(v.modelCard.cvScore).toFixed(4)}` : ""}
+                            {v.modelCard?.featureCount != null ? ` · ${v.modelCard.featureCount} features` : ""}
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono tabular-nums text-foreground">
                           {metric}: <strong>{Number(primaryVal).toFixed(4)}</strong>
                         </span>
                       </div>
 
-                      {/* Governance Gate Status Chips */}
-                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
-                          v.isApproved ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
+                      {/* Concise governance status caption */}
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className={`inline-flex items-center gap-1 ${
+                          v.isApproved ? "text-emerald-700 font-medium" : "text-amber-700 font-medium"
                         }`}>
-                          {v.isApproved ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {v.isApproved ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
                           {v.isApproved ? `Approved by ${v.approvedBy || "reviewer"}` : "Approval gate pending"}
                         </span>
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
-                          !isOverfit ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
-                        }`}>
-                          {!isOverfit ? "Healthy fit check" : "Overfit flag warning"}
-                        </span>
-                        {v.modelCard?.cvScore != null && (
-                          <span className="text-stone-500 font-mono">
-                            CV: {Number(v.modelCard.cvScore).toFixed(4)} · Features: {v.modelCard.featureCount ?? 0}
+                        {isOverfit && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium">
+                            Overfit warning
                           </span>
                         )}
                       </div>
@@ -401,7 +428,7 @@ export function EvolveStage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           onClick={() => setInspectedTrace({ rm, v })}
-                          className="text-[11px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
+                          className="text-[13px] px-2.5 py-1 border border-primary/40 bg-accent text-primary rounded hover:bg-accent flex items-center gap-1"
                         >
                           <GitBranch className="w-3 h-3" /> Inspect Trace
                         </button>
@@ -409,7 +436,7 @@ export function EvolveStage() {
                         <button
                           onClick={() => handleApprove(v)}
                           disabled={isBusy}
-                          className="text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-50"
+                          className="text-[13px] px-2.5 py-1 border border-border rounded hover:bg-muted disabled:opacity-50"
                         >
                           {v.isApproved ? "Revoke Approval" : "Approve Version"}
                         </button>
@@ -418,7 +445,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "staging")}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
                           >
                             <ArrowUpRight className="w-3 h-3" /> Promote → Staging
                           </button>
@@ -428,7 +455,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "production", false)}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
                           >
                             <ArrowUpRight className="w-3 h-3" /> Promote → Production
                           </button>
@@ -438,7 +465,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handleRollback(v)}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 border border-indigo-300 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 border border-primary/40 bg-accent text-primary rounded hover:bg-accent flex items-center gap-1 disabled:opacity-50"
                           >
                             <RotateCcw className="w-3 h-3" /> Rollback to Prod
                           </button>
@@ -448,7 +475,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "archived")}
                             disabled={isBusy}
-                            className="text-[11px] px-2 py-1 text-stone-500 hover:text-stone-800 ml-auto"
+                            className="text-[13px] px-2 py-1 text-muted-foreground hover:text-foreground ml-auto"
                           >
                             Archive
                           </button>
@@ -478,7 +505,7 @@ export function EvolveStage() {
                             </button>
                             <button
                               onClick={() => { setOverrideTargetId(null); setOverrideReason(""); }}
-                              className="px-2 py-1 text-stone-600 hover:text-stone-900"
+                              className="px-2 py-1 text-muted-foreground hover:text-foreground"
                             >
                               Cancel
                             </button>
@@ -498,14 +525,14 @@ export function EvolveStage() {
       <div className="bi-card p-4 space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-indigo-600" />
+            <Clock className="w-4 h-4 text-primary" />
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Automated Drift & Retrain Scheduler (ml-worker)</h3>
-              <p className="text-[11px] text-stone-500">Periodically checks PSI drift and auto-registers retrained challengers in Staging when threshold is exceeded.</p>
+              <h3 className="workspace-heading text-foreground">Automated Drift & Retrain Scheduler (ml-worker)</h3>
+              <p className="text-[13px] text-muted-foreground">Periodically checks PSI drift and auto-registers retrained challengers in Staging when threshold is exceeded.</p>
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <label className="text-[11px] text-stone-500">PSI ≥</label>
+            <label className="text-[13px] text-muted-foreground">PSI ≥</label>
             <input
               type="number"
               step={0.05}
@@ -513,20 +540,20 @@ export function EvolveStage() {
               max={2}
               value={schedPsi}
               onChange={e => setSchedPsi(parseFloat(e.target.value) || 0.2)}
-              className="w-16 px-2 py-1 border border-stone-300 rounded text-xs"
+              className="w-16 px-2 py-1 border border-border rounded text-xs"
             />
-            <label className="text-[11px] text-stone-500">Every (min)</label>
+            <label className="text-[13px] text-muted-foreground">Every (min)</label>
             <input
               type="number"
               min={1}
               value={schedInterval}
               onChange={e => setSchedInterval(parseInt(e.target.value) || 60)}
-              className="w-16 px-2 py-1 border border-stone-300 rounded text-xs"
+              className="w-16 px-2 py-1 border border-border rounded text-xs"
             />
             <button
               onClick={handleCreateSchedule}
               disabled={schedBusy}
-              className="px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+              className="px-3 py-1 bg-primary text-white rounded hover:bg-primary/90 disabled:opacity-50"
             >
               Add Schedule
             </button>
@@ -534,21 +561,39 @@ export function EvolveStage() {
         </div>
 
         {schedules.length > 0 && (
-          <div className="divide-y divide-stone-100 border border-stone-200 rounded">
+          <div className="divide-y divide-border border border-border rounded">
             {schedules.map(s => (
               <div key={s.id} className="px-3 py-2 text-xs flex items-center gap-3 flex-wrap">
-                <span className="font-medium text-stone-800">{s.name}</span>
-                <span className="font-mono text-[11px] text-stone-500">interval={s.intervalMinutes}m · PSI≥{s.psiThreshold}</span>
+                <span className="font-medium text-foreground">{s.name}</span>
+                <span className="font-mono text-[13px] text-muted-foreground">interval={s.intervalMinutes}m · PSI≥{s.psiThreshold}</span>
                 {s.lastStatus && (
-                  <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px]">{s.lastStatus}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[13px]">{s.lastStatus}</span>
                 )}
-                <button
-                  onClick={() => handleRunScheduleNow(s.id)}
-                  disabled={schedBusy}
-                  className="ml-auto text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
-                >
-                  <Play className="w-3 h-3" /> Run Now
-                </button>
+                <div className="ml-auto flex items-center gap-1.5">
+                  <button
+                    onClick={() => handleToggleSchedule(s.id, !s.enabled)}
+                    disabled={schedBusy}
+                    className="text-[13px] px-2 py-1 border border-border rounded hover:bg-muted flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {s.enabled === false ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                    {s.enabled === false ? "Enable" : "Pause"}
+                  </button>
+                  <button
+                    onClick={() => handleRunScheduleNow(s.id)}
+                    disabled={schedBusy}
+                    className="text-[13px] px-2.5 py-1 border border-border rounded hover:bg-muted flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Play className="w-3 h-3" /> Run Now
+                  </button>
+                  <button
+                    onClick={() => handleDeleteSchedule(s.id)}
+                    disabled={schedBusy}
+                    aria-label={`Delete schedule ${s.name}`}
+                    className="text-[13px] p-1.5 border border-border rounded hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -557,26 +602,26 @@ export function EvolveStage() {
 
       {/* Immutable Governance Audit Trail */}
       <div className="bi-card overflow-hidden">
-        <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-          <History className="w-4 h-4 text-stone-500" />
+        <div className="bg-muted px-4 py-2 border-b border-border flex items-center gap-2">
+          <History className="w-4 h-4 text-muted-foreground" />
           <span className="text-xs font-medium">Governance Audit Trail ({auditLogs.length})</span>
         </div>
         {auditLogs.length === 0 ? (
-          <div className="p-4 text-xs text-stone-400 text-center">No governance events logged yet.</div>
+          <div className="p-4 text-xs text-muted-foreground text-center">No governance events logged yet.</div>
         ) : (
-          <div className="divide-y divide-stone-100 max-h-72 overflow-y-auto">
+          <div className="divide-y divide-border max-h-72 overflow-y-auto">
             {auditLogs.map(a => (
               <div key={a.id} className="px-4 py-2 text-xs flex items-center gap-3">
-                <span className="font-mono text-[11px] text-stone-400 shrink-0">
+                <span className="font-mono text-[13px] text-muted-foreground shrink-0">
                   {new Date(a.createdAt).toLocaleString()}
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px] text-stone-700">
+                <span className="px-1.5 py-0.5 rounded bg-muted font-mono text-[13px] text-foreground">
                   {a.action}
                 </span>
-                <span className="text-stone-600">
+                <span className="text-muted-foreground">
                   {a.fromStage || "—"} → <strong>{a.toStage || "—"}</strong>
                 </span>
-                <span className="text-stone-500 text-[11px] truncate">
+                <span className="text-muted-foreground text-[13px] truncate">
                   by {a.actor}
                   {a.details?.version ? ` (v${a.details.version})` : ""}
                   {a.details?.reason ? ` — ${a.details.reason}` : ""}

@@ -719,6 +719,7 @@ def _evaluate_classifier(
 
         min_class_count = int(pd.Series(y_train).value_counts().min()) if len(y_train) > 0 else 0
         n_splits = min(cv_folds, min_class_count, len(X_train))
+        evaluated_folds = 0
         if n_splits >= 2:
             try:
                 skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
@@ -737,6 +738,8 @@ def _evaluate_classifier(
                     cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=skf, scoring="accuracy", n_jobs=1)
                     cv_mean = float(cv_scores.mean())
                     cv_std = float(cv_scores.std())
+                if np.isfinite(cv_mean) and np.isfinite(cv_std):
+                    evaluated_folds = n_splits
             except Exception:
                 cv_mean, cv_std = float(test_acc), 0.0
         else:
@@ -752,6 +755,7 @@ def _evaluate_classifier(
         applied_params = _extract_applied_params(
             name, fitted_model, cv_folds, optuna_info, cfg, is_binary=is_binary, threshold=threshold,
         )
+        applied_params["cv_folds_evaluated"] = evaluated_folds
         mlflow_run_id = _log_model_to_mlflow(
             project_id, name, "classification", {**metrics, "cv_score": round(cv_mean, 4)}, applied_params, pipeline
         )
@@ -885,12 +889,15 @@ def _evaluate_regressor(
         }
 
         n_splits = min(cv_folds, len(X_train))
+        evaluated_folds = 0
         if n_splits >= 2:
             try:
                 kf = KFold(n_splits=n_splits, shuffle=True, random_state=42)
                 cv_scores = cross_val_score(clone(pipeline), X_train, y_train, cv=kf, scoring="r2", n_jobs=1)
                 cv_mean = float(cv_scores.mean())
                 cv_std = float(cv_scores.std())
+                if np.isfinite(cv_mean) and np.isfinite(cv_std):
+                    evaluated_folds = n_splits
             except Exception:
                 cv_mean, cv_std = float(test_r2), 0.0
         else:
@@ -904,6 +911,7 @@ def _evaluate_regressor(
         training_history = getattr(fitted_model, "history_", None)
 
         applied_params = _extract_applied_params(name, fitted_model, cv_folds, optuna_info, cfg)
+        applied_params["cv_folds_evaluated"] = evaluated_folds
         mlflow_run_id = _log_model_to_mlflow(
             project_id, name, "regression", {**metrics, "cv_score": round(cv_mean, 4)}, applied_params, pipeline
         )

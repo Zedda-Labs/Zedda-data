@@ -570,6 +570,7 @@ def train_vision_cnn(
                 "prediction": class_names[test_preds[i]],
                 "actual": class_names[test_true[i]],
                 "confidence": round(float(test_confs[i]), 4),
+                "thumbnailDataUrl": _encode_thumbnail_data_url(entries[int(test_idx[i])][2], thumb_size=96),
             }
             for i in range(min(8, len(test_preds)))
         ],
