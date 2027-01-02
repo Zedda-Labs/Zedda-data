@@ -1,7 +1,5 @@
 "use client";
 
-import { DataGrid } from "@/components/ui/data-grid";
-
 import { useId, useState, useEffect, useMemo, useRef } from "react";
 import * as api from "@/lib/api";
 import { useAutoSage } from "@/lib/store";
@@ -750,28 +748,28 @@ function BIWidgetCard({
   const height = visualHeight(widget);
 
   return (
-    <article aria-label={widget.title} className={`bi-card min-w-0 p-4 flex flex-col ${preview ? "" : "rounded-t-none"} ${
+    <article aria-label={widget.title} className={`bi-card min-w-0 p-4 flex flex-col ${
       isEditing ? "ring-2 ring-primary border-primary/40" : ""
     }`}>
-      <div className="mb-3 flex items-start gap-2">
+      <div className={`mb-3 flex items-start gap-2 ${preview ? "" : "pr-16"}`}>
         <Layers aria-hidden="true" className="mt-1 size-4 shrink-0 text-primary" />
         <div className="min-w-0">
           <h4 className="break-words text-sm font-semibold">{widget.title}</h4>
           <p className="break-words text-xs text-muted-foreground">{measureLabel}{dimKey && ` by ${dimKey}`}</p>
         </div>
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex items-center gap-0.5 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           {data?.rows?.length ? (
-            <button onClick={exportCsv} title="Export CSV" className="p-1 text-muted-foreground hover:text-foreground rounded">
-              <Download className="w-3 h-3" />
+            <button onClick={exportCsv} title="Export CSV" className="p-1.5 text-muted-foreground hover:text-foreground rounded">
+              <Download className="w-3.5 h-3.5" />
             </button>
           ) : null}
           {!preview && (
             <>
               <button onClick={onSelectEdit} title="Configure Visual" aria-label={`Configure ${widget.title}`} aria-pressed={isEditing} className="rounded p-1.5 text-muted-foreground hover:bg-muted hover:text-primary">
-                <Settings2 className="w-3 h-3" />
+                <Settings2 className="w-3.5 h-3.5" />
               </button>
               <button onClick={onDelete} title="Remove Visual" aria-label={`Remove ${widget.title}`} className="rounded p-1.5 text-muted-foreground hover:text-destructive">
-                <Trash2 className="w-3 h-3" />
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             </>
           )}
@@ -826,15 +824,47 @@ function BIWidgetCard({
           onCrossFilter={onCrossFilter}
         />
       ) : (
-        <DataGrid
-          title="Result rows"
-          maxBodyHeight={widget.height !== undefined ? height : undefined}
-          columns={dimKey ? [dimKey, metricAlias] : [metricAlias]}
-          rows={rows}
-          columnLabels={{ [metricAlias]: measureLabel }}
-          onSelectRow={dimKey ? row => onCrossFilter(dimKey, row[dimKey] == null ? null : String(row[dimKey])) : undefined}
-          formatCell={(value, column) => column === metricAlias ? formatNumber(value) : labelValue(value == null ? null : String(value))}
-        />
+        <div
+          className="overflow-auto rounded-md border border-border/70"
+          style={{ maxHeight: widget.height !== undefined ? height : 300 }}
+        >
+          <table className="w-full border-collapse text-xs">
+            <thead className="sticky top-0 z-10 bg-muted/90 backdrop-blur-xs border-b border-border text-left">
+              <tr>
+                {dimKey && (
+                  <th scope="col" className="px-3 py-2 font-semibold text-muted-foreground">
+                    {dimKey}
+                  </th>
+                )}
+                <th scope="col" className="px-3 py-2 text-right font-semibold text-muted-foreground">
+                  {measureLabel}
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {rows.map((row, idx) => {
+                const dimVal = dimKey ? (row[dimKey] == null ? null : String(row[dimKey])) : null;
+                const isSelected = Boolean(dimKey && activeFilters.some(f => f.column === dimKey && f.value === dimVal));
+                return (
+                  <tr
+                    key={idx}
+                    onClick={dimKey ? () => onCrossFilter(dimKey, dimVal) : undefined}
+                    className={`${dimKey ? "cursor-pointer hover:bg-accent/60" : ""} ${isSelected ? "bg-accent font-medium" : ""}`}
+                  >
+                    {dimKey && (
+                      <td className="px-3 py-1.5 font-medium text-foreground truncate max-w-[220px]">
+                        {labelValue(dimVal)}
+                      </td>
+                    )}
+                    <td className="px-3 py-1.5 text-right font-mono tabular-nums text-foreground">
+                      {formatNumber(row[metricAlias])}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       </div>
       </div>

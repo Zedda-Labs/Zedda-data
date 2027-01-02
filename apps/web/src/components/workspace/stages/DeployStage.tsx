@@ -216,7 +216,7 @@ export function DeployStage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-1 border-b border-border">
+      <div className="flex items-center gap-1 border-b border-border overflow-x-auto pb-px">
         {[
           { id: "deployments", label: "Deployments", icon: Rocket },
           { id: "curl", label: "cURL / API Key", icon: Terminal },
@@ -232,7 +232,7 @@ export function DeployStage() {
             <button
               key={t.id}
               onClick={() => setActiveTab(t.id as any)}
-              className={`flex items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition ${
+              className={`flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-2 text-xs border-b-2 transition ${
                 activeTab === t.id
                   ? "border-primary text-foreground font-medium"
                   : "border-transparent text-muted-foreground hover:text-foreground"
@@ -244,7 +244,7 @@ export function DeployStage() {
           );
         })}
         {/* Export Python & ONNX buttons */}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {defaultModelId && (
             <button
               onClick={async () => {
@@ -258,7 +258,7 @@ export function DeployStage() {
                 }
               }}
               disabled={exporting}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs text-primary hover:text-primary disabled:opacity-50"
+              className="flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-2 text-xs text-primary hover:text-primary disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               Export ONNX
@@ -276,7 +276,7 @@ export function DeployStage() {
               }
             }}
             disabled={exporting}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+            className="flex shrink-0 whitespace-nowrap items-center gap-1.5 px-3 py-2 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
           >
             {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
             Export Python Script

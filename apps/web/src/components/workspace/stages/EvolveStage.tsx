@@ -391,34 +391,35 @@ export function EvolveStage() {
                   const isBusy = busyVersionId === v.id;
                   return (
                     <div key={v.id} className="p-4 space-y-2.5">
-                      <div className="flex items-center gap-2.5 flex-wrap">
-                        <span className="font-mono text-xs font-semibold">v{v.version}</span>
-                        <span className={`text-[13px] px-2 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
-                          {v.stage}
-                        </span>
-                        <span className="text-xs font-medium">{v.algorithm}</span>
-                        <span className="text-[13px] px-1.5 py-0.5 bg-muted text-muted-foreground rounded font-mono">{v.framework}</span>
-                        <span className="text-xs font-mono text-foreground ml-auto">
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono text-xs font-semibold tabular-nums">v{v.version}</span>
+                          <span className={`text-[11px] px-1.5 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
+                            {v.stage}
+                          </span>
+                          <span className="text-xs font-medium text-foreground">{v.algorithm}</span>
+                          <span className="text-xs text-muted-foreground">
+                            · {v.framework}
+                            {v.modelCard?.cvScore != null ? ` · CV ${Number(v.modelCard.cvScore).toFixed(4)}` : ""}
+                            {v.modelCard?.featureCount != null ? ` · ${v.modelCard.featureCount} features` : ""}
+                          </span>
+                        </div>
+                        <span className="text-xs font-mono tabular-nums text-foreground">
                           {metric}: <strong>{Number(primaryVal).toFixed(4)}</strong>
                         </span>
                       </div>
 
-                      {/* Governance Gate Status Chips */}
-                      <div className="flex flex-wrap items-center gap-2 text-[13px]">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
-                          v.isApproved ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
+                      {/* Concise governance status caption */}
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className={`inline-flex items-center gap-1 ${
+                          v.isApproved ? "text-emerald-700 font-medium" : "text-amber-700 font-medium"
                         }`}>
-                          {v.isApproved ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                          {v.isApproved ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
                           {v.isApproved ? `Approved by ${v.approvedBy || "reviewer"}` : "Approval gate pending"}
                         </span>
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
-                          !isOverfit ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-red-50 text-red-700 border border-red-200"
-                        }`}>
-                          {!isOverfit ? "Healthy fit check" : "Overfit flag warning"}
-                        </span>
-                        {v.modelCard?.cvScore != null && (
-                          <span className="text-muted-foreground font-mono">
-                            CV: {Number(v.modelCard.cvScore).toFixed(4)} · Features: {v.modelCard.featureCount ?? 0}
+                        {isOverfit && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[11px] font-medium">
+                            Overfit warning
                           </span>
                         )}
                       </div>

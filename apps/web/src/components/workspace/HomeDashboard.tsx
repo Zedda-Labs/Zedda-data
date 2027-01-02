@@ -3,13 +3,20 @@
 import { useEffect, useState } from "react";
 import {
   Activity, ArrowRight, Bell, Brain, Cpu, Database, FolderOpen, GitBranch,
-  Layers, Pencil, Rocket, Search, Trash2, Upload,
+  Layers, MoreHorizontal, Pencil, Rocket, Search, Trash2, Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -169,6 +176,21 @@ export function HomeDashboard({
         <Button onClick={createProject} disabled={creating}><Upload />{creating ? "Creating project…" : "New dataset project"}</Button>
       </header>
 
+      {projects.length > 0 && (
+        <section aria-label="Workspace statistics" className="bi-card overflow-hidden">
+          <dl className="grid grid-cols-2 divide-y divide-border sm:grid-cols-3 sm:divide-x xl:grid-cols-6 xl:divide-y-0">
+            {metrics.map(({ label, value, icon: Icon }) => (
+              <div className="min-w-0 px-4 py-3.5" key={label}>
+                <dt className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />{label}
+                </dt>
+                <dd className="mt-1.5 font-mono text-xl font-semibold tabular-nums text-foreground sm:text-2xl">{value.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section aria-labelledby="recent-projects-heading" className="bi-card min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted px-4 py-3">
@@ -196,56 +218,71 @@ export function HomeDashboard({
                 return (
                   <li key={project.id} className="grid gap-3 p-4 hover:bg-muted/60 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <div className="min-w-0 space-y-1.5">
-                      <button type="button" onClick={() => onOpenProject(project.id)} className="block max-w-full truncate rounded text-left text-sm font-semibold hover:text-primary">
-                        {project.name}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button type="button" onClick={() => onOpenProject(project.id)} className="block max-w-full truncate rounded text-left text-sm font-semibold hover:text-primary">
+                          {project.name}
+                        </button>
+                        {project.source?.modality && (
+                          <span className="shrink-0 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                            {project.source.modality}
+                          </span>
+                        )}
+                        {typeof project.profile?.qualityScore === "number" && (
+                          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {project.profile.qualityScore}% quality
+                          </span>
+                        )}
+                      </div>
                       <p className="truncate text-[13px] text-muted-foreground">
                         {project.source
                           ? `${project.source.name} · ${project.source.rowCount.toLocaleString()} rows × ${project.source.colCount} columns`
                           : "No dataset attached"}
                       </p>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px] text-muted-foreground">
                         <Badge variant="secondary">{STAGE_NAMES[project.currentStage]} · {completed}/{project.stages.length}</Badge>
-                        <span>{liveRuns?.get(project.id)?.length ?? runs.length} runs</span>
-                        {endpoints > 0 && <span>{endpoints} live API{endpoints === 1 ? "" : "s"}</span>}
-                        {best && Number.isFinite(best.testScore) && <span>{best.algorithm} · {best.testScore.toFixed(3)}</span>}
+                        <span className="tabular-nums">{liveRuns?.get(project.id)?.length ?? runs.length} runs</span>
+                        {endpoints > 0 && <span className="tabular-nums">{endpoints} live API{endpoints === 1 ? "" : "s"}</span>}
+                        {best && Number.isFinite(best.testScore) && <span className="font-mono tabular-nums">{best.algorithm} · {best.testScore.toFixed(3)}</span>}
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1 sm:flex-col sm:items-end">
-                      <time dateTime={new Date(project.updatedAt).toISOString()} className="mr-1 text-[13px] text-muted-foreground sm:mr-0">
+                    <div className="flex flex-wrap items-center gap-1.5 sm:flex-col sm:items-end">
+                      <time dateTime={new Date(project.updatedAt).toISOString()} className="mr-1 text-[13px] tabular-nums text-muted-foreground sm:mr-0">
                         {dateFormat.format(project.updatedAt)}
                       </time>
-                      <div className="flex items-center gap-0.5">
-                        <Button size="sm" variant="ghost" aria-label={`Open lineage for ${project.name}`} onClick={() => onOpenProjectDag(project.id)}>
-                          <GitBranch />Lineage
+                      <div className="flex items-center gap-1">
+                        <Button size="sm" variant="outline" className="h-7 px-2.5 text-xs" onClick={() => onOpenProject(project.id)}>
+                          Open
                         </Button>
-                        {onRenameProject && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="size-8 text-muted-foreground hover:text-foreground"
-                            aria-label={`Rename ${project.name}`}
-                            title="Rename project"
-                            onClick={() => {
-                              setRenameTarget(project);
-                              setRenameValue(project.name);
-                            }}
-                          >
-                            <Pencil className="size-3.5" />
-                          </Button>
-                        )}
-                        {onDeleteProject && (
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            className="size-8 text-muted-foreground hover:text-destructive"
-                            aria-label={`Delete ${project.name}`}
-                            title="Delete project"
-                            onClick={() => setDeleteTarget(project)}
-                          >
-                            <Trash2 className="size-3.5" />
-                          </Button>
-                        )}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              className="size-7 text-muted-foreground hover:text-foreground"
+                              aria-label={`Project actions for ${project.name}`}
+                            >
+                              <MoreHorizontal className="size-4" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44">
+                            <DropdownMenuItem onClick={() => onOpenProjectDag(project.id)}>
+                              <GitBranch className="size-3.5" /> View Lineage DAG
+                            </DropdownMenuItem>
+                            {onRenameProject && (
+                              <DropdownMenuItem onClick={() => { setRenameTarget(project); setRenameValue(project.name); }}>
+                                <Pencil className="size-3.5" /> Rename project
+                              </DropdownMenuItem>
+                            )}
+                            {onDeleteProject && (
+                              <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem variant="destructive" onClick={() => setDeleteTarget(project)}>
+                                  <Trash2 className="size-3.5" /> Delete project
+                                </DropdownMenuItem>
+                              </>
+                            )}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   </li>
@@ -380,19 +417,6 @@ export function HomeDashboard({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      {projects.length > 0 && <section aria-label="Workspace statistics" className="border-y">
-        <dl className="grid grid-cols-2 gap-y-4 py-4 sm:grid-cols-3 xl:grid-cols-6">
-          {metrics.map(({ label, value, icon: Icon }) => (
-            <div className="min-w-0 px-3 sm:px-4" key={label}>
-              <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
-              </dt>
-              <dd className="bi-kpi-value mt-2 break-words text-xl font-semibold text-foreground sm:text-2xl">{value.toLocaleString()}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>}
-
       <section aria-label="Quick actions" className="flex flex-wrap items-center gap-2 border-t pt-4">
         <h2 className="px-1 text-sm font-semibold">Workspace tools</h2>
         <Button size="sm" variant="outline" onClick={onOpenMlOps}><Database />Data Studio</Button>

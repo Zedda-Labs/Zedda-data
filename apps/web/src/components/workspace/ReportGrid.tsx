@@ -90,13 +90,13 @@ export function ReportGrid({
         return (
           <div key={widget.id} data-report-visual={widget.id}
             style={{ "--report-span": resizing?.width ?? visualWidth(widget) } as CSSProperties}
-            className={cn("relative min-w-0 rounded-lg md:[grid-column:span_var(--report-span)]",
+            className={cn("group relative min-w-0 rounded-lg md:[grid-column:span_var(--report-span)]",
               dropTarget && "outline-2 outline-offset-2 outline-primary",
               drag?.kind === "move" && drag.id === widget.id && "opacity-60")}>
             {!preview && (
-              <div className="flex justify-between rounded-t-lg border border-b-0 bg-muted/55 px-1.5">
+              <div className="absolute right-2.5 top-2.5 z-20 flex items-center gap-0.5 rounded-full border border-border bg-card/95 px-1 py-0.5 shadow-xs backdrop-blur-xs opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                 <button type="button" aria-label={`Move ${title}`} title="Drag onto another visual or press an arrow key to reorder"
-                  className="flex size-8 touch-none cursor-grab items-center justify-center rounded text-muted-foreground hover:bg-accent active:cursor-grabbing"
+                  className="flex size-6 touch-none cursor-grab items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-primary active:cursor-grabbing"
                   onPointerDown={event => start(event, widget, "move")} onPointerMove={move}
                   onPointerUp={event => finish(event, true)} onLostPointerCapture={event => finish(event, false)}
                   onKeyDown={event => {
@@ -104,9 +104,9 @@ export function ReportGrid({
                     event.preventDefault();
                     const next = widgets[index + (event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1)];
                     if (next) onMove(widget.id, next.id);
-                  }}><GripVertical className="size-4" aria-hidden="true" /></button>
+                  }}><GripVertical className="size-3.5" aria-hidden="true" /></button>
                 <button type="button" aria-label={`Resize ${title}`} title="Drag or use arrow keys to resize"
-                  className="flex size-8 touch-none cursor-nwse-resize items-center justify-center rounded text-muted-foreground hover:bg-accent"
+                  className="flex size-6 touch-none cursor-nwse-resize items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-primary"
                   onPointerDown={event => start(event, widget, "resize")} onPointerMove={move}
                   onPointerUp={event => finish(event, true)} onLostPointerCapture={event => finish(event, false)}
                   onKeyDown={event => {
@@ -118,7 +118,7 @@ export function ReportGrid({
                       width: clamp(visualWidth(widget) + (horizontal ? event.key === "ArrowRight" ? 1 : -1 : 0), MIN_WIDTH, COLUMNS),
                       height: clamp(visualHeight(widget) + (vertical ? event.key === "ArrowDown" ? STEP : -STEP : 0), MIN_HEIGHT, MAX_HEIGHT),
                     });
-                  }}><MoveDiagonal2 className="size-4" aria-hidden="true" /></button>
+                  }}><MoveDiagonal2 className="size-3.5" aria-hidden="true" /></button>
               </div>
             )}
             {renderVisual(resizing ? { ...widget, ...resizing } : widget)}

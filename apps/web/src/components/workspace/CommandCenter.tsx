@@ -305,6 +305,14 @@ export function CommandCenter({
           </>
         )}
       </CommandList>
+      <div className="flex items-center justify-between border-t border-border bg-muted/60 px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-3">
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">↑↓</kbd> Navigate</span>
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">↵</kbd> Select</span>
+          <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">Esc</kbd> Close</span>
+        </div>
+        <span><kbd className="rounded border border-border bg-card px-1 py-0.5 font-mono text-[10px] text-foreground">Ctrl / ⌘ K</kbd> Toggle</span>
+      </div>
     </CommandDialog>
   );
 }

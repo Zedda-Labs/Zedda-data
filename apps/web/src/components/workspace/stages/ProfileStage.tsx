@@ -104,28 +104,43 @@ export function ProfileStage() {
       {/* Quality banner */}
       <QualityBanner profile={profile} />
 
-      {/* Overview stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <StatCard label="Rows" value={profile.rowCount.toLocaleString()} />
-        <StatCard label="Columns" value={profile.colCount.toString()} />
-        <StatCard label="Completeness" value={`${(profile.overallCompleteness * 100).toFixed(1)}%`} />
-        <StatCard label="Memory" value={formatBytes(profile.memoryBytes)} />
-      </div>
-
-      {/* Issue cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        <IssueCard label="Missing cells" value={profile.totalNullCells} severity={profile.totalNullCells > 0 ? "warning" : "ok"} />
-        <IssueCard label="Duplicate rows" value={profile.duplicateRowCount} severity={profile.duplicateRowCount > 0 ? "warning" : "ok"} />
-        <IssueCard label="Duplicate cols" value={profile.duplicateColumnCount} severity={profile.duplicateColumnCount > 0 ? "warning" : "ok"} />
-        <IssueCard label="Constant cols" value={profile.columns.filter(c => c.isConstant).length} severity={profile.columns.filter(c => c.isConstant).length > 0 ? "warning" : "ok"} />
-      </div>
-
-      {/* Detection */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <DetectionCard label="Target Column" value={profile.detectedTargetColumn || "Not detected"} />
-        <DetectionCard label="Problem Type" value={profile.detectedProblemType || "Unknown"} />
-        <DetectionCard label="Primary Key" value={profile.detectedPrimaryKey || "None"} />
-      </div>
+      {/* Consolidated shape & integrity strip */}
+      <section aria-label="Dataset summary metrics" className="bi-card overflow-hidden">
+        <dl className="grid grid-cols-2 divide-y divide-border sm:grid-cols-4 sm:divide-x xl:grid-cols-8 xl:divide-y-0">
+          {[
+            { label: "Rows", value: profile.rowCount.toLocaleString(), warn: false },
+            { label: "Columns", value: profile.colCount.toString(), warn: false },
+            { label: "Completeness", value: `${(profile.overallCompleteness * 100).toFixed(1)}%`, warn: false },
+            { label: "Memory", value: formatBytes(profile.memoryBytes), warn: false },
+            { label: "Missing cells", value: profile.totalNullCells.toLocaleString(), warn: profile.totalNullCells > 0 },
+            { label: "Dup. rows", value: profile.duplicateRowCount.toLocaleString(), warn: profile.duplicateRowCount > 0 },
+            { label: "Dup. cols", value: profile.duplicateColumnCount.toLocaleString(), warn: profile.duplicateColumnCount > 0 },
+            {
+              label: "Constant cols",
+              value: profile.columns.filter(c => c.isConstant).length.toLocaleString(),
+              warn: profile.columns.some(c => c.isConstant),
+            },
+          ].map(item => (
+            <div key={item.label} className={cn("px-3.5 py-3", item.warn && "bg-amber-50/40")}>
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{item.label}</dt>
+              <dd className={cn("mt-1 font-mono text-base font-semibold tabular-nums", item.warn ? "text-amber-700" : "text-foreground")}>
+                {item.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-1.5 border-t border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+          <span>
+            Target: <strong className="font-mono text-foreground">{profile.detectedTargetColumn || "Not detected"}</strong>
+          </span>
+          <span>
+            Problem: <strong className="font-mono text-foreground">{profile.detectedProblemType || "Unknown"}</strong>
+          </span>
+          <span>
+            Primary Key: <strong className="font-mono text-foreground">{profile.detectedPrimaryKey || "None"}</strong>
+          </span>
+        </div>
+      </section>
 
       {/* Suggested type conversions requiring explicit user approval (F1-F3) */}
       {profile.suggestedTypeConversions && profile.suggestedTypeConversions.length > 0 && (
@@ -408,36 +423,6 @@ function QualityBanner({ profile }: { profile: any }) {
         </p>
       </div>
       <ScanLine className="w-6 h-6 ml-auto opacity-50" />
-    </div>
-  );
-}
-
-function StatCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="border border-border rounded-md p-3">
-      <p className="text-[13px] text-muted-foreground uppercase tracking-wider">{label}</p>
-      <p className="text-lg font-semibold tabular-nums">{value}</p>
-    </div>
-  );
-}
-
-function IssueCard({ label, value, severity }: { label: string; value: number; severity: "ok" | "warning" }) {
-  return (
-    <div className={cn(
-      "border rounded-md p-3",
-      severity === "warning" && value > 0 ? "border-amber-200 bg-amber-50/50" : "border-border"
-    )}>
-      <p className="text-[13px] text-muted-foreground uppercase tracking-wider">{label}</p>
-      <p className="text-lg font-semibold tabular-nums">{value.toLocaleString()}</p>
-    </div>
-  );
-}
-
-function DetectionCard({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="border border-border rounded-md p-3">
-      <p className="text-[13px] text-muted-foreground uppercase tracking-wider">{label}</p>
-      <p className="text-sm font-medium font-mono mt-1">{value}</p>
     </div>
   );
 }
