@@ -84,6 +84,7 @@ export function DeployStage() {
       toast.error("Select a model to deploy");
       return;
     }
+    const tabAtSubmission = activeTab;
     setDeploying(true);
     let dep;
     try {
@@ -96,7 +97,7 @@ export function DeployStage() {
     setDeploying(false);
     if (dep) {
       toast.success(`Deployed as ${dep.version} — Real API endpoint generated ✓`);
-      setActiveTab("curl");
+      setActiveTab(current => current === tabAtSubmission ? "curl" : current);
       const sample: any = {};
       dep.schema.input.forEach(f => sample[f.name] = 0);
       setTestInput(JSON.stringify(sample, null, 2));
@@ -142,7 +143,7 @@ export function DeployStage() {
     <div className="space-y-6 max-w-6xl">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">Deploy Your Model</h2>
+          <h2 className="workspace-title">Deploy Your Model</h2>
           <p className="text-sm text-stone-500 mt-0.5">Generate a versioned REST endpoint. Test predictions inline. Rollback if needed.</p>
         </div>
         {project.deployments.length > 0 && (
@@ -159,7 +160,7 @@ export function DeployStage() {
       <div className="bi-card p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Model to deploy</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Model to deploy</label>
             <select
               value={defaultModelId}
               onChange={e => setSelectedModelId(e.target.value)}
@@ -171,7 +172,7 @@ export function DeployStage() {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Environment stage</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Environment stage</label>
             <select
               value={deployStage}
               onChange={e => setDeployStage(e.target.value as "production" | "staging")}
@@ -182,13 +183,13 @@ export function DeployStage() {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Version</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Version</label>
             <div className="text-xs px-2 py-1 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono">
               v{project.deployments.length + 1}.0.0
             </div>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Endpoint path</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Endpoint path</label>
             <div className="text-xs px-2 py-1 border border-stone-200 rounded mt-0.5 bg-stone-50 font-mono truncate">
               /api/v1/predict/{project.id.slice(-8)}/v{project.deployments.length + 1}.0.0
             </div>
@@ -208,7 +209,7 @@ export function DeployStage() {
             onClick={() => navigateStage("evolve")}
             className="text-xs px-3 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1.5 text-stone-700"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+            <ShieldCheck className="w-3.5 h-3.5 text-primary" />
             Governance Registry
           </button>
         </div>
@@ -257,7 +258,7 @@ export function DeployStage() {
                 }
               }}
               disabled={exporting}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs text-primary hover:text-indigo-800 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
               Export ONNX
@@ -299,20 +300,20 @@ export function DeployStage() {
                   <div className={`w-2 h-2 rounded-full ${d.status === "active" ? "bg-emerald-500" : "bg-stone-300"}`} />
                   <span className="text-sm font-medium">{d.modelName}</span>
                   <span className="text-xs font-mono text-stone-500">{d.version}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-medium ${
+                  <span className={`text-[13px] px-1.5 py-0.5 rounded uppercase font-medium ${
                     (d.stage || "production") === "production"
                       ? "bg-indigo-100 text-indigo-700"
                       : "bg-amber-100 text-amber-700"
                   }`}>{d.stage || "production"}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded ${
+                  <span className={`text-[13px] px-1.5 py-0.5 rounded ${
                     d.status === "active" ? "bg-emerald-100 text-emerald-700" :
                     d.status === "rolled_back" ? "bg-stone-100 text-stone-500" : "bg-red-100 text-red-700"
                   }`}>{d.status}</span>
-                  <span className="text-[10px] text-stone-400 ml-auto">
+                  <span className="text-[13px] text-stone-400 ml-auto">
                     {new Date(d.createdAt).toLocaleString()}
                   </span>
                 </div>
-                <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-2 text-[10px]">
+                <div className="mt-2 grid grid-cols-2 md:grid-cols-4 gap-2 text-[13px]">
                   <div>
                     <span className="text-stone-500">Endpoint:</span>
                     <code className="ml-1 text-stone-700">{d.endpoint}</code>
@@ -335,7 +336,7 @@ export function DeployStage() {
                     onClick={() => {
                       void copyToClipboard(d.endpoint, "Endpoint copied");
                     }}
-                    className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
+                    className="text-[13px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
                   >
                     <Copy className="w-2.5 h-2.5" /> Copy endpoint
                   </button>
@@ -349,7 +350,7 @@ export function DeployStage() {
                           // error toast emitted by store.rollbackDeployment
                         }
                       }}
-                      className="text-[10px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 text-amber-600"
+                      className="text-[13px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 text-amber-600"
                     >
                       <ArrowLeft className="w-2.5 h-2.5" /> Rollback
                     </button>
@@ -358,8 +359,8 @@ export function DeployStage() {
 
                 {/* Schema */}
                 <details className="mt-2">
-                  <summary className="text-[10px] text-stone-500 cursor-pointer hover:text-stone-700">API Schema</summary>
-                  <div className="mt-1 grid grid-cols-2 gap-2 text-[10px]">
+                  <summary className="text-[13px] text-stone-500 cursor-pointer hover:text-stone-700">API Schema</summary>
+                  <div className="mt-1 grid grid-cols-2 gap-2 text-[13px]">
                     <div>
                       <p className="text-stone-500 mb-1">Input</p>
                       <pre className="bg-stone-50 p-2 rounded font-mono overflow-x-auto">
@@ -391,19 +392,19 @@ export function DeployStage() {
                 <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
                   <Key className="w-3.5 h-3.5 text-stone-500" />
                   <span className="text-xs font-medium">Deployment {dep.version}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded ml-auto">Live</span>
+                  <span className="text-[13px] px-1.5 py-0.5 bg-emerald-100 text-emerald-700 rounded ml-auto">Live</span>
                 </div>
                 <div className="p-3 space-y-3">
                   {/* API Key */}
                   <div>
-                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">API Key</p>
+                    <p className="text-[13px] text-stone-500 uppercase tracking-wider mb-1">API Key</p>
                     <div className="flex items-center gap-2">
-                      <code className="flex-1 text-[11px] font-mono bg-stone-900 text-emerald-400 px-3 py-1.5 rounded truncate">
+                      <code className="flex-1 text-[13px] font-mono bg-stone-900 text-emerald-400 px-3 py-1.5 rounded truncate">
                         {dep.apiKey}
                       </code>
                       <button
                         onClick={() => { void copyToClipboard(dep.apiKey, "API key copied"); }}
-                        className="text-[10px] px-2 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 shrink-0"
+                        className="text-[13px] px-2 py-1.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1 shrink-0"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
                       </button>
@@ -411,14 +412,14 @@ export function DeployStage() {
                   </div>
                   {/* cURL Example */}
                   <div>
-                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">cURL Command — Run this in your Terminal</p>
+                    <p className="text-[13px] text-stone-500 uppercase tracking-wider mb-1">cURL Command — Run this in your Terminal</p>
                     <div className="relative">
-                      <pre className="text-[11px] font-mono bg-stone-900 text-green-300 p-3 rounded overflow-x-auto whitespace-pre-wrap">
+                      <pre className="text-[13px] font-mono bg-stone-900 text-green-300 p-3 rounded overflow-x-auto whitespace-pre-wrap">
                         {dep.curlExample}
                       </pre>
                       <button
                         onClick={() => { void copyToClipboard(dep.curlExample, "cURL command copied!"); }}
-                        className="absolute top-2 right-2 text-[10px] px-2 py-1 bg-stone-700 text-stone-200 rounded hover:bg-stone-600 flex items-center gap-1"
+                        className="absolute top-2 right-2 text-[13px] px-2 py-1 bg-stone-700 text-stone-200 rounded hover:bg-stone-600 flex items-center gap-1"
                       >
                         <Copy className="w-2.5 h-2.5" /> Copy
                       </button>
@@ -426,8 +427,8 @@ export function DeployStage() {
                   </div>
                   {/* Expected Response */}
                   <div>
-                    <p className="text-[10px] text-stone-500 uppercase tracking-wider mb-1">Expected Response</p>
-                    <pre className="text-[11px] font-mono bg-stone-50 text-stone-700 p-3 rounded">{JSON.stringify({
+                    <p className="text-[13px] text-stone-500 uppercase tracking-wider mb-1">Expected Response</p>
+                    <pre className="text-[13px] font-mono bg-stone-50 text-stone-700 p-3 rounded">{JSON.stringify({
                       deployment_id: dep.id,
                       prediction: 1,
                       probability: 0.87,
@@ -446,11 +447,11 @@ export function DeployStage() {
         <div className="bi-card p-4 space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div>
-              <h3 className="text-xs font-semibold flex items-center gap-1.5 text-slate-900">
-                <Code2 className="w-4 h-4 text-indigo-600" />
+              <h3 className="workspace-heading flex items-center gap-1.5 text-slate-900">
+                <Code2 className="w-4 h-4 text-primary" />
                 AutoSage Python Developer SDK (`autosage`)
               </h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[13px] text-slate-500 mt-0.5">
                 Install locally with <code className="bg-slate-100 px-1 py-0.5 rounded">pip install -e packages/sdk-python</code> and integrate in 5 lines.
               </p>
             </div>
@@ -512,14 +513,14 @@ client.log_feedback(
 )`;
             return (
               <div className="relative">
-                <pre className="text-[11px] font-mono bg-slate-900 text-sky-300 p-4 rounded-md overflow-x-auto leading-relaxed">
+                <pre className="text-[13px] font-mono bg-slate-900 text-sky-300 p-4 rounded-md overflow-x-auto leading-relaxed">
                   {sdkSnippet}
                 </pre>
                 <button
                   onClick={() => {
                     void copyToClipboard(sdkSnippet, "Python SDK snippet copied!");
                   }}
-                  className="absolute top-2.5 right-2.5 text-[10px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
+                  className="absolute top-2.5 right-2.5 text-[13px] px-2 py-1 bg-slate-700 text-slate-100 rounded hover:bg-slate-600 flex items-center gap-1"
                 >
                   <Copy className="w-2.5 h-2.5" /> Copy
                 </button>
@@ -541,12 +542,12 @@ client.log_feedback(
                 return (
                   <details className="bi-card p-3 space-y-2">
                     <summary className="cursor-pointer text-xs font-medium text-stone-800 flex items-center gap-1.5">
-                      <Sliders className="w-3.5 h-3.5 text-indigo-600" />
+                      <Sliders className="w-3.5 h-3.5 text-primary" />
                       Low-Code Post-Processing (Decision Threshold & Label Map)
                     </summary>
                     <div className="pt-2 space-y-3 border-t border-stone-100">
                       <div>
-                        <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+                        <label className="text-[13px] text-stone-500 uppercase tracking-wider">
                           Binary Classification Decision Threshold: <span className="font-mono font-semibold text-indigo-700">{thresholdDraft.toFixed(2)}</span>
                         </label>
                         <input
@@ -560,7 +561,7 @@ client.log_feedback(
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[10px] text-stone-500 uppercase tracking-wider">Output Label Map (JSON)</label>
+                        <label className="text-[13px] text-stone-500 uppercase tracking-wider">Output Label Map (JSON)</label>
                         <LowCodeEditor value={labelMapJson} onChange={setLabelMapJson} language="json" height={95} />
                       </div>
                       <button
@@ -588,7 +589,7 @@ client.log_feedback(
                             setSavingPostProc(false);
                           }
                         }}
-                        className="text-xs px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+                        className="text-xs px-3 py-1 bg-primary text-white rounded hover:bg-primary/90 disabled:opacity-50"
                       >
                         {savingPostProc ? "Saving…" : "Apply Post-Processing Rules"}
                       </button>
@@ -598,7 +599,7 @@ client.log_feedback(
               })()}
               {isVisionModel ? (
                 <div className="bi-card p-4 space-y-2">
-                  <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test Image Upload (.png / .jpg)</label>
+                  <label className="text-[13px] text-stone-500 uppercase tracking-wider">Test Image Upload (.png / .jpg)</label>
                   <input
                     type="file"
                     accept="image/*"
@@ -606,7 +607,7 @@ client.log_feedback(
                     className="block text-xs"
                   />
                   {testImageFile && (
-                    <p className="text-[11px] text-stone-600 font-mono">
+                    <p className="text-[13px] text-stone-600 font-mono">
                       Selected: {testImageFile.name} ({Math.round(testImageFile.size / 1024)} KB)
                     </p>
                   )}
@@ -614,7 +615,7 @@ client.log_feedback(
               ) : (
                 <div className="space-y-2">
                   <div>
-                    <label className="text-[10px] text-stone-500 uppercase tracking-wider">
+                    <label className="text-[13px] text-stone-500 uppercase tracking-wider">
                       Entity ID (Optional Redis Hydration{project.deployments.find(d => d.status === "active")?.featureViewId ? " · view bound" : ""})
                     </label>
                     <input
@@ -625,7 +626,7 @@ client.log_feedback(
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
+                    <label className="text-[13px] text-stone-500 uppercase tracking-wider">Request body — features as JSON</label>
                     <textarea
                       value={testInput}
                       onChange={e => setTestInput(e.target.value)}
@@ -650,14 +651,14 @@ client.log_feedback(
                     <Clock className="w-3 h-3 text-stone-500" />
                     <span>Latency: {testResult.latencyMs?.toFixed(2) ?? testResult.latency_ms?.toFixed(2)}ms</span>
                     {testResult.featureCacheHit !== undefined && testResult.featureCacheHit !== null && (
-                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-mono text-[13px]">
                         Cache: {testResult.featureCacheHit ? "HIT" : "MISS"} · {testResult.featureLookupMs ?? 0}ms · +{testResult.hydratedFeaturesCount ?? 0} hydrated ({testResult.featureBackend})
                       </span>
                     )}
                     <span className="text-emerald-600">✓ success</span>
                   </div>
                   <div>
-                    <p className="text-[10px] text-stone-500 uppercase mb-1">Response</p>
+                    <p className="text-[13px] text-stone-500 uppercase mb-1">Response</p>
                     <pre className="text-xs font-mono bg-stone-50 p-2 rounded">
                       {JSON.stringify({
                         prediction: testResult.output ?? testResult.prediction,
@@ -668,7 +669,7 @@ client.log_feedback(
                   </div>
                   {testImageUrl && Array.isArray(testResult.boxes) && testResult.boxes.length > 0 && (
                     <div>
-                      <p className="text-[10px] text-stone-500 uppercase mb-1">YOLO Bounding-Box Overlay Preview</p>
+                      <p className="text-[13px] text-stone-500 uppercase mb-1">YOLO Bounding-Box Overlay Preview</p>
                       <div className="relative inline-block border border-stone-200 rounded overflow-hidden">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <img src={testImageUrl} alt="Detection preview" className="max-h-64 block" />
@@ -706,7 +707,7 @@ client.log_feedback(
             <Terminal className="w-4 h-4 text-stone-500" />
             <span className="text-xs font-medium">Prediction Logs & Ground-Truth Feedback ({project.predictionLogs.length})</span>
             {project.feedbacks && project.feedbacks.length > 0 && (
-              <span className="ml-auto text-[11px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+              <span className="ml-auto text-[13px] font-mono text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                 Live Feedback Accuracy:{" "}
                 {(() => {
                   const evaluated = project.feedbacks.filter(f => f.isCorrect !== null && f.isCorrect !== undefined);
@@ -737,7 +738,7 @@ client.log_feedback(
                     </div>
                     <div className="flex items-center gap-2">
                       {existingFb ? (
-                        <span className={`inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded font-medium ${
+                        <span className={`inline-flex items-center gap-1 text-[13px] px-2 py-0.5 rounded font-medium ${
                           existingFb.isCorrect ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"
                         }`}>
                           {existingFb.isCorrect ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
@@ -750,7 +751,7 @@ client.log_feedback(
                             value={feedbackDrafts[log.id] ?? ""}
                             onChange={e => setFeedbackDrafts(prev => ({ ...prev, [log.id]: e.target.value }))}
                             placeholder="Enter actual value..."
-                            className="text-[11px] px-2 py-0.5 border border-stone-300 rounded w-40"
+                            className="text-[13px] px-2 py-0.5 border border-stone-300 rounded w-40"
                           />
                           <button
                             disabled={submittingFbId === log.id || !(feedbackDrafts[log.id] ?? "").trim()}
@@ -765,7 +766,7 @@ client.log_feedback(
                                 setSubmittingFbId(null);
                               }
                             }}
-                            className="text-[10px] px-2 py-0.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-40"
+                            className="text-[13px] px-2 py-0.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-40"
                           >
                             {submittingFbId === log.id ? "Saving…" : "Log Feedback"}
                           </button>
@@ -773,7 +774,7 @@ client.log_feedback(
                       )}
                     </div>
                     {log.errorMessage && (
-                      <p className="text-[10px] text-red-500 mt-0.5">{log.errorMessage}</p>
+                      <p className="text-[13px] text-red-500 mt-0.5">{log.errorMessage}</p>
                     )}
                   </div>
                 );

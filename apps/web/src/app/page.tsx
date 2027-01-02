@@ -187,8 +187,8 @@ export default function Home() {
   if (!mounted || !bootstrapped) {
     return (
       <div className="min-h-dvh bg-background">
-        <div className="bi-ribbon flex h-13 items-center gap-2 px-4">
-          <Sparkles aria-hidden="true" className="size-4 text-primary" />
+        <div className="bi-ribbon flex h-14 items-center gap-2 px-4">
+          <Database aria-hidden="true" className="size-4 text-primary" />
           <span className="text-sm font-semibold">AutoSage Data</span>
         </div>
         <main aria-busy="true" className="mx-auto max-w-7xl space-y-5 p-5 md:p-8">
@@ -210,29 +210,29 @@ export default function Home() {
         Skip to workspace
       </a>
       {/* Top bar */}
-      <header className="bi-ribbon relative z-20 flex min-h-13 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:px-4">
+      <header className="bi-ribbon relative z-20 flex min-h-14 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 sm:px-4">
         {/* Logo */}
         <div className="flex items-center gap-2">
-          <div className="flex size-7 items-center justify-center rounded-md bg-primary shadow-sm">
-            <Sparkles className="w-4 h-4 text-white" />
+          <div className="flex size-7 items-center justify-center rounded-md border border-primary/20 bg-accent">
+            <Database aria-hidden="true" className="size-4 text-primary" />
           </div>
-          <span className="whitespace-nowrap text-sm font-semibold tracking-tight">AutoSage Data</span>
+          <span className="whitespace-nowrap text-base font-semibold tracking-tight">AutoSage Data</span>
         </div>
 
         {/* Workspace Nav Tabs */}
-        <nav aria-label="Workspace" className="order-last flex w-full items-center gap-1 sm:order-none sm:w-auto">
+        <nav aria-label="Workspace" className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:w-auto">
           <button
             onClick={() => setActiveTab("home")}
             aria-current={activeTab === "home" ? "page" : undefined}
             className={cn(
-              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition sm:px-3",
               activeTab === "home"
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <LayoutDashboard className="w-3.5 h-3.5" />
-            Home
+            Overview
           </button>
 
           <button
@@ -240,15 +240,14 @@ export default function Home() {
             aria-label="Data Intelligence & MLOps"
             aria-current={activeTab === "mlops" ? "page" : undefined}
             className={cn(
-              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition sm:px-3",
               activeTab === "mlops"
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <Database className="w-3.5 h-3.5" />
-            <span className="sm:hidden">Data Studio</span>
-            <span className="hidden sm:inline">Data Intelligence &amp; MLOps</span>
+            Data Studio
           </button>
 
           <button
@@ -256,15 +255,14 @@ export default function Home() {
             aria-label="AI & LLM Ops"
             aria-current={activeTab === "llm" ? "page" : undefined}
             className={cn(
-              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition sm:min-h-8 sm:px-3",
+              "flex min-h-9 items-center gap-1.5 rounded-md px-2.5 text-sm font-medium transition sm:px-3",
               activeTab === "llm"
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span className="sm:hidden">LLM Ops</span>
-            <span className="hidden sm:inline">AI &amp; LLM Ops</span>
+            LLM Ops
           </button>
         </nav>
 
@@ -287,13 +285,13 @@ export default function Home() {
             size="sm"
             variant="outline"
             onClick={() => setCmdOpen(true)}
-            className="text-xs gap-1.5 h-8 text-stone-600"
+            className="text-xs gap-1.5 h-8 text-muted-foreground"
             title="Open Command Palette (Ctrl+K)"
             aria-label="Open Command Palette"
           >
             <Search className="w-3.5 h-3.5" />
             <span className="hidden md:inline">Search</span>
-            <kbd className="hidden rounded border border-stone-200 bg-stone-100 px-1 py-0.2 font-mono text-[10px] sm:inline">
+            <kbd className="hidden rounded border border-border bg-muted px-1 py-0.2 font-mono text-[13px] sm:inline">
               Ctrl / ⌘ K
             </kbd>
           </Button>
@@ -305,13 +303,13 @@ export default function Home() {
           >
             {user ? (
               <>
-                <Building2 className="w-3.5 h-3.5 text-indigo-600" />
+                <Building2 className="w-3.5 h-3.5 text-primary" />
                 <span className="max-w-[120px] truncate">{org?.name || user.email}</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-mono uppercase">{planTier}</span>
+                <span className="text-[13px] px-1.5 py-0.5 rounded bg-accent text-primary font-mono uppercase">{planTier}</span>
               </>
             ) : (
               <>
-                <ShieldCheck className="w-3.5 h-3.5 text-indigo-600" />
+                <ShieldCheck className="w-3.5 h-3.5 text-primary" />
                 <span>Sign In / Org</span>
               </>
             )}
@@ -320,7 +318,7 @@ export default function Home() {
             variant="outline"
             role="status"
             className={cn(
-              "text-[10px] font-mono",
+              "text-[13px] font-mono",
               backendReady
                 ? "border-emerald-200 bg-emerald-50 text-emerald-700"
                 : "border-amber-200 bg-amber-50 text-amber-700"
@@ -361,11 +359,11 @@ export default function Home() {
       {/* Main Workspace Body */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {activeTab === "llm" ? (
-          <main id="workspace-content" tabIndex={-1} className="h-full w-full flex-1 overflow-y-auto bg-stone-50/50">
+          <main id="workspace-content" tabIndex={-1} className="h-full w-full flex-1 overflow-y-auto bg-background">
             <LLMOpsPanel />
           </main>
         ) : activeTab === "home" ? (
-          <div className="flex-1 overflow-y-auto w-full h-full bg-stone-50/50">
+          <div className="flex-1 overflow-y-auto w-full h-full bg-background">
             <HomeDashboard
               projects={projects}
               backendReady={backendReady}
@@ -411,7 +409,7 @@ export default function Home() {
                 onToggleCortex={() => setCortexOpen(!cortexOpen)}
               />
 
-              <div className="min-h-0 w-full flex-1 overflow-auto p-3 sm:p-5 xl:p-6">
+              <div className="min-h-0 w-full flex-1 overflow-auto p-3 sm:p-5 xl:p-8">
                 {studioMode === "lineage" ? (
                   <LineageCanvas
                     project={currentProject}

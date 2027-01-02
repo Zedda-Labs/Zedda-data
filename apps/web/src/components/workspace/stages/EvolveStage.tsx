@@ -188,8 +188,8 @@ export function EvolveStage() {
     <div className="space-y-6 max-w-6xl">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5 text-indigo-600" />
+          <h2 className="workspace-title flex items-center gap-2">
+            <ShieldCheck className="w-5 h-5 text-primary" />
             Model Governance, Registry & Evolution
           </h2>
           <p className="text-sm text-stone-500 mt-0.5">
@@ -230,8 +230,8 @@ export function EvolveStage() {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="bi-card p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Production Champion</span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">stage=production</span>
+            <span className="text-[13px] font-semibold uppercase tracking-wider text-emerald-700">Production Champion</span>
+            <span className="text-[13px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">stage=production</span>
           </div>
           {prodVersions.length === 0 ? (
             <p className="text-xs text-stone-400 py-2">No model promoted to Production yet.</p>
@@ -245,7 +245,7 @@ export function EvolveStage() {
                     <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
                     <span className="font-mono text-sm font-bold text-emerald-700">{metric}: {Number(score).toFixed(4)}</span>
                   </div>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[13px] text-stone-500">
                     {v.algorithm} ({v.framework}) · Approved by {v.approvedBy || "override"}
                   </p>
                 </div>
@@ -256,8 +256,8 @@ export function EvolveStage() {
 
         <div className="bi-card p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-700">Staging Challenger</span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono">stage=staging</span>
+            <span className="text-[13px] font-semibold uppercase tracking-wider text-amber-700">Staging Challenger</span>
+            <span className="text-[13px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-mono">stage=staging</span>
           </div>
           {stagingVersions.length === 0 ? (
             <p className="text-xs text-stone-400 py-2">No challenger currently in Staging.</p>
@@ -271,12 +271,12 @@ export function EvolveStage() {
                     <span className="text-sm font-semibold">{rm.name} <span className="font-mono text-stone-500">v{v.version}</span></span>
                     <span className="font-mono text-sm font-bold text-amber-700">{metric}: {Number(score).toFixed(4)}</span>
                   </div>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[13px] text-stone-500">
                     {v.algorithm} ({v.framework}) · {v.isApproved ? "Approved for Prod" : "Awaiting reviewer approval"}
                   </p>
                   <button
                     onClick={() => navigateStage("deploy")}
-                    className="text-[11px] text-amber-800 underline hover:text-amber-950 font-medium"
+                    className="text-[13px] text-amber-800 underline hover:text-amber-950 font-medium"
                   >
                     Open Deploy & Shadow Compare →
                   </button>
@@ -290,12 +290,12 @@ export function EvolveStage() {
       {/* Register Trained Model into Registry */}
       <div className="bi-card p-4 space-y-3">
         <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4 text-indigo-600" />
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Register Model Version</h3>
+          <Layers className="w-4 h-4 text-primary" />
+          <h3 className="workspace-heading text-stone-700">Register Model Version</h3>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Trained artifact</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Trained artifact</label>
             <select
               value={activeArtifactId}
               onChange={e => setSelectedArtifactId(e.target.value)}
@@ -309,7 +309,7 @@ export function EvolveStage() {
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Registered model name</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Registered model name</label>
             <input
               type="text"
               value={modelNameInput}
@@ -319,7 +319,7 @@ export function EvolveStage() {
             />
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase tracking-wider">Initial stage</label>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Initial stage</label>
             <select
               value={initialStage}
               onChange={e => setInitialStage(e.target.value as "staging" | "draft")}
@@ -332,7 +332,7 @@ export function EvolveStage() {
           <button
             onClick={handleRegister}
             disabled={registering || !activeArtifactId}
-            className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center justify-center gap-1.5 disabled:opacity-50 h-8"
+            className="text-xs px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 flex items-center justify-center gap-1.5 disabled:opacity-50 h-8"
           >
             {registering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileCheck2 className="w-3.5 h-3.5" />}
             Register Version
@@ -352,10 +352,10 @@ export function EvolveStage() {
               <div className="bg-stone-50 px-4 py-2.5 border-b border-stone-200 flex items-center gap-2">
                 <GitCompareArrows className="w-4 h-4 text-stone-600" />
                 <span className="text-xs font-semibold">{rm.name}</span>
-                <span className="text-[10px] px-1.5 py-0.5 bg-white border border-stone-200 rounded font-mono text-stone-600">
+                <span className="text-[13px] px-1.5 py-0.5 bg-white border border-stone-200 rounded font-mono text-stone-600">
                   {rm.modelType}
                 </span>
-                <span className="text-[11px] text-stone-400 ml-auto">{rm.versions.length} version(s)</span>
+                <span className="text-[13px] text-stone-400 ml-auto">{rm.versions.length} version(s)</span>
               </div>
               <div className="divide-y divide-stone-100">
                 {rm.versions.map(v => {
@@ -367,18 +367,18 @@ export function EvolveStage() {
                     <div key={v.id} className="p-4 space-y-2.5">
                       <div className="flex items-center gap-2.5 flex-wrap">
                         <span className="font-mono text-xs font-semibold">v{v.version}</span>
-                        <span className={`text-[10px] px-2 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
+                        <span className={`text-[13px] px-2 py-0.5 rounded border uppercase font-semibold ${STAGE_BADGE[v.stage] || STAGE_BADGE.draft}`}>
                           {v.stage}
                         </span>
                         <span className="text-xs font-medium">{v.algorithm}</span>
-                        <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 text-stone-600 rounded font-mono">{v.framework}</span>
+                        <span className="text-[13px] px-1.5 py-0.5 bg-stone-100 text-stone-600 rounded font-mono">{v.framework}</span>
                         <span className="text-xs font-mono text-stone-700 ml-auto">
                           {metric}: <strong>{Number(primaryVal).toFixed(4)}</strong>
                         </span>
                       </div>
 
                       {/* Governance Gate Status Chips */}
-                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2 text-[13px]">
                         <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded ${
                           v.isApproved ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
                         }`}>
@@ -401,7 +401,7 @@ export function EvolveStage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           onClick={() => setInspectedTrace({ rm, v })}
-                          className="text-[11px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
+                          className="text-[13px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
                         >
                           <GitBranch className="w-3 h-3" /> Inspect Trace
                         </button>
@@ -409,7 +409,7 @@ export function EvolveStage() {
                         <button
                           onClick={() => handleApprove(v)}
                           disabled={isBusy}
-                          className="text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-50"
+                          className="text-[13px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-50"
                         >
                           {v.isApproved ? "Revoke Approval" : "Approve Version"}
                         </button>
@@ -418,7 +418,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "staging")}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 border border-amber-300 bg-amber-50 text-amber-800 rounded hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
                           >
                             <ArrowUpRight className="w-3 h-3" /> Promote → Staging
                           </button>
@@ -428,7 +428,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "production", false)}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
                           >
                             <ArrowUpRight className="w-3 h-3" /> Promote → Production
                           </button>
@@ -438,7 +438,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handleRollback(v)}
                             disabled={isBusy}
-                            className="text-[11px] px-2.5 py-1 border border-indigo-300 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1 disabled:opacity-50"
+                            className="text-[13px] px-2.5 py-1 border border-indigo-300 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1 disabled:opacity-50"
                           >
                             <RotateCcw className="w-3 h-3" /> Rollback to Prod
                           </button>
@@ -448,7 +448,7 @@ export function EvolveStage() {
                           <button
                             onClick={() => handlePromote(v, "archived")}
                             disabled={isBusy}
-                            className="text-[11px] px-2 py-1 text-stone-500 hover:text-stone-800 ml-auto"
+                            className="text-[13px] px-2 py-1 text-stone-500 hover:text-stone-800 ml-auto"
                           >
                             Archive
                           </button>
@@ -498,14 +498,14 @@ export function EvolveStage() {
       <div className="bi-card p-4 space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-indigo-600" />
+            <Clock className="w-4 h-4 text-primary" />
             <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-700">Automated Drift & Retrain Scheduler (ml-worker)</h3>
-              <p className="text-[11px] text-stone-500">Periodically checks PSI drift and auto-registers retrained challengers in Staging when threshold is exceeded.</p>
+              <h3 className="workspace-heading text-stone-700">Automated Drift & Retrain Scheduler (ml-worker)</h3>
+              <p className="text-[13px] text-stone-500">Periodically checks PSI drift and auto-registers retrained challengers in Staging when threshold is exceeded.</p>
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <label className="text-[11px] text-stone-500">PSI ≥</label>
+            <label className="text-[13px] text-stone-500">PSI ≥</label>
             <input
               type="number"
               step={0.05}
@@ -515,7 +515,7 @@ export function EvolveStage() {
               onChange={e => setSchedPsi(parseFloat(e.target.value) || 0.2)}
               className="w-16 px-2 py-1 border border-stone-300 rounded text-xs"
             />
-            <label className="text-[11px] text-stone-500">Every (min)</label>
+            <label className="text-[13px] text-stone-500">Every (min)</label>
             <input
               type="number"
               min={1}
@@ -526,7 +526,7 @@ export function EvolveStage() {
             <button
               onClick={handleCreateSchedule}
               disabled={schedBusy}
-              className="px-3 py-1 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+              className="px-3 py-1 bg-primary text-white rounded hover:bg-primary/90 disabled:opacity-50"
             >
               Add Schedule
             </button>
@@ -538,14 +538,14 @@ export function EvolveStage() {
             {schedules.map(s => (
               <div key={s.id} className="px-3 py-2 text-xs flex items-center gap-3 flex-wrap">
                 <span className="font-medium text-stone-800">{s.name}</span>
-                <span className="font-mono text-[11px] text-stone-500">interval={s.intervalMinutes}m · PSI≥{s.psiThreshold}</span>
+                <span className="font-mono text-[13px] text-stone-500">interval={s.intervalMinutes}m · PSI≥{s.psiThreshold}</span>
                 {s.lastStatus && (
-                  <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px]">{s.lastStatus}</span>
+                  <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[13px]">{s.lastStatus}</span>
                 )}
                 <button
                   onClick={() => handleRunScheduleNow(s.id)}
                   disabled={schedBusy}
-                  className="ml-auto text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
+                  className="ml-auto text-[13px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
                 >
                   <Play className="w-3 h-3" /> Run Now
                 </button>
@@ -567,16 +567,16 @@ export function EvolveStage() {
           <div className="divide-y divide-stone-100 max-h-72 overflow-y-auto">
             {auditLogs.map(a => (
               <div key={a.id} className="px-4 py-2 text-xs flex items-center gap-3">
-                <span className="font-mono text-[11px] text-stone-400 shrink-0">
+                <span className="font-mono text-[13px] text-stone-400 shrink-0">
                   {new Date(a.createdAt).toLocaleString()}
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[10px] text-stone-700">
+                <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[13px] text-stone-700">
                   {a.action}
                 </span>
                 <span className="text-stone-600">
                   {a.fromStage || "—"} → <strong>{a.toStage || "—"}</strong>
                 </span>
-                <span className="text-stone-500 text-[11px] truncate">
+                <span className="text-stone-500 text-[13px] truncate">
                   by {a.actor}
                   {a.details?.version ? ` (v${a.details.version})` : ""}
                   {a.details?.reason ? ` — ${a.details.reason}` : ""}

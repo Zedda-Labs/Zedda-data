@@ -89,7 +89,7 @@ export function ProfileStage() {
         ) : (
           <div className="text-center space-y-3">
             <Loader2 className="w-8 h-8 mx-auto text-stone-400 animate-spin" />
-            <h2 className="text-lg font-semibold">Profiling your dataset…</h2>
+            <h2 className="workspace-title">Profiling your dataset…</h2>
             <p className="text-sm text-stone-500">AutoSage is analyzing schema, types, quality, and detecting target candidates.</p>
           </div>
         )}
@@ -174,22 +174,22 @@ export function ProfileStage() {
                   <td className="px-3 py-2 text-right font-mono">{c.uniqueCount.toLocaleString()}</td>
                   <td className="px-3 py-2 max-w-xs">
                     {c.type === "integer" || c.type === "float" ? (
-                      <div className="text-[10px] text-stone-500 space-y-0.5">
+                      <div className="text-[13px] text-stone-500 space-y-0.5">
                         <div>min: {c.min?.toFixed?.(2) ?? c.min}</div>
                         <div>max: {c.max?.toFixed?.(2) ?? c.max}</div>
                         <div>mean: {c.mean?.toFixed?.(2) ?? c.mean}</div>
                       </div>
                     ) : c.type === "categorical" && c.topValues ? (
-                      <div className="text-[10px] text-stone-500 truncate">
+                      <div className="text-[13px] text-stone-500 truncate">
                         {c.topValues.slice(0, 3).map(v => v.value).join(" · ")}
                       </div>
                     ) : c.type === "datetime" ? (
-                      <div className="text-[10px] text-stone-500">
+                      <div className="text-[13px] text-stone-500">
                         <div>min: {c.minDate}</div>
                         <div>max: {c.maxDate}</div>
                       </div>
                     ) : (
-                      <div className="text-[10px] text-stone-500 truncate">
+                      <div className="text-[13px] text-stone-500 truncate">
                         {c.sample.slice(0, 3).map(v => String(v)).join(", ")}
                       </div>
                     )}
@@ -200,7 +200,7 @@ export function ProfileStage() {
                     ) : (
                       <div className="flex flex-col gap-0.5">
                         {c.issues.map((iss, i) => (
-                          <span key={i} className="text-[10px] text-amber-600 flex items-center gap-0.5">
+                          <span key={i} className="text-[13px] text-amber-600 flex items-center gap-0.5">
                             <AlertTriangle className="w-2.5 h-2.5" />
                             {iss}
                           </span>
@@ -281,10 +281,10 @@ function TypeConversionApprovalPanel({
     <div className="border border-amber-200 bg-amber-50/40 rounded-md p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-xs font-semibold text-stone-900">
+          <h3 className="workspace-heading text-stone-900">
             Suggested Type Conversions (Approval Required)
           </h3>
-          <p className="text-[11px] text-stone-600 mt-0.5">
+          <p className="text-[13px] text-stone-600 mt-0.5">
             Raw values stay as text until you approve conversions. Ambiguous dates and invalid numeric values are never silently altered.
           </p>
         </div>
@@ -360,7 +360,7 @@ function TypeConversionApprovalPanel({
                 </select>
               )}
 
-              <div className="flex-1 text-[11px] text-stone-500">
+              <div className="flex-1 text-[13px] text-stone-500">
                 <span>{s.reason}</span>
                 {s.sampleValues.length > 0 && (
                   <span className="ml-2 font-mono text-stone-400">
@@ -397,7 +397,7 @@ function QualityBanner({ profile }: { profile: any }) {
     <div className={cn("border rounded-md p-4 flex items-center gap-4", color)}>
       <div className="flex flex-col items-center">
         <span className="text-3xl font-bold tabular-nums">{score}</span>
-        <span className="text-[10px] uppercase tracking-wider opacity-75">/ 100</span>
+        <span className="text-[13px] uppercase tracking-wider opacity-75">/ 100</span>
       </div>
       <div>
         <p className="text-sm font-medium">Dataset Quality Score</p>
@@ -415,7 +415,7 @@ function QualityBanner({ profile }: { profile: any }) {
 function StatCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="border border-stone-200 rounded-md p-3">
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
+      <p className="text-[13px] text-stone-500 uppercase tracking-wider">{label}</p>
       <p className="text-lg font-semibold tabular-nums">{value}</p>
     </div>
   );
@@ -427,7 +427,7 @@ function IssueCard({ label, value, severity }: { label: string; value: number; s
       "border rounded-md p-3",
       severity === "warning" && value > 0 ? "border-amber-200 bg-amber-50/50" : "border-stone-200"
     )}>
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
+      <p className="text-[13px] text-stone-500 uppercase tracking-wider">{label}</p>
       <p className="text-lg font-semibold tabular-nums">{value.toLocaleString()}</p>
     </div>
   );
@@ -436,7 +436,7 @@ function IssueCard({ label, value, severity }: { label: string; value: number; s
 function DetectionCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="border border-stone-200 rounded-md p-3">
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
+      <p className="text-[13px] text-stone-500 uppercase tracking-wider">{label}</p>
       <p className="text-sm font-medium font-mono mt-1">{value}</p>
     </div>
   );
@@ -455,7 +455,7 @@ function TypeBadge({ type }: { type: string }) {
     unknown: "bg-stone-100 text-stone-500",
   };
   return (
-    <span className={cn("text-[10px] px-1.5 py-0.5 rounded font-mono", colors[type] || "bg-stone-100")}>
+    <span className={cn("text-[13px] px-1.5 py-0.5 rounded font-mono", colors[type] || "bg-stone-100")}>
       {type}
     </span>
   );
@@ -471,7 +471,7 @@ function RoleBadge({ role }: { role: string }) {
     free_text: "bg-amber-100 text-amber-700",
   };
   return (
-    <span className={cn("text-[10px] px-1.5 py-0.5 rounded", colors[role] || "bg-stone-100")}>
+    <span className={cn("text-[13px] px-1.5 py-0.5 rounded", colors[role] || "bg-stone-100")}>
       {role}
     </span>
   );

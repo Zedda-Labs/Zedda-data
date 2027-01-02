@@ -60,7 +60,7 @@ export function MonitorStage() {
     return (
       <div className="space-y-6 max-w-6xl">
         <div>
-          <h2 className="text-lg font-semibold">Monitor Production Drift</h2>
+          <h2 className="workspace-title">Monitor Production Drift</h2>
           <p className="text-sm text-stone-500 mt-0.5">Detect data and concept drift. Get retraining recommendations before performance degrades.</p>
         </div>
 
@@ -93,7 +93,7 @@ export function MonitorStage() {
           </div>
 
           {!hasTrainedModel && (
-            <p className="text-[11px] text-stone-400 pt-2">
+            <p className="text-[13px] text-stone-400 pt-2">
               No trained model found. Go to <button onClick={() => navigateStage("train")} className="text-stone-600 underline hover:text-stone-900">Train stage</button> first.
             </p>
           )}
@@ -123,14 +123,14 @@ export function MonitorStage() {
   return (
     <div className="space-y-6 max-w-6xl">
       <div>
-        <h2 className="text-lg font-semibold">Monitor Production Drift</h2>
+        <h2 className="workspace-title">Monitor Production Drift</h2>
         <p className="text-sm text-stone-500 mt-0.5">Detect real data and prediction drift using quantile PSI and 2-sample KS tests.</p>
       </div>
 
       {/* Live drift analysis control */}
       <div className="border border-stone-200 rounded-md p-4 flex flex-wrap items-center gap-3">
         <div className="min-w-0">
-          <p className="text-[10px] text-stone-500 uppercase tracking-wider">Live Statistical Drift Monitor</p>
+          <p className="text-[13px] text-stone-500 uppercase tracking-wider">Live Statistical Drift Monitor</p>
           <p className="text-xs text-stone-600 mt-0.5">
             Active deployment <span className="font-mono font-medium">{activeDep.version}</span> ({activeDep.stage || "production"} · {activeDep.predictionCount} logged predictions) compared against training baseline.
           </p>
@@ -152,7 +152,7 @@ export function MonitorStage() {
             </select>
           )}
           {evalFb.length > 0 && (
-            <span className="text-[11px] font-mono px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
+            <span className="text-[13px] font-mono px-2 py-1 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
               Ground-Truth Accuracy: {((fbCorrect / evalFb.length) * 100).toFixed(1)}% ({fbCorrect}/{evalFb.length})
             </span>
           )}
@@ -196,7 +196,7 @@ export function MonitorStage() {
               <p className="text-xs text-stone-600 mt-0.5">{latestReport.recommendation}</p>
             </div>
             <div className="ml-auto text-right">
-              <p className="text-[10px] text-stone-500 uppercase">Overall Drift Score</p>
+              <p className="text-[13px] text-stone-500 uppercase">Overall Drift Score</p>
               <p className="text-lg font-bold tabular-nums">{latestReport.overallDriftScore.toFixed(2)}</p>
             </div>
           </div>
@@ -211,7 +211,7 @@ export function MonitorStage() {
 
           {/* Feature drift chart */}
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Feature-level Drift (PSI)</h3>
+            <h3 className="workspace-heading mb-3">Feature-level Drift (PSI)</h3>
             <ResponsiveContainer width="100%" height={Math.max(200, latestReport.featureDrift.length * 30)}>
               <BarChart data={latestReport.featureDrift.map(f => ({
                 feature: f.feature.length > 25 ? f.feature.substring(0, 23) + "…" : f.feature,
@@ -226,7 +226,7 @@ export function MonitorStage() {
                 <Bar dataKey="psi" fill="#1f2937" />
               </BarChart>
             </ResponsiveContainer>
-            <div className="mt-3 flex items-center gap-3 text-[10px] text-stone-500">
+            <div className="mt-3 flex items-center gap-3 text-[13px] text-stone-500">
               {Object.entries(DRIFT_COLORS).map(([level, color]) => (
                 <div key={level} className="flex items-center gap-1">
                   <div className="w-2 h-2 rounded-sm" style={{ backgroundColor: color }} />
@@ -239,20 +239,20 @@ export function MonitorStage() {
 
           {/* Prediction drift */}
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Prediction Distribution Drift</h3>
+            <h3 className="workspace-heading mb-3">Prediction Distribution Drift</h3>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <p className="text-[10px] text-stone-500 uppercase">PSI</p>
+                <p className="text-[13px] text-stone-500 uppercase">PSI</p>
                 <p className="text-sm font-mono tabular-nums">{latestReport.predictionDrift.psi.toFixed(4)}</p>
               </div>
               <div>
-                <p className="text-[10px] text-stone-500 uppercase">Level</p>
+                <p className="text-[13px] text-stone-500 uppercase">Level</p>
                 <p className="text-sm font-medium" style={{ color: DRIFT_COLORS[latestReport.predictionDrift.driftLevel as keyof typeof DRIFT_COLORS] }}>
                   {latestReport.predictionDrift.driftLevel}
                 </p>
               </div>
               <div>
-                <p className="text-[10px] text-stone-500 uppercase">Distribution shift</p>
+                <p className="text-[13px] text-stone-500 uppercase">Distribution shift</p>
                 <p className="text-sm font-mono tabular-nums">{latestReport.predictionDrift.distributionShift.toFixed(4)}</p>
               </div>
             </div>
@@ -331,7 +331,7 @@ export function MonitorStage() {
 function StatCard({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="border border-stone-200 rounded-md p-3">
-      <p className="text-[10px] text-stone-500 uppercase tracking-wider">{label}</p>
+      <p className="text-[13px] text-stone-500 uppercase tracking-wider">{label}</p>
       <p className="text-lg font-semibold tabular-nums">{value}</p>
     </div>
   );

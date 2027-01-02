@@ -1,24 +1,25 @@
 "use client";
 
+import { Button } from "@/components/ui/button";
 import { DataGrid } from "@/components/ui/data-grid";
 
-import { useState, useRef, useCallback, useEffect } from "react";
+import { useState, useRef, useCallback, useEffect, useId } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
 import { VisualJoinBuilder } from "@/components/workspace/VisualJoinBuilder";
 import {
-  Upload as UploadIcon, FileSpreadsheet as FileSpreadsheetIcon, FileJson as FileJsonIcon,
-  FileText as FileTextIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight, Plug,
+  Upload as UploadIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
-const SUPPORTED_FORMATS = [
-  { ext: "csv", icon: FileTextIcon, label: "CSV", desc: "Comma-separated values" },
-  { ext: "xlsx", icon: FileSpreadsheetIcon, label: "Excel", desc: "XLSX / XLS" },
-  { ext: "parquet", icon: DatabaseIcon, label: "Parquet", desc: "Columnar format" },
-  { ext: "json", icon: FileJsonIcon, label: "JSON", desc: "Structured records" },
-];
+type SourceMethod = "tabular" | "vision" | "connector";
+
+const sourceMethods = [
+  { id: "tabular", label: "Upload file", icon: UploadIcon },
+  { id: "connector", label: "Database or cloud", icon: DatabaseIcon },
+  { id: "vision", label: "Image archive", icon: ImageIcon },
+] as const;
 
 export function SourceStage() {
   const {
@@ -26,17 +27,26 @@ export function SourceStage() {
     uploadVisionDataset, loadSampleVisionDataset, navigateStage, refreshProjectDetail,
     projects, currentProjectId,
   } = useAutoSage();
+  const fieldId = useId();
   const project = projects.find(p => p.id === currentProjectId);
-  const [modalityTab, setModalityTab] = useState<"tabular" | "vision" | "connector">("tabular");
-  const [connectors, setConnectors] = useState<any[]>([]);
-  const [connName, setConnName] = useState("Production DB");
+  const [modalityTab, setModalityTab] = useState<SourceMethod>("tabular");
+  const [connectors, setConnectors] = useState<Array<{ id: string; name: string; connectorType: string }>>([]);
+  const [connName, setConnName] = useState("");
   const [connType, setConnType] = useState<"postgres" | "mysql" | "sqlite" | "s3_parquet" | "http_csv" | "mongodb">("postgres");
   const [connUri, setConnUri] = useState("");
   const [connQuery, setConnQuery] = useState("SELECT * FROM events LIMIT 100");
   const [selectedConnId, setSelectedConnId] = useState("");
   const [connTables, setConnTables] = useState<string[]>([]);
   const [connPreview, setConnPreview] = useState<{ columns: string[]; rows: any[] } | null>(null);
-  const [connBusy, setConnBusy] = useState(false);
+  const [connectionAction, setConnectionAction] = useState<"save" | "preview" | "import" | null>(null);
+  const connBusy = connectionAction !== null;
+  const [connectionError, setConnectionError] = useState("");
+  const [connectionListStatus, setConnectionListStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [connectionListAttempt, setConnectionListAttempt] = useState(0);
+  const [reviewSnapshot, setReviewSnapshot] = useState(false);
+  const [snapshotResult, setSnapshotResult] = useState<{ name: string; rows?: number; columns?: number; refreshed: boolean } | null>(null);
+  const [pendingUpload, setPendingUpload] = useState<File | null>(null);
+  const [pendingArchive, setPendingArchive] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -78,6 +88,7 @@ export function SourceStage() {
     const result = await uploadDataset(file);
     setUploading(false);
     if (result.success) {
+      setPendingUpload(null);
       toast.success(`Loaded ${file.name}`);
     } else {
       toast.error(`Upload failed: ${result.error}`);
@@ -123,6 +134,7 @@ export function SourceStage() {
     const res = await uploadVisionDataset(file);
     setUploading(false);
     if (res.success) {
+      setPendingArchive(null);
       toast.success(`Loaded Vision dataset (${res.profile?.totalImages || 0} images)`);
     } else {
       toast.error(`Vision upload failed: ${res.error}`);
@@ -136,13 +148,23 @@ export function SourceStage() {
       .then(list => {
         if (!active) return;
         setConnectors(list);
+        setConnectionListStatus("ready");
         setSelectedConnId(prev =>
           prev && list.some(c => c.id === prev) ? prev : (list[0]?.id || "")
         );
       })
+      .catch(() => { if (active) setConnectionListStatus("error"); });
+    return () => { active = false; };
+  }, [currentProjectId, connectionListAttempt]);
+
+  useEffect(() => {
+    if (!selectedConnId) return;
+    let active = true;
+    api.listConnectorTables(selectedConnId)
+      .then(result => { if (active) setConnTables(result.tables || []); })
       .catch(() => {});
     return () => { active = false; };
-  }, [currentProjectId, modalityTab]);
+  }, [selectedConnId]);
 
   const handleLoadSampleVision = async (taskType: "classification" | "object_detection" = "classification") => {
     setUploading(true);
@@ -164,7 +186,8 @@ export function SourceStage() {
       toast.error("Enter connection URI or URL");
       return;
     }
-    setConnBusy(true);
+    setConnectionError("");
+    setConnectionAction("save");
     try {
       const cfg = connType === "http_csv" ? { url: connUri.trim() } : { uri: connUri.trim() };
       const res = await api.createConnector(currentProjectId, {
@@ -173,233 +196,243 @@ export function SourceStage() {
         config: cfg,
         test_before_save: true,
       });
-      toast.success("Connection verified & encrypted");
-      setSelectedConnId(res.connection.id);
-      const list = await api.listConnectors(currentProjectId);
-      setConnectors(list);
-      const tbls = await api.listConnectorTables(res.connection.id).catch(() => ({ tables: [] }));
-      setConnTables(tbls.tables || []);
-    } catch (e: any) {
-      toast.error(e?.message || "Connection failed");
+      setConnectors(list => [...list, {
+        id: res.connection.id, name: connName.trim() || connType, connectorType: connType,
+      }]);
+      selectConnection(res.connection.id);
+      setConnUri("");
+      toast.success("Connection verified and saved");
+    } catch {
+      setConnectionError("Couldn’t verify or save the connection. Check the address and access settings.");
     } finally {
-      setConnBusy(false);
+      setConnectionAction(null);
     }
   };
 
-  const handlePreviewConnector = async () => {
-    if (!selectedConnId) return;
-    setConnBusy(true);
+  function resetReview() {
+    setConnPreview(null);
+    setReviewSnapshot(false);
+    setConnectionError("");
+    setSnapshotResult(null);
+  }
+
+  function selectConnection(id: string) {
+    resetReview();
+    if (id !== selectedConnId) setConnTables([]);
+    setSelectedConnId(id);
+  }
+
+  function changeQuery(query: string) {
+    resetReview();
+    setConnQuery(query);
+  }
+
+  const savedConnection = connectors.find(connection => connection.id === selectedConnId);
+  const snapshotName = savedConnection ? `${savedConnection.name} Snapshot` : "";
+
+  async function handlePreviewConnector() {
+    if (!selectedConnId || connBusy) return;
+    resetReview();
+    setConnectionAction("preview");
     try {
-      const prev = await api.previewConnector(selectedConnId, connQuery, 25);
-      setConnPreview(prev);
-    } catch (e: any) {
-      toast.error(e?.message || "Preview failed");
+      setConnPreview(await api.previewConnector(selectedConnId, connQuery, 25));
+      setReviewSnapshot(true);
+    } catch {
+      setConnectionError("Couldn’t load a preview. Check the table or query and confirm the connection has read access.");
     } finally {
-      setConnBusy(false);
+      setConnectionAction(null);
     }
-  };
+  }
 
-  const handleImportConnector = async () => {
-    if (!selectedConnId) return;
-    setConnBusy(true);
+  async function handleImportConnector() {
+    if (!selectedConnId || !currentProjectId || connBusy || !reviewSnapshot) return;
+    setConnectionError("");
+    setConnectionAction("import");
+    setReviewSnapshot(false);
     try {
-      await api.importConnector(selectedConnId, connQuery, `${connName} Snapshot`);
-      await refreshProjectDetail();
-      toast.success("Snapshot imported into Project Datasets");
-      setModalityTab("tabular");
-    } catch (e: any) {
-      toast.error(e?.message || "Snapshot import failed");
+      const result = await api.importConnector(selectedConnId, connQuery, snapshotName);
+      let refreshed = true;
+      try {
+        await refreshProjectDetail(currentProjectId);
+      } catch {
+        refreshed = false;
+      }
+      setSnapshotResult({
+        name: result?.dataset?.name ?? snapshotName,
+        rows: result?.dataset?.row_count,
+        columns: result?.dataset?.col_count,
+        refreshed,
+      });
+    } catch {
+      setConnectionError("Couldn’t confirm the import. Check the project datasets before importing again.");
     } finally {
-      setConnBusy(false);
+      setConnectionAction(null);
     }
-  };
+  }
 
-  const onDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
+  function onDrop(event: React.DragEvent) {
+    event.preventDefault();
     setDragOver(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) handleFile(file);
-  }, [handleFile]);
+    if (!uploading) setPendingUpload(event.dataTransfer.files?.[0] ?? null);
+  }
 
   const visionProfile = project?.source?.modality === "vision" ? project.source.metadata : null;
 
   return (
-    <div className="max-w-4xl mx-auto py-6 space-y-6">
-      <div className="flex items-center justify-between flex-wrap gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">Connect your data source</h2>
-          <p className="text-sm text-slate-500 mt-1">
-            Ingest Tabular data (CSV, Excel, Parquet, JSON + Relational Joins) or Computer Vision labeled image archives.
-          </p>
-        </div>
-        <div className="flex rounded-md border border-slate-200 bg-white p-0.5 text-xs">
-          <button
-            onClick={() => setModalityTab("tabular")}
-            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
-              modalityTab === "tabular" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <DatabaseIcon className="w-3.5 h-3.5" /> Tabular Data
+    <div className="source-workspace mx-auto w-full max-w-[1440px] space-y-6 px-0.5 py-2 sm:py-3">
+      <header>
+        <h1 className="workspace-title">Data sources</h1>
+        <p className="mt-1 break-words text-sm text-muted-foreground">
+          Import data into <span className="font-medium text-foreground">{project?.name}</span>.
+        </p>
+      </header>
+
+      <nav aria-label="Source method" className="flex flex-wrap gap-x-4 border-b border-border sm:gap-x-6">
+        {sourceMethods.map(({ id, label, icon: Icon }) => (
+          <button key={id} type="button" aria-pressed={modalityTab === id}
+            disabled={connBusy || uploading}
+            onClick={() => setModalityTab(id)}
+            className={`flex min-h-10 items-center gap-2 border-b-2 px-1 text-sm font-medium disabled:opacity-60 ${
+              modalityTab === id ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"
+            }`}>
+            <Icon aria-hidden="true" className="size-4" />{label}
           </button>
-          <button
-            onClick={() => setModalityTab("vision")}
-            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
-              modalityTab === "vision" ? "bg-indigo-600 text-white font-medium" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <ImageIcon className="w-3.5 h-3.5" /> Computer Vision (CNN / YOLO)
-          </button>
-          <button
-            onClick={() => setModalityTab("connector")}
-            className={`px-3 py-1 rounded flex items-center gap-1.5 transition ${
-              modalityTab === "connector" ? "bg-emerald-700 text-white font-medium" : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <Plug className="w-3.5 h-3.5" /> Database / Cloud Source
-          </button>
-        </div>
-      </div>
+        ))}
+      </nav>
 
       {modalityTab === "connector" ? (
-        <div className="space-y-4">
-          <div className="bi-card p-5 space-y-3">
-            <h3 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-              <Plug className="w-4 h-4 text-emerald-700" /> Live External Database & Cloud Warehouse Connector
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Credentials are encrypted at rest via Fernet (`SECRET_KEY`). Import snapshots directly into Datasets for Joins, BI Studio & AutoML.
-            </p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              <input
-                value={connName}
-                onChange={e => setConnName(e.target.value)}
-                placeholder="Connection Name"
-                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded"
-              />
-              <select
-                value={connType}
-                onChange={e => setConnType(e.target.value as any)}
-                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded bg-white"
-              >
-                <option value="postgres">PostgreSQL URI</option>
-                <option value="mysql">MySQL URI</option>
-                <option value="sqlite">SQLite URI / Path</option>
-                <option value="mongodb">MongoDB URI (mongodb://...)</option>
-                <option value="s3_parquet">S3 Parquet URI (s3://...)</option>
-                <option value="http_csv">HTTP CSV / Parquet URL</option>
-              </select>
-              <input
-                value={connUri}
-                onChange={e => setConnUri(e.target.value)}
-                placeholder={
-                  connType === "http_csv"
-                    ? "https://example.com/data.csv"
-                    : connType === "mongodb"
-                      ? "mongodb://user:pass@host:27017/mydb"
-                      : "postgresql://user:pass@host:5432/db"
-                }
-                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded font-mono"
-              />
-            </div>
-            <button
-              onClick={handleCreateConnector}
-              disabled={connBusy}
-              className="text-xs px-3 py-1.5 bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-50"
-            >
-              {connBusy ? "Testing…" : "Test & Save Encrypted Connection"}
-            </button>
-          </div>
-
-          {connectors.length > 0 && (
-            <div className="bi-card p-5 space-y-3">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end">
-                <div>
-                  <label className="text-[10px] text-slate-500 uppercase">Saved Connection</label>
-                  <select
-                    value={selectedConnId}
-                    onChange={e => setSelectedConnId(e.target.value)}
-                    className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded bg-white mt-0.5"
-                  >
-                    {connectors.map(c => (
-                      <option key={c.id} value={c.id}>{c.name} ({c.connectorType})</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <label className="text-[10px] text-slate-500 uppercase">Table Name or Read-Only SQL SELECT</label>
-                  <input
-                    value={connQuery}
-                    onChange={e => setConnQuery(e.target.value)}
-                    className="w-full text-xs px-2.5 py-1.5 border border-slate-300 rounded font-mono mt-0.5"
-                  />
-                </div>
-              </div>
-              {connTables.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 text-[11px]">
-                  <span className="text-slate-500">Tables:</span>
-                  {connTables.map(t => (
-                    <button key={t} onClick={() => setConnQuery(t)} className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 font-mono">
-                      {t}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <div className="flex gap-2">
-                <button onClick={handlePreviewConnector} disabled={connBusy} className="text-xs px-3 py-1.5 border border-slate-300 rounded hover:bg-slate-50">
-                  Run SQL Preview
-                </button>
-                <button onClick={handleImportConnector} disabled={connBusy} className="text-xs px-3 py-1.5 bg-slate-900 text-white rounded hover:bg-slate-800">
-                  Import Snapshot into Dataset
-                </button>
-              </div>
-              {connPreview && (
-                <DataGrid title="SQL query preview" columns={connPreview.columns} rows={connPreview.rows} />
-              )}
+        <div className="space-y-4" aria-busy={connBusy}>
+          {connectionListStatus === "loading" && <p role="status" className="text-sm text-muted-foreground">Loading saved connections…</p>}
+          {connectionListStatus === "error" && (
+            <div role="status" className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+              Saved connections couldn’t be loaded.
+              <Button variant="outline" onClick={() => {
+                setConnectionListStatus("loading");
+                setConnectionListAttempt(attempt => attempt + 1);
+              }}>Try again</Button>
             </div>
           )}
+
+          {savedConnection && (
+            <section className="bi-card space-y-4 p-4 sm:p-5" aria-labelledby="saved-source">
+              <h2 id="saved-source" className="workspace-heading">Saved connection</h2>
+              <div className="grid items-end gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
+                <label className="grid gap-1.5 text-sm font-medium">
+                  Connection
+                  <select className="source-field" value={selectedConnId} disabled={connBusy}
+                    onChange={event => selectConnection(event.target.value)}>
+                    {connectors.map(connection => (
+                      <option key={connection.id} value={connection.id}>{connection.name} ({connection.connectorType})</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="grid gap-1.5 text-sm font-medium">
+                  Table name or read-only query
+                  <input className="source-field font-mono text-[13px]" value={connQuery} disabled={connBusy}
+                    onChange={event => changeQuery(event.target.value)} />
+                </label>
+                <Button variant={reviewSnapshot ? "outline" : "default"} disabled={connBusy}
+                  onClick={handlePreviewConnector}>{connectionAction === "preview" ? "Loading preview…" : "Preview rows"}</Button>
+              </div>
+
+              {connTables.length > 0 && (
+                <details className="text-sm">
+                  <summary className="cursor-pointer text-primary">Browse available tables</summary>
+                  <div className="mt-2 flex max-h-48 flex-wrap gap-2 overflow-auto p-1">
+                    {connTables.map(table => <Button key={table} size="sm" variant="outline" disabled={connBusy}
+                      className="max-w-full font-mono" onClick={() => changeQuery(table)}>
+                      <span className="truncate" title={table}>{table}</span>
+                    </Button>)}
+                  </div>
+                </details>
+              )}
+              {!reviewSnapshot && !snapshotResult && connectionAction !== "import" && (
+                <Button variant="link" className="h-auto px-0" disabled={connBusy}
+                  onClick={() => { setConnectionError(""); setReviewSnapshot(true); }}>Review import without preview</Button>
+              )}
+            </section>
+          )}
+          {connectionError && <p role="alert" className="rounded-md border border-destructive/30 p-3 text-sm text-destructive">{connectionError}</p>}
+          {connPreview && <DataGrid title="Sample rows" columns={connPreview.columns} rows={connPreview.rows} initialPageSize={25} />}
+          {(reviewSnapshot || connectionAction === "import") && (
+            <section aria-label="Review snapshot import" className="bi-card flex flex-wrap items-center justify-between gap-4 bg-muted p-4 sm:p-5">
+              <div className="min-w-0">
+                <h2 className="workspace-heading">Review snapshot</h2>
+                <p className="mt-1 break-words text-sm">Create <strong>{snapshotName}</strong> in <strong>{project?.name}</strong>.</p>
+                <p className="mt-1 text-[13px] text-muted-foreground">One-time import.{!connPreview && " No sample rows have been loaded."}</p>
+              </div>
+              <Button onClick={handleImportConnector} disabled={connBusy}>{connectionAction === "import" ? "Importing snapshot…" : "Import snapshot"}</Button>
+            </section>
+          )}
+          {snapshotResult && (
+            <div className="bi-card flex flex-wrap items-center justify-between gap-3 p-4">
+              <div role="status" className="min-w-0 break-words text-sm">
+                <p className="font-medium text-[#176649]">Imported {snapshotResult.name}</p>
+                {typeof snapshotResult.rows === "number" && typeof snapshotResult.columns === "number" && (
+                  <p className="mt-1 tabular-nums text-muted-foreground">{snapshotResult.rows.toLocaleString()} rows · {snapshotResult.columns.toLocaleString()} columns</p>
+                )}
+                {!snapshotResult.refreshed && <p className="text-muted-foreground">Reopen the project to refresh its dataset list.</p>}
+              </div>
+              <Button variant="outline" onClick={() => setModalityTab("tabular")}>View project datasets</Button>
+            </div>
+          )}
+
+          <details className="bi-card" open={connectionListStatus === "ready" && !savedConnection ? true : undefined}>
+            <summary className="cursor-pointer px-4 py-4 text-sm font-semibold sm:px-5">Add a connection</summary>
+            <form className="space-y-4 border-t p-4 sm:p-5" onSubmit={event => { event.preventDefault(); void handleCreateConnector(); }}>
+              <fieldset className="grid gap-4 md:grid-cols-3" disabled={connBusy}>
+                <label className="grid gap-1.5 text-sm font-medium">Connection name
+                  <input className="source-field" value={connName} onChange={event => setConnName(event.target.value)} placeholder="Sales reporting" />
+                </label>
+                <label className="grid gap-1.5 text-sm font-medium">Source type
+                  <select className="source-field" value={connType} onChange={event => setConnType(event.target.value as typeof connType)}>
+                    <option value="postgres">PostgreSQL</option>
+                    <option value="mysql">MySQL</option>
+                    <option value="sqlite">SQLite</option>
+                    <option value="mongodb">MongoDB</option>
+                    <option value="s3_parquet">Amazon S3 (Parquet)</option>
+                    <option value="http_csv">HTTP (CSV or Parquet)</option>
+                  </select>
+                </label>
+                <label className="grid gap-1.5 text-sm font-medium">Connection address
+                  <input className="source-field font-mono text-[13px]" type="password" required autoComplete="off"
+                    value={connUri} onChange={event => setConnUri(event.target.value)} placeholder="URI, URL or SQLite path" />
+                </label>
+              </fieldset>
+              <Button type="submit" disabled={connBusy || connectionListStatus === "loading"} variant={savedConnection ? "outline" : "default"}>{connectionAction === "save" ? "Testing connection…" : "Test and save connection"}</Button>
+            </form>
+          </details>
         </div>
       ) : modalityTab === "vision" ? (
         <div className="space-y-4">
-          <div
-            onClick={() => !uploading && visionInput.current?.click()}
-            className="bi-card border-2 border-dashed border-indigo-200 hover:border-indigo-400 p-10 text-center cursor-pointer transition"
-          >
-            <input
-              ref={visionInput}
-              type="file"
-              accept=".zip"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) handleVisionZip(f);
-                e.target.value = "";
-              }}
-            />
-            {uploading ? (
-              <div className="space-y-2">
-                <Loader className="w-8 h-8 mx-auto text-indigo-600 animate-spin" />
-                <p className="text-sm text-slate-700">Profiling image classes and thumbnails…</p>
+          <section className="bi-card p-5 sm:p-6">
+            <input ref={visionInput} type="file" accept=".zip" className="hidden"
+              onChange={event => {
+                setPendingArchive(event.target.files?.[0] ?? null);
+                event.target.value = "";
+              }} />
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="workspace-heading">Upload an image archive</h2>
+                <p className="mt-1 text-sm text-muted-foreground">Choose a ZIP file with images organized by class.</p>
               </div>
-            ) : (
-              <div className="space-y-2">
-                <ImageIcon className="w-8 h-8 mx-auto text-indigo-500" />
-                <p className="text-sm text-slate-700">
-                  <span className="font-semibold text-indigo-600">Upload labeled image .zip archive</span>
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  Structure folders by class label (e.g. <code>class_a/img1.png</code>, <code>class_b/img2.jpg</code>)
-                </p>
-              </div>
+              <Button variant={pendingArchive ? "outline" : "default"} disabled={uploading}
+                onClick={() => visionInput.current?.click()}><ImageIcon />Choose archive</Button>
+            </div>
+            {pendingArchive && (
+              <UploadReview file={pendingArchive} projectName={project?.name} busy={uploading}
+                replacesSource={Boolean(project?.source)}
+                onCancel={() => setPendingArchive(null)} onImport={() => handleVisionZip(pendingArchive)} />
             )}
-          </div>
+          </section>
 
           <div className="bi-card p-4 flex items-center justify-between flex-wrap gap-3">
             <div>
-              <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-                No image ZIP ready? Load built-in Surface Defect Inspection dataset
+              <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-primary" />
+                Sample image datasets
               </p>
-              <p className="text-[11px] text-slate-500 mt-0.5">
+              <p className="text-[13px] text-muted-foreground mt-0.5">
                 48 RGB images across 3 visual classes (clean_surface, scratch_defect, spot_defect) generated cleanly for CNN training.
               </p>
             </div>
@@ -407,16 +440,16 @@ export function SourceStage() {
               <button
                 onClick={() => handleLoadSampleVision("classification")}
                 disabled={uploading}
-                className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50"
+                className="text-sm px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 disabled:opacity-50"
               >
-                Load Vision Sample
+                Load classification sample
               </button>
               <button
                 onClick={() => handleLoadSampleVision("object_detection")}
                 disabled={uploading}
-                className="text-xs px-3 py-1.5 border border-indigo-300 bg-indigo-50 text-indigo-800 rounded hover:bg-indigo-100 disabled:opacity-50"
+                className="text-sm px-3 py-1.5 border border-border bg-muted text-primary rounded hover:bg-muted disabled:opacity-50"
               >
-                Load YOLO Detection Sample
+                Load detection sample
               </button>
             </div>
           </div>
@@ -425,16 +458,16 @@ export function SourceStage() {
             <div className="bi-card p-4 space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
-                  <h3 className="text-xs font-semibold text-slate-900">
+                  <h3 className="text-sm font-semibold text-foreground">
                     Image Dataset Loaded ({visionProfile.totalImages} images · {visionProfile.numClasses} classes)
                   </h3>
-                  <p className="text-[11px] text-slate-500">
+                  <p className="text-[13px] text-muted-foreground">
                     Avg resolution: {visionProfile.avgWidth}×{visionProfile.avgHeight}px
                   </p>
                 </div>
                 <button
                   onClick={() => navigateStage("train")}
-                  className="text-xs px-3 py-1.5 bg-slate-900 text-white rounded hover:bg-slate-800 flex items-center gap-1.5"
+                  className="text-sm px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 flex items-center gap-1.5"
                 >
                   Train PyTorch CNN <ArrowRight className="w-3.5 h-3.5" />
                 </button>
@@ -442,7 +475,7 @@ export function SourceStage() {
 
               <div className="flex flex-wrap gap-2">
                 {Object.entries(visionProfile.classCounts || {}).map(([cls, cnt]: any) => (
-                  <span key={cls} className="text-[11px] px-2.5 py-1 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono">
+                  <span key={cls} className="text-[13px] px-2.5 py-1 rounded bg-muted text-primary border border-border font-mono">
                     {cls}: <strong>{cnt}</strong>
                   </span>
                 ))}
@@ -451,10 +484,10 @@ export function SourceStage() {
               {Array.isArray(visionProfile.thumbnails) && visionProfile.thumbnails.length > 0 && (
                 <div className="grid grid-cols-3 md:grid-cols-6 gap-2.5">
                   {visionProfile.thumbnails.map((t: any, idx: number) => (
-                    <div key={idx} className="border border-slate-200 rounded p-1.5 bg-slate-50 text-center space-y-1">
+                    <div key={idx} className="border border-border rounded p-1.5 bg-muted text-center space-y-1">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={t.thumbnailDataUrl} alt={t.className} className="w-full h-16 object-contain rounded bg-white" />
-                      <p className="text-[10px] font-mono text-slate-700 truncate">{t.className}</p>
+                      <p className="text-[13px] font-mono text-foreground truncate">{t.className}</p>
                     </div>
                   ))}
                 </div>
@@ -465,85 +498,84 @@ export function SourceStage() {
       ) : (
         <>
 
-      {/* Dropzone */}
-      <div
-        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={onDrop}
-        onClick={() => !uploading && fileInput.current?.click()}
-        className={`bi-card border-2 border-dashed p-10 text-center cursor-pointer transition ${
-          dragOver ? "border-indigo-600 bg-indigo-50/40" : "border-slate-300 hover:border-slate-400"
-        }`}
-      >
-        <input
-          ref={fileInput}
-          type="file"
-          accept=".csv,.xlsx,.xls,.parquet,.json"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file) handleFile(file);
-            e.target.value = "";
-          }}
-        />
-        {uploading ? (
-          <div className="space-y-2">
-            <Loader className="w-8 h-8 mx-auto text-indigo-500 animate-spin" />
-            <p className="text-sm text-slate-700">Loading into Polars runtime…</p>
+      <section className={`bi-card space-y-4 p-5 sm:p-6 ${dragOver ? "border-primary bg-accent" : ""}`}
+        onDragOver={event => { event.preventDefault(); if (!uploading) setDragOver(true); }}
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }}
+        onDrop={onDrop}>
+        <input ref={fileInput} type="file" accept=".csv,.xlsx,.xls,.parquet,.json" className="hidden"
+          onChange={event => {
+            setPendingUpload(event.target.files?.[0] ?? null);
+            event.target.value = "";
+          }} />
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="workspace-heading">Upload a dataset</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Drag a CSV, Excel, Parquet or JSON file here, or choose one to review.</p>
           </div>
-        ) : (
-          <div className="space-y-2">
-            <UploadIcon className="w-8 h-8 mx-auto text-slate-400" />
-            <p className="text-sm text-slate-700">
-              <span className="font-semibold text-indigo-600">Click to upload</span> or drag & drop
-            </p>
-            <p className="text-[11px] text-slate-400">CSV, Excel, Parquet, or JSON · up to ~50MB recommended</p>
-          </div>
+          <Button variant={pendingUpload ? "outline" : "default"} disabled={uploading}
+            onClick={() => fileInput.current?.click()}><UploadIcon />Choose file</Button>
+        </div>
+        {pendingUpload && (
+          <UploadReview file={pendingUpload} projectName={project?.name} busy={uploading}
+            replacesSource={Boolean(project?.source)}
+            onCancel={() => setPendingUpload(null)} onImport={() => handleFile(pendingUpload)} />
         )}
-      </div>
+      </section>
 
-      {/* Supported formats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-        {SUPPORTED_FORMATS.map(f => {
-          const Icon = f.icon;
-          return (
-            <div key={f.ext} className="bi-card p-3 text-center">
-              <Icon className="w-4 h-4 mx-auto text-slate-500 mb-1" />
-              <p className="text-xs font-medium text-slate-800">{f.label}</p>
-              <p className="text-[10px] text-slate-400">{f.desc}</p>
-            </div>
-          );
-        })}
-      </div>
+      {projectDatasets.length > 0 && (
+        <section className="bi-card overflow-hidden" aria-labelledby="project-datasets-heading">
+          <h2 id="project-datasets-heading" className="workspace-heading border-b bg-muted px-4 py-3">Project datasets</h2>
+          <div role="region" aria-label="Project datasets table" tabIndex={0} className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b text-muted-foreground">
+                <tr>
+                  <th scope="col" className="px-4 py-2 text-left font-medium">Dataset</th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">Rows</th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">Columns</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {projectDatasets.map(dataset => (
+                  <tr key={dataset.id} className="h-11">
+                    <th scope="row" className="break-all px-4 py-2 text-left font-medium">{dataset.name}</th>
+                    <td className="px-4 py-2 text-right tabular-nums">{dataset.rowCount?.toLocaleString() ?? "—"}</td>
+                    <td className="px-4 py-2 text-right tabular-nums">{dataset.colCount?.toLocaleString() ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* Multi-Table SQL / DuckDB Cross-DB Federation Join Builder */}
       {(projectDatasets.length >= 1 || connectors.length >= 1) && (
         <div className="bi-card p-4 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
-              <GitMerge className="w-4 h-4 text-indigo-600" />
+              <GitMerge className="w-4 h-4 text-primary" />
               <div>
-                <h3 className="text-xs font-semibold text-slate-900">Relational Multi-Table & Live Cross-DB Join Builder</h3>
-                <p className="text-[11px] text-slate-500">Join project datasets with live Postgres, MySQL, SQLite, MongoDB & S3 tables via DuckDB ATTACH.</p>
+                <h3 className="text-sm font-semibold text-foreground">Join datasets</h3>
+                <p className="text-[13px] text-muted-foreground">Join project datasets with live Postgres, MySQL, SQLite, MongoDB & S3 tables via DuckDB ATTACH.</p>
               </div>
             </div>
             <div className="flex items-center gap-2">
               {(projectDatasets.length >= 2 || projectDatasets.length + connectors.length >= 2) && (
-                <div className="flex rounded border border-slate-200 bg-white p-0.5 text-[11px]">
+                <div className="flex rounded border border-border bg-white p-0.5 text-[13px]">
                   <button
                     type="button"
                     onClick={() => setJoinUiMode("visual")}
-                    className={`px-2 py-0.5 rounded ${joinUiMode === "visual" ? "bg-indigo-600 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
+                    className={`px-2 py-0.5 rounded ${joinUiMode === "visual" ? "bg-primary text-white font-medium" : "text-muted-foreground hover:text-foreground"}`}
                   >
-                    Visual Flow (@xyflow)
+                    Visual builder
                   </button>
                   {projectDatasets.length >= 2 && (
                     <button
                       type="button"
                       onClick={() => setJoinUiMode("classic")}
-                      className={`px-2 py-0.5 rounded ${joinUiMode === "classic" ? "bg-slate-900 text-white font-medium" : "text-slate-600 hover:text-slate-900"}`}
+                      className={`px-2 py-0.5 rounded ${joinUiMode === "classic" ? "bg-primary text-white font-medium" : "text-muted-foreground hover:text-foreground"}`}
                     >
-                      Classic Join
+                      Join form
                     </button>
                   )}
                 </div>
@@ -562,15 +594,15 @@ export function SourceStage() {
               <button
                 onClick={() => extraInput.current?.click()}
                 disabled={uploading}
-                className="text-xs px-2.5 py-1.5 border border-slate-300 rounded hover:bg-slate-50 flex items-center gap-1 text-slate-700"
+                className="text-sm px-2.5 py-1.5 border border-border rounded hover:bg-muted flex items-center gap-1 text-foreground"
               >
-                <Plus className="w-3.5 h-3.5" /> Add Lookup Table
+                <Plus className="w-3.5 h-3.5" /> Add lookup table
               </button>
             </div>
           </div>
 
           {(projectDatasets.length >= 2 || (connectors.length >= 1 && projectDatasets.length + connectors.length >= 2)) && joinUiMode === "visual" && currentProjectId && (
-            <div className="pt-2 border-t border-slate-100">
+            <div className="pt-2 border-t border-border">
               <VisualJoinBuilder
                 projectId={currentProjectId}
                 datasets={projectDatasets}
@@ -581,24 +613,24 @@ export function SourceStage() {
           )}
 
           {projectDatasets.length >= 2 && joinUiMode === "classic" && (
-            <div className="grid grid-cols-1 md:grid-cols-6 gap-2.5 items-end pt-2 border-t border-slate-100">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-2.5 items-end pt-2 border-t border-border">
               <div>
-                <label className="text-[10px] text-slate-500 uppercase">Left Table</label>
-                <select value={activeLeftId} onChange={e => setLeftId(e.target.value)} className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded mt-0.5 bg-white">
+                <label htmlFor={`${fieldId}-left-table`} className="text-[13px] text-muted-foreground">Left table</label>
+                <select id={`${fieldId}-left-table`} value={activeLeftId} onChange={e => setLeftId(e.target.value)} className="source-field mt-1 text-sm">
                   {projectDatasets.map(d => (
                     <option key={d.id} value={d.id}>{d.name} ({d.rowCount}r)</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="text-[10px] text-slate-500 uppercase">Left Key</label>
-                <select value={activeLeftKey} onChange={e => setLeftKey(e.target.value)} className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded mt-0.5 bg-white font-mono">
+                <label htmlFor={`${fieldId}-left-key`} className="text-[13px] text-muted-foreground">Left key</label>
+                <select id={`${fieldId}-left-key`} value={activeLeftKey} onChange={e => setLeftKey(e.target.value)} className="w-full text-sm px-2 py-1.5 border border-border rounded mt-0.5 bg-white font-mono">
                   {leftCols.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
               </div>
               <div>
-                <label className="text-[10px] text-slate-500 uppercase">Join Type</label>
-                <select value={joinType} onChange={e => setJoinType(e.target.value as any)} className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded mt-0.5 bg-white uppercase">
+                <label htmlFor={`${fieldId}-join-type`} className="text-[13px] text-muted-foreground">Join type</label>
+                <select id={`${fieldId}-join-type`} value={joinType} onChange={e => setJoinType(e.target.value as any)} className="w-full text-sm px-2 py-1.5 border border-border rounded mt-0.5 bg-white">
                   <option value="inner">INNER</option>
                   <option value="left">LEFT</option>
                   <option value="right">RIGHT</option>
@@ -606,34 +638,35 @@ export function SourceStage() {
                 </select>
               </div>
               <div>
-                <label className="text-[10px] text-slate-500 uppercase">Right Table</label>
-                <select value={activeRightId} onChange={e => setRightId(e.target.value)} className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded mt-0.5 bg-white">
+                <label htmlFor={`${fieldId}-right-table`} className="text-[13px] text-muted-foreground">Right table</label>
+                <select id={`${fieldId}-right-table`} value={activeRightId} onChange={e => setRightId(e.target.value)} className="w-full text-sm px-2 py-1.5 border border-border rounded mt-0.5 bg-white">
                   {projectDatasets.map(d => (
                     <option key={d.id} value={d.id}>{d.name} ({d.rowCount}r)</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="text-[10px] text-slate-500 uppercase">Right Key</label>
-                <select value={activeRightKey} onChange={e => setRightKey(e.target.value)} className="w-full text-xs px-2 py-1.5 border border-slate-300 rounded mt-0.5 bg-white font-mono">
+                <label htmlFor={`${fieldId}-right-key`} className="text-[13px] text-muted-foreground">Right key</label>
+                <select id={`${fieldId}-right-key`} value={activeRightKey} onChange={e => setRightKey(e.target.value)} className="w-full text-sm px-2 py-1.5 border border-border rounded mt-0.5 bg-white font-mono">
                   {rightCols.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
               </div>
               <button
                 onClick={handleJoin}
                 disabled={joining}
-                className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 disabled:opacity-50 h-8 flex items-center justify-center gap-1"
+                className="text-sm px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 disabled:opacity-50 h-8 flex items-center justify-center gap-1"
               >
                 {joining ? <Loader className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
-                Join Tables
+                Join tables
               </button>
-              <div className="md:col-span-6">
+              <div className="sm:col-span-2 xl:col-span-6">
                 <input
                   type="text"
                   value={joinName}
                   onChange={e => setJoinName(e.target.value)}
-                  placeholder="Optional joined table name (default: left ⋈ right)"
-                  className="w-full text-xs px-2.5 py-1.5 border border-slate-200 rounded bg-slate-50"
+                  aria-label="Joined dataset name"
+                  placeholder="Joined dataset name (optional)"
+                  className="source-field text-sm"
                 />
               </div>
             </div>
@@ -643,18 +676,21 @@ export function SourceStage() {
 
       {/* Sample datasets */}
       <div className="bi-card p-4 space-y-2">
-        <p className="text-xs font-medium text-slate-700">Don&apos;t have a dataset handy? Try a built-in sample:</p>
+        <p className="text-sm font-medium text-foreground">Sample datasets</p>
         <div className="flex flex-wrap gap-2">
           <SampleButton
             label="Titanic (classification)"
+            disabled={uploading}
             onClick={() => loadSample("titanic", handleFile)}
           />
           <SampleButton
             label="Housing (regression)"
+            disabled={uploading}
             onClick={() => loadSample("housing", handleFile)}
           />
           <SampleButton
-            label="Customer Churn (classification)"
+            label="Customer churn (classification)"
+            disabled={uploading}
             onClick={() => loadSample("churn", handleFile)}
           />
         </div>
@@ -665,11 +701,38 @@ export function SourceStage() {
   );
 }
 
-function SampleButton({ label, onClick }: { label: string; onClick: () => void }) {
+function UploadReview({ file, projectName, busy, replacesSource, onCancel, onImport }: {
+  file: File;
+  projectName?: string;
+  busy: boolean;
+  replacesSource: boolean;
+  onCancel: () => void;
+  onImport: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
+      <div className="min-w-0 text-sm">
+        <p className="break-words font-medium">{file.name}</p>
+        <p className="mt-1 break-words text-muted-foreground">
+          {file.size.toLocaleString()} bytes · {projectName}
+        </p>
+        {replacesSource && <p className="mt-1 text-muted-foreground">This file becomes the active source for the project.</p>}
+        {busy && <p role="status" className="mt-1 text-muted-foreground">Uploading {file.name}…</p>}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button disabled={busy} onClick={onImport}>{busy ? "Uploading…" : "Import file"}</Button>
+      </div>
+    </div>
+  );
+}
+
+function SampleButton({ label, onClick, disabled }: { label: string; onClick: () => void; disabled: boolean }) {
   return (
     <button
       onClick={onClick}
-      className="text-xs px-2.5 py-1.5 border border-slate-300 rounded hover:bg-slate-100 text-slate-700 bg-white"
+      disabled={disabled}
+      className="text-sm px-2.5 py-1.5 border border-border rounded hover:bg-muted text-foreground bg-white"
     >
       {label}
     </button>

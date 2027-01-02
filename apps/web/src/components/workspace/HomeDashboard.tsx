@@ -99,9 +99,9 @@ export function HomeDashboard({
   const checkingJobs = backendReady && syncedCount > 0 && !liveRuns;
   const partialJobs = syncedCount > 0 && (!backendReady || (liveRuns && liveRuns.size < syncedCount));
   const jobs = projects.flatMap(project =>
-    (liveRuns?.get(project.id) ?? []).filter(run => run.status === "queued" || run.status === "running")
+    (liveRuns?.get(project.id) ?? []).filter(run => run.status === "queued" || run.status === "running" || run.status === "failed")
       .map(run => ({ ...run, project }))
-  ).sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  ).sort((a, b) => Number(b.status === "failed") - Number(a.status === "failed") || Date.parse(b.startedAt) - Date.parse(a.startedAt));
   const alerts = projects.flatMap(projectAlerts).sort((a, b) =>
     Number(b.severity === "critical") - Number(a.severity === "critical") || b.date - a.date
   );
@@ -134,39 +134,19 @@ export function HomeDashboard({
   }
 
   return (
-    <main id="workspace-content" tabIndex={-1} className="mx-auto w-full max-w-[1440px] space-y-5 px-4 py-6 sm:px-6 lg:px-8">
+    <main id="workspace-content" tabIndex={-1} className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-7 sm:px-6 lg:px-8">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">Workspace overview</h1>
+          <h1 className="workspace-title">Workspace overview</h1>
           <p className="mt-1 text-sm text-muted-foreground">Resume projects, follow training and review alerts.</p>
         </div>
         <Button onClick={createProject} disabled={creating}><Upload />{creating ? "Creating project…" : "New dataset project"}</Button>
       </header>
 
-      <section aria-label="Workspace statistics">
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
-          {metrics.map(({ label, value, icon: Icon }) => (
-            <div className="bi-card min-w-0 p-3.5 sm:p-4" key={label}>
-              <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-                <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
-              </dt>
-              <dd className="bi-kpi-value mt-2 break-words text-xl font-semibold text-foreground sm:text-2xl">{value.toLocaleString()}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-
-      <section aria-label="Quick actions" className="bi-card flex flex-wrap items-center gap-2 p-3">
-        <h2 className="px-1 text-sm font-semibold">Quick actions</h2>
-        <Button size="sm" variant="outline" onClick={onOpenMlOps}><Database />Open Studio</Button>
-        <Button size="sm" variant="outline" onClick={onOpenLlmOps}><Sparkles />LLM Ops</Button>
-        <Button size="sm" variant="outline" onClick={onOpenCommandPalette}><Search />Command Bar</Button>
-      </section>
-
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section aria-labelledby="recent-projects-heading" className="bi-card min-w-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
-            <h2 id="recent-projects-heading" className="font-semibold">{showAll ? "All projects" : "Recent projects"}</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted px-4 py-3">
+            <h2 id="recent-projects-heading" className="workspace-heading">{showAll ? "All projects" : "Recent projects"}</h2>
             {recent.length > 5 && (
               <Button size="sm" variant="ghost" onClick={() => setShowAll(value => !value)}>
                 {showAll ? "Show recent" : `View all ${recent.length}`}
@@ -174,7 +154,7 @@ export function HomeDashboard({
             )}
           </div>
           {recent.length === 0 ? (
-            <div className="space-y-3 p-6 text-center">
+            <div className="space-y-3 px-5 py-10 text-center">
               <FolderOpen aria-hidden="true" className="mx-auto size-7 text-primary" />
               <h3 className="font-medium">No projects yet</h3>
               <p className="text-sm text-muted-foreground">Create a project to upload a file, connect a database or try a sample dataset.</p>
@@ -188,17 +168,17 @@ export function HomeDashboard({
                 const completed = project.stages.filter(stage => stage.status === "completed").length;
                 const endpoints = project.deployments.filter(deployment => deployment.status === "active").length;
                 return (
-                  <li key={project.id} className="grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+                  <li key={project.id} className="grid gap-3 p-4 hover:bg-muted/60 sm:grid-cols-[minmax(0,1fr)_auto]">
                     <div className="min-w-0 space-y-1.5">
                       <button type="button" onClick={() => onOpenProject(project.id)} className="block max-w-full truncate rounded text-left text-sm font-semibold hover:text-primary">
                         {project.name}
                       </button>
-                      <p className="truncate text-xs text-muted-foreground">
+                      <p className="truncate text-[13px] text-muted-foreground">
                         {project.source
                           ? `${project.source.name} · ${project.source.rowCount.toLocaleString()} rows × ${project.source.colCount} columns`
                           : "No dataset attached"}
                       </p>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
                         <Badge variant="secondary">{STAGE_NAMES[project.currentStage]} · {completed}/{project.stages.length}</Badge>
                         <span>{liveRuns?.get(project.id)?.length ?? runs.length} runs</span>
                         {endpoints > 0 && <span>{endpoints} live API{endpoints === 1 ? "" : "s"}</span>}
@@ -206,7 +186,7 @@ export function HomeDashboard({
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1 sm:flex-col sm:items-end">
-                      <time dateTime={new Date(project.updatedAt).toISOString()} className="mr-1 text-xs text-muted-foreground sm:mr-0">
+                      <time dateTime={new Date(project.updatedAt).toISOString()} className="mr-1 text-[13px] text-muted-foreground sm:mr-0">
                         {dateFormat.format(project.updatedAt)}
                       </time>
                       <Button size="sm" variant="ghost" aria-label={`Open lineage for ${project.name}`} onClick={() => onOpenProjectDag(project.id)}>
@@ -221,33 +201,8 @@ export function HomeDashboard({
         </section>
 
         <div className="min-w-0 space-y-5">
-          <section aria-labelledby="training-jobs-heading" className="bi-card">
-            <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
-              <h2 id="training-jobs-heading" className="flex items-center gap-2 font-semibold"><Activity aria-hidden="true" className="size-4 text-primary" />Training jobs</h2>
-              {liveRuns && <Badge variant="secondary">{jobs.length} active</Badge>}
-            </div>
-            {checkingJobs && <div role="status" className="space-y-2 p-4 text-sm text-muted-foreground">Checking training jobs…<Skeleton className="mt-2 h-8" /></div>}
-            {partialJobs && <p role="status" className="px-4 py-3 text-sm text-muted-foreground">Live job status is unavailable for {liveRuns?.size ? "some projects" : "your projects"}.</p>}
-            {!checkingJobs && !partialJobs && !jobs.length && <p className="px-4 py-5 text-sm text-muted-foreground">No queued or running jobs.</p>}
-            {jobs.length > 0 && (
-              <ul className="max-h-80 divide-y overflow-auto">
-                {jobs.map(job => (
-                  <li key={job.id}>
-                    <button type="button" onClick={() => onOpenProject(job.project.id, "train")} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/60">
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">{job.project.name}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{[job.problemType.replaceAll("_", " "), job.targetColumn].filter(Boolean).join(" · ")}</span>
-                      </span>
-                      <Badge variant={job.status === "running" ? "default" : "secondary"}>{job.status === "running" ? "Running" : "Queued"}</Badge>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-
           <section aria-labelledby="alerts-heading" className="bi-card">
-            <div className="flex items-center justify-between gap-2 border-b px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-b bg-muted px-4 py-3">
               <h2 id="alerts-heading" className="flex items-center gap-2 font-semibold"><Bell aria-hidden="true" className="size-4 text-primary" />Alerts</h2>
               <Badge variant="secondary">{alerts.length}</Badge>
             </div>
@@ -260,7 +215,7 @@ export function HomeDashboard({
                     <button type="button" onClick={() => onOpenProject(alert.project.id, alert.stage)} className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-muted/60">
                       <span className="min-w-0 flex-1">
                         <span className="block break-words text-sm font-medium">{alert.title}</span>
-                        <span className="block truncate text-xs text-muted-foreground">{alert.project.name}</span>
+                        <span className="block truncate text-[13px] text-muted-foreground">{alert.project.name}</span>
                       </span>
                       <Badge variant={alert.severity === "critical" ? "destructive" : "secondary"}>{alert.severity === "critical" ? "Critical" : "Warning"}</Badge>
                       <ArrowRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
@@ -270,8 +225,53 @@ export function HomeDashboard({
               </ul>
             )}
           </section>
+
+          <section aria-labelledby="training-jobs-heading" className="bi-card">
+            <div className="flex items-center justify-between gap-2 border-b bg-muted px-4 py-3">
+              <h2 id="training-jobs-heading" className="flex items-center gap-2 font-semibold"><Activity aria-hidden="true" className="size-4 text-primary" />Training jobs</h2>
+              {liveRuns && <Badge variant="secondary">{jobs.filter(job => job.status !== "failed").length} active</Badge>}
+            </div>
+            {checkingJobs && <div role="status" className="space-y-2 p-4 text-sm text-muted-foreground">Checking training jobs…<Skeleton className="mt-2 h-8" /></div>}
+            {partialJobs && <p role="status" className="px-4 py-3 text-sm text-muted-foreground">Live job status is unavailable for {liveRuns?.size ? "some projects" : "your projects"}.</p>}
+            {!checkingJobs && !partialJobs && !jobs.length && <p className="px-4 py-5 text-sm text-muted-foreground">No queued or running jobs.</p>}
+            {jobs.length > 0 && (
+              <ul className="max-h-80 divide-y overflow-auto">
+                {jobs.map(job => (
+                  <li key={job.id}>
+                    <button type="button" onClick={() => onOpenProject(job.project.id, "train")} className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/60">
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">{job.project.name}</span>
+                        <span className="block truncate text-[13px] text-muted-foreground">{[job.problemType.replaceAll("_", " "), job.targetColumn].filter(Boolean).join(" · ")}</span>
+                      </span>
+                      <Badge variant={job.status === "failed" ? "destructive" : "secondary"}>{job.status === "failed" ? "Failed" : job.status === "running" ? "Running" : "Queued"}</Badge>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </div>
       </div>
+      {projects.length > 0 && <section aria-label="Workspace statistics" className="border-y">
+        <dl className="grid grid-cols-2 gap-y-4 py-4 sm:grid-cols-3 xl:grid-cols-6">
+          {metrics.map(({ label, value, icon: Icon }) => (
+            <div className="min-w-0 px-3 sm:px-4" key={label}>
+              <dt className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+                <Icon aria-hidden="true" className="size-4 shrink-0 text-primary" />{label}
+              </dt>
+              <dd className="bi-kpi-value mt-2 break-words text-xl font-semibold text-foreground sm:text-2xl">{value.toLocaleString()}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>}
+
+      <section aria-label="Quick actions" className="flex flex-wrap items-center gap-2 border-t pt-4">
+        <h2 className="px-1 text-sm font-semibold">Workspace tools</h2>
+        <Button size="sm" variant="outline" onClick={onOpenMlOps}><Database />Data Studio</Button>
+        <Button size="sm" variant="outline" onClick={onOpenLlmOps}><Sparkles />LLM Ops</Button>
+        <Button size="sm" variant="outline" onClick={onOpenCommandPalette}><Search />Search workspace</Button>
+      </section>
+
     </main>
   );
 }

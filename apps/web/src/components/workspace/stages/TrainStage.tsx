@@ -183,8 +183,8 @@ export function TrainStage() {
     <div className="mx-auto w-full min-w-0 max-w-[1440px] space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <h2 className="text-lg font-semibold flex items-center gap-2">
-            {isVision ? <ImageIcon className="w-5 h-5 text-indigo-600" /> : <Brain className="w-5 h-5 text-indigo-600" />}
+          <h2 className="workspace-title flex items-center gap-2">
+            {isVision ? <ImageIcon className="w-5 h-5 text-primary" /> : <Brain className="w-5 h-5 text-primary" />}
             {isVision ? "Computer vision training" : "Model training"}
           </h2>
           <p className="text-sm text-stone-500 mt-0.5">
@@ -236,7 +236,7 @@ export function TrainStage() {
         <div className="bi-card p-4 space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Architecture</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Architecture</label>
               <select
                 value={project?.source?.metadata?.taskType === "object_detection" ? "yolo_detector" : visionArch}
                 onChange={e => setVisionArch(e.target.value as any)}
@@ -249,7 +249,7 @@ export function TrainStage() {
               </select>
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Epochs</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Epochs</label>
               <input
                 type="number"
                 min={3}
@@ -260,7 +260,7 @@ export function TrainStage() {
               />
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Input Resolution</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Input Resolution</label>
               <select
                 value={visionSize}
                 onChange={e => setVisionSize(Number(e.target.value))}
@@ -271,7 +271,7 @@ export function TrainStage() {
               </select>
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Validation split ({(testSize * 100).toFixed(0)}%)</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Validation split ({(testSize * 100).toFixed(0)}%)</label>
               <input
                 type="range"
                 min={0.1}
@@ -287,7 +287,7 @@ export function TrainStage() {
           <button
             onClick={handleTrain}
             disabled={running}
-            className="text-xs px-3 py-1.5 bg-indigo-600 text-white rounded hover:bg-indigo-700 flex items-center gap-1.5 disabled:opacity-50"
+            className="text-xs px-3 py-1.5 bg-primary text-white rounded hover:bg-primary/90 flex items-center gap-1.5 disabled:opacity-50"
           >
             {running ? <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
             {running ? "Training PyTorch CNN…" : "Train Vision CNN"}
@@ -297,7 +297,7 @@ export function TrainStage() {
         <div className="bi-card p-4 space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Target column</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Target column</label>
               <select
                 value={problemType === "clustering" ? "" : activeTargetCol}
                 onChange={e => setTargetCol(e.target.value)}
@@ -314,7 +314,7 @@ export function TrainStage() {
               </select>
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Problem type</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Problem type</label>
               <select
                 value={problemType}
                 onChange={e => setProblemTypeOverride(e.target.value as ProblemType)}
@@ -326,7 +326,7 @@ export function TrainStage() {
               </select>
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">Test size ({(testSize * 100).toFixed(0)}%)</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">Test size ({(testSize * 100).toFixed(0)}%)</label>
               <input
                 type="range"
                 min={0.1}
@@ -338,7 +338,7 @@ export function TrainStage() {
               />
             </div>
             <div>
-              <label className="text-[10px] text-stone-500 uppercase tracking-wider">CV folds</label>
+              <label className="text-[13px] text-stone-500 uppercase tracking-wider">CV folds</label>
               <input
                 type="number"
                 min={2}
@@ -360,12 +360,12 @@ export function TrainStage() {
                     onChange={e => setIncludeNN(e.target.checked)}
                     className="rounded border-stone-300"
                   />
-                  <Cpu className="w-3.5 h-3.5 text-indigo-600" />
+                  <Cpu className="w-3.5 h-3.5 text-primary" />
                   <span>Include PyTorch Neural Network (Tabular MLP)</span>
                 </label>
                 {includeNN && (
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-stone-500">DL Epochs:</span>
+                    <span className="text-[13px] text-stone-500">DL Epochs:</span>
                     <input
                       type="number"
                       min={5}
@@ -387,7 +387,7 @@ export function TrainStage() {
                 </label>
                 {enableOptuna && (
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-stone-500">Trials:</span>
+                    <span className="text-[13px] text-stone-500">Trials:</span>
                     <input
                       type="number"
                       min={3}
@@ -411,14 +411,14 @@ export function TrainStage() {
                 <button
                   type="button"
                   onClick={() => setShowLowCode(s => !s)}
-                  className="ml-auto text-[11px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
+                  className="ml-auto text-[13px] px-2.5 py-1 border border-indigo-200 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 flex items-center gap-1"
                 >
                   <Code2 className="w-3 h-3" /> {showLowCode ? "Hide Low-Code Tuning" : "Low-Code Tuning (Monaco)"}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowIdeModal(s => !s)}
-                  className="text-[11px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 text-stone-700 flex items-center gap-1"
+                  className="text-[13px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-100 text-stone-700 flex items-center gap-1"
                 >
                   <Terminal className="w-3 h-3" /> Eject to IDE
                 </button>
@@ -426,9 +426,9 @@ export function TrainStage() {
 
               {showLowCode && (
                 <div className="space-y-1.5 p-3 rounded border border-indigo-200 bg-indigo-50/30">
-                  <div className="flex items-center justify-between text-[11px] text-indigo-900">
+                  <div className="flex items-center justify-between text-[13px] text-indigo-900">
                     <span className="font-semibold">Bounded Low-Code Tuning Overrides (PyTorch MLP, LightGBM/XGBoost, Class Weight & Threshold)</span>
-                    <span className="font-mono text-[10px] text-indigo-600">Applied safely without arbitrary exec()</span>
+                    <span className="font-mono text-[13px] text-primary">Applied safely without arbitrary exec()</span>
                   </div>
                   <LowCodeEditor value={lowCodeJson} onChange={setLowCodeJson} language="json" height={155} />
                 </div>
@@ -443,7 +443,7 @@ export function TrainStage() {
                       onClick={() => {
                         void copyToClipboard(generatePipelineSdkCode(project), "Copied IDE Python harness!");
                       }}
-                      className="text-[11px] px-2 py-0.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
+                      className="text-[13px] px-2 py-0.5 border border-stone-300 bg-white rounded hover:bg-stone-100 flex items-center gap-1"
                     >
                       <Copy className="w-3 h-3" /> Copy Script
                     </button>
@@ -470,14 +470,14 @@ export function TrainStage() {
         <div className="bi-card p-3.5 space-y-2.5">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-indigo-600" />
+              <Clock className="w-3.5 h-3.5 text-primary" />
               Experiment Runs History ({allRuns.length})
             </span>
             <div className="flex items-center gap-2">
               {training?.envSnapshot && Object.keys(training.envSnapshot).length > 0 && (
                 <button
                   onClick={() => setShowEnv(v => !v)}
-                  className="text-[11px] font-mono px-2 py-0.5 border border-stone-200 rounded bg-white hover:bg-stone-50 flex items-center gap-1 text-stone-600"
+                  className="text-[13px] font-mono px-2 py-0.5 border border-stone-200 rounded bg-white hover:bg-stone-50 flex items-center gap-1 text-stone-600"
                 >
                   <Terminal className="w-3 h-3" />
                   {showEnv ? "Hide Env" : "Env Snapshot"}
@@ -486,7 +486,7 @@ export function TrainStage() {
               {allRuns.length >= 2 && (
                 <button
                   onClick={() => setCompareOpen(true)}
-                  className="text-[11px] font-medium px-2.5 py-0.5 rounded bg-indigo-600 text-white hover:bg-indigo-700"
+                  className="text-[13px] font-medium px-2.5 py-0.5 rounded bg-primary text-white hover:bg-primary/90"
                 >
                   Side-by-Side Diff →
                 </button>
@@ -512,7 +512,7 @@ export function TrainStage() {
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] font-semibold">Run #{runNum}</span>
+                    <span className="font-mono text-[13px] font-semibold">Run #{runNum}</span>
                     {r.cacheHit ? (
                       <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-500 flex items-center gap-0.5">
                         <Zap className="w-2.5 h-2.5" /> cached
@@ -524,7 +524,7 @@ export function TrainStage() {
                     )}
                   </div>
                   <p className="font-medium truncate mt-0.5">{bestM?.algorithm || r.problemType}</p>
-                  <p className={cn("text-[10px] font-mono mt-0.5", isSelected ? "text-emerald-300" : "text-emerald-700")}>
+                  <p className={cn("text-[13px] font-mono mt-0.5", isSelected ? "text-emerald-300" : "text-emerald-700")}>
                     {displayScore(modelMetric(bestM, runMetric(r)))}
                     {r.mlflowRunId ? " • MLflow ✓" : ""}
                   </p>
@@ -534,7 +534,7 @@ export function TrainStage() {
           </div>
 
           {showEnv && training?.envSnapshot && (
-            <div className="bg-stone-50 border border-stone-200 rounded p-2.5 flex flex-wrap gap-2 text-[10px] font-mono text-stone-700">
+            <div className="bg-stone-50 border border-stone-200 rounded p-2.5 flex flex-wrap gap-2 text-[13px] font-mono text-stone-700">
               {Object.entries(training.envSnapshot).map(([k, v]) => (
                 <span key={k} className="bg-white border border-stone-200 px-2 py-0.5 rounded">
                   {k}: {String(v)}

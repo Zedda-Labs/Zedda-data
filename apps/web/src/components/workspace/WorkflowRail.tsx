@@ -14,7 +14,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Check,
-  Loader2,
   Pin,
   Settings2,
   ChevronUp,
@@ -22,7 +21,7 @@ import {
   GripVertical,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { STAGE_ORDER } from "@/lib/store";
 import type { Project, StageId } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -43,7 +42,7 @@ const STAGE_ICONS: Record<StageId, LucideIcon> = {
 };
 
 const STAGE_TITLES: Record<StageId, string> = {
-  source: "Source",
+  source: "Data sources",
   profile: "Profile",
   refine: "Refine",
   compose: "Compose",
@@ -56,9 +55,9 @@ const STAGE_TITLES: Record<StageId, string> = {
 };
 
 const STAGE_GROUPS: Array<{ label: string; stages: StageId[] }> = [
-  { label: "Data Prep", stages: ["source", "profile", "refine", "compose", "discover"] },
-  { label: "Model & DL", stages: ["train", "interpret"] },
-  { label: "Serve & Govern", stages: ["deploy", "monitor", "evolve"] },
+  { label: "Data", stages: ["source", "profile", "refine", "compose", "discover"] },
+  { label: "Modeling", stages: ["train", "interpret"] },
+  { label: "Operations", stages: ["deploy", "monitor", "evolve"] },
 ];
 
 const STORAGE_KEY = "autosage.workflow-sidebar.v1";
@@ -76,11 +75,19 @@ function readPreferences() {
       pinned: validStages(saved?.pinned),
       collapsed: typeof saved?.collapsed === "boolean"
         ? saved.collapsed
-        : window.matchMedia("(max-width: 639px)").matches,
+        : false,
     };
   } catch {
     return defaults;
   }
+}
+
+const mobileQuery = "(max-width: 639px)";
+
+function subscribeToMobileWidth(onChange: () => void) {
+  const media = window.matchMedia(mobileQuery);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
 }
 
 export function WorkflowRail({
@@ -92,7 +99,10 @@ export function WorkflowRail({
 }) {
   const [preferences, setPreferences] = useState(readPreferences);
   const [draggedStage, setDraggedStage] = useState<StageId | null>(null);
-  const { order, pinned, collapsed } = preferences;
+  const { order, pinned } = preferences;
+  const isMobile = useSyncExternalStore(subscribeToMobileWidth, () => window.matchMedia(mobileQuery).matches, () => false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+  const collapsed = isMobile ? !mobileExpanded : preferences.collapsed;
   const defaultOrder = order.every((id, index) => id === STAGE_ORDER[index]);
   const groups = defaultOrder ? STAGE_GROUPS : [{ label: "Pipeline stages", stages: order }];
 
@@ -116,25 +126,34 @@ export function WorkflowRail({
   const activeDepsCount = project.deployments.filter(d => d.status === "active").length;
 
   return (
-    <aside className={cn(
-      "relative z-10 w-12 shrink-0 border-r border-border bg-card sm:z-auto",
-      !collapsed && "sm:w-56 xl:w-60",
+    <>
+    {isMobile && mobileExpanded && (
+      <button type="button" aria-label="Dismiss workflow sidebar" className="absolute inset-0 z-[9] cursor-default bg-foreground/20" onClick={() => setMobileExpanded(false)} />
+    )}
+    <aside onKeyDown={event => {
+      if (event.key === "Escape" && isMobile && mobileExpanded) setMobileExpanded(false);
+    }} className={cn(
+      "relative z-10 w-12 shrink-0 border-r border-border bg-sidebar sm:z-auto",
+      !collapsed && "sm:w-[232px]",
     )} aria-label="Workflow sidebar">
       <div className={cn(
-        "flex h-full flex-col bg-card",
+        "flex h-full flex-col bg-sidebar",
         !collapsed && "absolute inset-y-0 left-0 w-56 border-r border-border shadow-lg sm:static sm:w-full sm:border-0 sm:shadow-none",
       )}>
       <div className={cn("flex shrink-0 items-center justify-between gap-1 border-b border-border p-2", collapsed && "flex-col")}>
         {!collapsed && (
-          <span className="text-[10px] font-semibold text-stone-500 uppercase tracking-wider px-1.5">
-            Pipeline Stages
+          <span className="text-[13px] font-semibold text-muted-foreground px-1.5">
+            Project workflow
           </span>
         )}
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          onClick={() => setPreferences(current => ({ ...current, collapsed: !current.collapsed }))}
+          onClick={() => {
+            if (isMobile) setMobileExpanded(expanded => !expanded);
+            else setPreferences(current => ({ ...current, collapsed: !current.collapsed }));
+          }}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-expanded={!collapsed}
@@ -196,7 +215,7 @@ export function WorkflowRail({
           return (
           <div key={group.label} role="group" aria-label={group.label} className="space-y-0.5">
             {!collapsed && (
-              <div className="px-3.5 pt-1 pb-0.5 text-[10px] font-medium uppercase tracking-wider text-stone-400">
+              <div className="px-3.5 pt-1 pb-0.5 text-[13px] font-medium text-muted-foreground">
                 {group.label}
               </div>
             )}
@@ -206,22 +225,19 @@ export function WorkflowRail({
               const Icon = STAGE_ICONS[id];
               const isCurrent = project.currentStage === id;
               const isCompleted = stage.status === "completed";
-              const isActive = stage.status === "active";
 
               return (
                 <button
                   key={id}
                   onClick={() => {
                     onNavigate(id);
-                    if (!collapsed && window.matchMedia("(max-width: 639px)").matches) {
-                      setPreferences(current => ({ ...current, collapsed: true }));
-                    }
+                    if (isMobile) setMobileExpanded(false);
                   }}
                   aria-label={STAGE_TITLES[id]}
                   aria-current={isCurrent ? "step" : undefined}
                   title={collapsed ? STAGE_TITLES[id] : undefined}
                   className={cn(
-                    "relative flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-xs",
+                    "relative flex w-full items-center min-h-10 gap-2 rounded-md px-2.5 py-1.5 text-sm max-sm:min-h-11",
                     isCurrent ? "bg-accent text-accent-foreground" : "hover:bg-muted",
                     collapsed && "justify-center px-0"
                   )}
@@ -229,26 +245,24 @@ export function WorkflowRail({
                   <div
                     className={cn(
                       "absolute left-0 top-0 bottom-0 w-0.5",
-                      isCurrent ? "bg-primary" : isCompleted ? "bg-emerald-400" : "bg-transparent"
+                      isCurrent ? "bg-primary" : "bg-transparent"
                     )}
                   />
 
                   <div
                     className={cn(
-                      "w-6 h-6 rounded flex items-center justify-center shrink-0",
+                      "size-6 flex items-center justify-center shrink-0",
                       isCurrent
-                        ? "bg-primary text-primary-foreground"
+                        ? "text-primary"
                         : isCompleted
-                        ? "bg-emerald-100 text-emerald-700"
-                        : "bg-stone-100 text-stone-400"
+                        ? "text-[#176649]"
+                        : "text-muted-foreground"
                     )}
                   >
                     {isCompleted ? (
-                      <Check className="w-3 h-3" />
-                    ) : isActive ? (
-                      <Loader2 className="w-3 h-3 motion-safe:animate-spin" />
+                      <Check className="size-4" />
                     ) : (
-                      <Icon className="w-3 h-3" />
+                      <Icon className="size-4" />
                     )}
                   </div>
 
@@ -257,16 +271,12 @@ export function WorkflowRail({
                       <p
                         className={cn(
                           "font-medium truncate leading-tight",
-                          isCurrent ? "text-stone-900" : isCompleted ? "text-stone-700" : "text-stone-500"
+                          isCurrent ? "text-primary" : "text-foreground"
                         )}
                       >
                         {STAGE_TITLES[id]}
                       </p>
-                      {(isCurrent || isCompleted) && (
-                        <p className="text-[10px] text-stone-400 truncate">
-                          {isCompleted ? "done" : "active"}
-                        </p>
-                      )}
+                      {isCompleted && <span className="sr-only">Completed</span>}
                     </div>
                   )}
                 </button>
@@ -278,24 +288,24 @@ export function WorkflowRail({
       </nav>
 
       {!collapsed && (
-        <div className="border-t border-stone-200 p-3 space-y-1.5 text-[10px] text-stone-500 bg-stone-50/60">
+        <div className="border-t border-border p-3 space-y-1.5 text-[13px] text-muted-foreground">
           <div className="flex justify-between">
             <span>Stages</span>
-            <span className="font-mono font-semibold text-stone-700">
+            <span className="tabular-nums font-medium text-foreground">
               {project.stages.filter(s => s.status === "completed").length}/{STAGE_ORDER.length}
             </span>
           </div>
           {project.source && (
             <div className="flex justify-between">
               <span>Dataset</span>
-              <span className="font-mono font-semibold text-stone-700 truncate ml-2">
+              <span className="tabular-nums font-medium text-foreground truncate ml-2">
                 {project.source.rowCount.toLocaleString()} × {project.source.colCount}
               </span>
             </div>
           )}
           <div className="flex justify-between">
             <span>Runs / Endpoints</span>
-            <span className="font-mono font-semibold text-stone-700">
+            <span className="tabular-nums font-medium text-foreground">
               {runsCount} / {activeDepsCount}
             </span>
           </div>
@@ -303,5 +313,6 @@ export function WorkflowRail({
       )}
       </div>
     </aside>
+    </>
   );
 }

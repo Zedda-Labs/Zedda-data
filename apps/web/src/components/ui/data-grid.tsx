@@ -13,6 +13,7 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "bas
 
 function cellText(value: unknown) {
   if (value == null) return "null";
+  if (value === "") return '""';
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
@@ -79,11 +80,11 @@ export function DataGrid({
     <section aria-label={title} className="bi-card min-w-0 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b p-3 sm:px-4">
         <div className="min-w-0">
-          <h3 className="break-words text-sm font-semibold">{title}</h3>
-          <p className="text-xs text-muted-foreground">{rows.length.toLocaleString()} loaded rows · {columns.length.toLocaleString()} columns</p>
+          <h3 className="workspace-heading break-words">{title}</h3>
+          <p className="text-[13px] text-muted-foreground">{rows.length.toLocaleString()} loaded rows · {columns.length.toLocaleString()} columns</p>
         </div>
         <div className="relative w-full sm:w-60">
-          <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+          <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-3 size-4 text-muted-foreground" />
           <Input type="search" aria-label="Search rows" placeholder="Search rows" className="pl-8" value={search}
             onChange={event => { setSearch(event.target.value); setPage(0); }} />
         </div>
@@ -95,7 +96,7 @@ export function DataGrid({
           </summary>
           <div className="grid max-h-56 gap-2 overflow-auto px-4 pb-3 sm:grid-cols-2 lg:grid-cols-3">
             {columns.map(column => (
-              <label key={column} className="min-w-0 space-y-1 text-xs text-muted-foreground">
+              <label key={column} className="min-w-0 space-y-1 text-[13px] text-muted-foreground">
                 <span className="block truncate" title={columnLabel(column)}>{columnLabel(column)}</span>
                 <Input aria-label={`Filter ${columnLabel(column)}`} placeholder="Contains…" value={Object.hasOwn(filters, column) ? filters[column] : ""}
                   onChange={event => {
@@ -108,7 +109,7 @@ export function DataGrid({
           </div>
         </details>
       )}
-      <div tabIndex={0} role="region" aria-label={`${title} table`} className="max-h-96 overflow-auto" style={{ maxHeight: maxBodyHeight }}>
+      <div tabIndex={0} role="region" aria-label={`${title} table`} className="max-h-96 overflow-auto focus-visible:-outline-offset-2" style={{ maxHeight: maxBodyHeight }}>
         {columns.length > 0 && (
           <table aria-label={title} className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: tableWidth }}>
             <colgroup>
@@ -126,7 +127,7 @@ export function DataGrid({
                     <th key={column} scope="col" aria-sort={active ? (descending ? "descending" : "ascending") : undefined}
                       className="relative border-b border-r text-left last:border-r-0">
                       <button type="button" title={label} aria-label={`Sort by ${label}`}
-                        className="flex min-h-10 w-full min-w-0 items-center gap-1 px-3 pr-5 text-xs font-semibold hover:text-primary focus-visible:-outline-offset-2"
+                        className="flex min-h-11 w-full min-w-0 items-center gap-1 px-3 pr-5 text-[13px] font-semibold hover:text-primary focus-visible:-outline-offset-2"
                         onClick={() => {
                           setSort(active && descending ? undefined : { column, descending: active });
                           setPage(0);
@@ -169,7 +170,7 @@ export function DataGrid({
                     const text = formatCell?.(value, column) ?? cellText(value);
                     return (
                       <td key={column} title={text} className={cn(
-                        "truncate border-b px-3 py-2.5 text-xs tabular-nums",
+                        "h-11 truncate border-b px-3 py-2.5 text-sm tabular-nums",
                         typeof value === "number" && "text-right",
                         value == null && "italic text-muted-foreground",
                       )}>
@@ -191,7 +192,7 @@ export function DataGrid({
           <p className="p-5 text-center text-sm text-muted-foreground">{rows.length ? "No rows match your search or filters." : "No rows to show."}</p>
         )}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs text-muted-foreground sm:px-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-[13px] text-muted-foreground sm:px-4">
         <p role="status">
           {matchingRows.length ? `${start + 1}–${start + pageRows.length} of ${matchingRows.length} rows` : "0 rows"}
         </p>
@@ -201,7 +202,7 @@ export function DataGrid({
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5">
             Rows per page
-            <select className="h-8 rounded-md border bg-card px-1.5 text-foreground" value={pageSize} onChange={event => {
+            <select className="h-8 rounded-md border border-input bg-card px-1.5 text-foreground" value={pageSize} onChange={event => {
               setPageSize(Number(event.target.value) as typeof pageSize);
               setPage(0);
             }}>

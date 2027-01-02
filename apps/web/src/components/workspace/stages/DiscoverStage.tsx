@@ -38,7 +38,7 @@ export function DiscoverStage() {
   return (
     <div className="space-y-4 max-w-7xl">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-lg font-semibold">
+        <h2 className="flex items-center gap-2 workspace-title">
           <BarChart3 aria-hidden="true" className="size-5 shrink-0 text-primary" />
           <span className="sm:hidden">BI Studio</span>
           <span className="hidden sm:inline">Data Intelligence &amp; BI Studio</span>
@@ -148,11 +148,11 @@ function SummaryTab({ project, computeChart }: any) {
               <div key={c.column} className="px-4 py-3">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-xs font-mono">{c.column}</span>
-                  <span className="text-[10px] text-stone-400">{c.unique} unique values</span>
+                  <span className="text-[13px] text-stone-400">{c.unique} unique values</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {c.topValues.map((v: any, i: number) => (
-                    <span key={i} className="text-[10px] px-2 py-0.5 bg-stone-100 rounded">
+                    <span key={i} className="text-[13px] px-2 py-0.5 bg-stone-100 rounded">
                       {v.value}: <span className="font-medium">{v.count}</span>
                     </span>
                   ))}
@@ -282,7 +282,7 @@ function NumericTab({ project, computeChart }: any) {
 
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">Distribution of {activeCol}</h3>
+          <h3 className="workspace-heading mb-3">Distribution of {activeCol}</h3>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={histogramData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -365,7 +365,7 @@ function CategoricalTab({ project, computeChart }: any) {
       {loading ? <Loading /> : chartData?.error ? <ErrorBox msg={chartData.error} /> : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Bar Chart — {activeCol}</h3>
+            <h3 className="workspace-heading mb-3">Bar Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <BarChart data={pieData}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -378,7 +378,7 @@ function CategoricalTab({ project, computeChart }: any) {
           </div>
 
           <div className="border border-stone-200 rounded-md p-4">
-            <h3 className="text-xs font-medium mb-3">Pie Chart — {activeCol}</h3>
+            <h3 className="workspace-heading mb-3">Pie Chart — {activeCol}</h3>
             <ResponsiveContainer width="100%" height={250}>
               <RPieChart>
                 <Pie data={pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" outerRadius={80}>
@@ -432,9 +432,9 @@ function CorrelationsTab({ project, computeChart }: any) {
 
   return (
     <div className="border border-stone-200 rounded-md p-4">
-      <h3 className="text-xs font-medium mb-3">Correlation Matrix ({cols.length} numeric columns)</h3>
+      <h3 className="workspace-heading mb-3">Correlation Matrix ({cols.length} numeric columns)</h3>
       <div className="overflow-auto">
-        <table className="text-[10px]">
+        <table className="text-[13px]">
           <thead>
             <tr>
               <th className="p-1"></th>
@@ -467,7 +467,7 @@ function CorrelationsTab({ project, computeChart }: any) {
           </tbody>
         </table>
       </div>
-      <div className="mt-3 flex items-center gap-2 text-[10px] text-stone-500">
+      <div className="mt-3 flex items-center gap-2 text-[13px] text-stone-500">
         <span>-1</span>
         <div className="h-2 flex-1 rounded" style={{ background: "linear-gradient(to right, #2563eb, #f3f4f6, #dc2626)" }} />
         <span>+1</span>
@@ -561,7 +561,7 @@ function MissingTab({ project, computeChart }: any) {
 
   return (
     <div className="border border-stone-200 rounded-md p-4">
-      <h3 className="text-xs font-medium mb-3">Missing Values by Column</h3>
+      <h3 className="workspace-heading mb-3">Missing Values by Column</h3>
       <ResponsiveContainer width="100%" height={300}>
         <BarChart data={chartData} layout="vertical">
           <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -651,13 +651,13 @@ function TimeSeriesTab({ project, computeChart }: any) {
     <div className="space-y-3">
       <div className="flex items-center gap-3">
         <div>
-          <label className="text-[10px] text-stone-500 uppercase">Date column</label>
+          <label className="text-[13px] text-stone-500 uppercase">Date column</label>
           <select value={activeDateCol} onChange={e => setDateCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
             {dateCols.map((c: string) => <option key={c} value={c}>{c}</option>)}
           </select>
         </div>
         <div>
-          <label className="text-[10px] text-stone-500 uppercase">Value column</label>
+          <label className="text-[13px] text-stone-500 uppercase">Value column</label>
           <select value={activeValueCol} onChange={e => setValueCol(e.target.value)} className="block text-xs px-2 py-1 border border-stone-300 rounded">
             {numericCols.map((c: any) => <option key={c.name} value={c.name}>{c.name}</option>)}
           </select>
@@ -666,7 +666,7 @@ function TimeSeriesTab({ project, computeChart }: any) {
 
       {loading ? <Loading /> : data?.error ? <ErrorBox msg={data.error} /> : (
         <div className="border border-stone-200 rounded-md p-4">
-          <h3 className="text-xs font-medium mb-3">{activeValueCol} over time (by {activeDateCol})</h3>
+          <h3 className="workspace-heading mb-3">{activeValueCol} over time (by {activeDateCol})</h3>
           <ResponsiveContainer width="100%" height={300}>
             <LineChart data={chartData}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
