@@ -36,6 +36,7 @@ export function FeatureStoreCard({
   const [lookupViewId, setLookupViewId] = useState("");
   const [lookupEntityId, setLookupEntityId] = useState("");
   const [lookupResult, setLookupResult] = useState<any>(null);
+  const [busyLookup, setBusyLookup] = useState(false);
 
   const activeDsId = datasetId && datasets.some(d => d.id === datasetId) ? datasetId : (datasets[0]?.id || "");
 
@@ -44,12 +45,12 @@ export function FeatureStoreCard({
       .then(res => {
         setViews(res.featureViews || []);
         setHealth(res.health || null);
-        if (!lookupViewId && res.featureViews?.length) {
-          setLookupViewId(res.featureViews[0].id);
+        if (res.featureViews?.length) {
+          setLookupViewId(prev => prev || res.featureViews[0].id);
         }
       })
       .catch(() => {});
-  }, [projectId, lookupViewId]);
+  }, [projectId]);
 
   useEffect(() => {
     loadViews();
@@ -150,11 +151,14 @@ export function FeatureStoreCard({
       toast.error("Select a Feature View and enter an entity_id");
       return;
     }
+    setBusyLookup(true);
     try {
       const res = await api.lookupEntityFeatures(vid, lookupEntityId.trim());
       setLookupResult(res);
     } catch (e: any) {
       toast.error(e?.message || "Lookup failed");
+    } finally {
+      setBusyLookup(false);
     }
   };
 
@@ -314,9 +318,10 @@ export function FeatureStoreCard({
             <button
               type="button"
               onClick={handleLookup}
-              className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1"
+              disabled={busyLookup}
+              className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50 flex items-center gap-1"
             >
-              <Search className="w-3.5 h-3.5" /> Lookup Entity
+              <Search className="w-3.5 h-3.5" /> {busyLookup ? "Looking up…" : "Lookup Entity"}
             </button>
           </div>
           {lookupResult && (

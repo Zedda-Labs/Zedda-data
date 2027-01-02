@@ -34,7 +34,7 @@ export function ProfileStage() {
     setProfileError(null);
     setIsProfiling(true);
     try {
-      await runProfile(force ? { force: true } : undefined);
+      await runProfile({ force: Boolean(force), stayOnStage: true });
     } catch (e: any) {
       setProfileError(e?.message || "Failed to profile dataset.");
     } finally {

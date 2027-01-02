@@ -122,7 +122,7 @@ function SummaryTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!stats || stats.error) return <ErrorBox msg={stats?.error || "Failed to load stats"} />;
@@ -223,7 +223,7 @@ function NumericTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeCol, computeChart]);
+  }, [activeCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   // build histogram - either from pre-binned data (large datasets) or raw values (small)
   const histogramData = (() => {
@@ -344,7 +344,7 @@ function CategoricalTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeCol, computeChart]);
+  }, [activeCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   const pieData = (chartData?.labels || []).map((label: string, i: number) => ({
     name: label,
@@ -418,7 +418,7 @@ function CorrelationsTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!data || data.error) return <ErrorBox msg={data?.error || "No correlations available"} />;
@@ -535,7 +535,7 @@ function MissingTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [computeChart]);
+  }, [computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (loading) return <Loading />;
   if (!data) return null;
@@ -630,7 +630,7 @@ function TimeSeriesTab({ project, computeChart }: any) {
       }
     })();
     return () => { cancelled = true; };
-  }, [activeDateCol, activeValueCol, computeChart]);
+  }, [activeDateCol, activeValueCol, computeChart, project?.activeDatasetId, project?.profile?.generatedAt, project?.cleaning?.appliedAt, project?.featureSteps?.length]);
 
   if (dateCols.length === 0) {
     return (

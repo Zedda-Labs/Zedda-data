@@ -37,7 +37,7 @@ export function TrainStage() {
   const [dlEpochs, setDlEpochs] = useState(20);
   const [visionEpochs, setVisionEpochs] = useState(10);
   const [visionSize, setVisionSize] = useState(48);
-  const [visionArch, setVisionArch] = useState<"compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector">("compact_cnn");
+  const [visionArch, setVisionArch] = useState<"compact_cnn" | "resnet18" | "mobilenet_v3_small" | "yolo_detector" | null>(null);
   const [enableOptuna, setEnableOptuna] = useState(false);
   const [optunaTrials, setOptunaTrials] = useState(6);
   const [forceRun, setForceRun] = useState(false);
@@ -115,18 +115,21 @@ export function TrainStage() {
   const problemType: ProblemType =
     problemTypeOverride || (profile?.detectedProblemType as ProblemType) || "classification";
 
+  const effectiveVisionArch =
+    visionArch ?? (project?.source?.metadata?.taskType === "object_detection" ? "yolo_detector" : "compact_cnn");
+
   const handleTrain = async () => {
     if (running) return;
     setLaunching(true);
     try {
       if (isVision) {
-        const isDet = project?.source?.metadata?.taskType === "object_detection" || visionArch === "yolo_detector";
+        const isDet = effectiveVisionArch === "yolo_detector";
         await runVisionTraining({
           epochs: visionEpochs,
           imageSize: isDet ? Math.max(64, visionSize) : visionSize,
           learningRate: 0.003,
           testSize,
-          architecture: isDet ? "yolo_detector" : visionArch,
+          architecture: effectiveVisionArch,
           pretrained: true,
           taskType: isDet ? "object_detection" : "classification",
         });
@@ -238,7 +241,7 @@ export function TrainStage() {
             <div>
               <label className="text-[13px] text-stone-500 uppercase tracking-wider">Architecture</label>
               <select
-                value={project?.source?.metadata?.taskType === "object_detection" ? "yolo_detector" : visionArch}
+                value={effectiveVisionArch}
                 onChange={e => setVisionArch(e.target.value as any)}
                 className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5 bg-white font-mono"
               >

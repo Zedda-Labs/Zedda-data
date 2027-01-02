@@ -180,7 +180,7 @@ export function ExplainabilityView({ explainability, problemType }: {
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
               <XAxis type="number" tick={{ fontSize: 10 }} />
               <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={140} />
-              <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => v.toFixed(4)} />
+              <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => Number(v ?? 0).toFixed(4)} />
               <Bar isAnimationActive={false} dataKey="importance" fill="#1f2937" />
             </BarChart>
           </ResponsiveContainer>
@@ -220,7 +220,7 @@ export function ExplainabilityView({ explainability, problemType }: {
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
               <XAxis type="number" tick={{ fontSize: 10 }} />
               <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={140} />
-              <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => v.toFixed(4)} />
+              <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => Number(v ?? 0).toFixed(4)} />
               <Bar isAnimationActive={false} dataKey="importance" fill="#6b7280" />
             </BarChart>
           </ResponsiveContainer>
@@ -354,7 +354,7 @@ export function ExplainabilityView({ explainability, problemType }: {
                 <details>
                   <summary className="text-[13px] text-stone-500 cursor-pointer hover:text-stone-700">Input features</summary>
                   <div className="mt-1 grid grid-cols-2 md:grid-cols-4 gap-1 text-[13px] font-mono">
-                    {Object.entries(ex.input).slice(0, 8).map(([k, v]: any) => (
+                    {Object.entries(ex.input || {}).slice(0, 8).map(([k, v]: any) => (
                       <span key={k} className="px-1.5 py-0.5 bg-stone-50 rounded">
                         {k}: {typeof v === "number" ? v.toFixed(3) : String(v)}
                       </span>

@@ -221,8 +221,8 @@ export function MonitorStage() {
               }))} layout="vertical">
                 <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                 <XAxis type="number" tick={{ fontSize: 10 }} />
-                <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={140} />
-                <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => v.toFixed(4)} />
+                <YAxis type="category" dataKey="feature" tick={{ fontSize: 10 }} width={165} />
+                <Tooltip contentStyle={{ fontSize: 11 }} formatter={(v: any) => Number(v ?? 0).toFixed(4)} />
                 <Bar dataKey="psi" fill="#1f2937" />
               </BarChart>
             </ResponsiveContainer>

@@ -116,6 +116,7 @@ export function ComposeStage() {
     try {
       await applyFeatureSteps(steps);
       toast.success(`Applied ${steps.length} feature step(s)`);
+      setShowBuilder(false);
     } catch (e: any) {
       toast.error(`Feature engineering failed: ${e?.message || e}`);
     } finally {
@@ -149,6 +150,7 @@ export function ComposeStage() {
       {showBuilder && (
         <CustomFeatureBuilder
           project={project}
+          running={running}
           onCancel={() => setShowBuilder(false)}
           onApply={handleApply}
         />
@@ -220,10 +222,12 @@ export function ComposeStage() {
 
 function CustomFeatureBuilder({
   project,
+  running,
   onCancel,
   onApply,
 }: {
   project: any;
+  running: boolean;
   onCancel: () => void;
   onApply: (steps: FeatureStep[]) => void;
 }) {
@@ -389,10 +393,10 @@ function CustomFeatureBuilder({
 
       <button
         onClick={() => onApply([buildStep()])}
-        disabled={isSqlExpr ? !sqlExpr.trim() : (!activeSrc1 || (needsSrc2 && !activeSrc2))}
+        disabled={running || (isSqlExpr ? !sqlExpr.trim() : (!activeSrc1 || (needsSrc2 && !activeSrc2)))}
         className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50"
       >
-        Apply Feature
+        {running ? "Applying…" : "Apply Feature"}
       </button>
     </div>
   );

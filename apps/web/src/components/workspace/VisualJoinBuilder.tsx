@@ -295,19 +295,16 @@ export function VisualJoinBuilder({
   );
 
   const updateEdgeSpec = (id: string, patch: Partial<JoinSpec>) => {
-    setJoinSpecs(prev =>
-      prev.map(spec => {
-        if (spec.id !== id) return spec;
-        const next = { ...spec, ...patch };
-        setEdges(eds =>
-          eds.map(e =>
-            e.id === id
-              ? { ...e, label: `${next.joinType.toUpperCase()}: ${next.leftKey} = ${next.rightKey}` }
-              : e
-          )
-        );
-        return next;
-      })
+    const current = joinSpecs.find(spec => spec.id === id);
+    if (!current) return;
+    const next = { ...current, ...patch };
+    setJoinSpecs(prev => prev.map(spec => (spec.id === id ? next : spec)));
+    setEdges(eds =>
+      eds.map(e =>
+        e.id === id
+          ? { ...e, label: `${next.joinType.toUpperCase()}: ${next.leftKey} = ${next.rightKey}` }
+          : e
+      )
     );
   };
 
@@ -455,6 +452,10 @@ export function VisualJoinBuilder({
           edges={edges}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
+          onEdgesDelete={(deleted) => {
+            const ids = new Set(deleted.map(d => d.id));
+            setJoinSpecs(prev => prev.filter(spec => !ids.has(spec.id)));
+          }}
           onConnect={onConnect}
           nodeTypes={NODE_TYPES}
           fitView

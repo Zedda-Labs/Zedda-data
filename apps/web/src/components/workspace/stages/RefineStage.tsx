@@ -153,7 +153,7 @@ export function RefineStage() {
       }));
       await applyCleaning(steps);
       toast.success(`Applied ${steps.length} cleaning step(s)`);
-      setTimeout(() => setRefreshSeq(s => s + 1), 200);
+      schedulePreviewRefresh();
     } catch (e: any) {
       const msg = e?.message || String(e);
       setRulesError(msg);
@@ -202,6 +202,7 @@ export function RefineStage() {
       {showAddStep && (
         <ManualStepBuilder
           project={project}
+          running={running}
           onCancel={() => setShowAddStep(false)}
           onApply={async (step) => {
             setRunning(true);
@@ -350,16 +351,19 @@ function SummaryStat({ label, value, delta, positive }: { label: string; value: 
 
 function ManualStepBuilder({
   project,
+  running,
   onCancel,
   onApply,
 }: {
   project: any;
+  running: boolean;
   onCancel: () => void;
   onApply: (step: CleaningStep) => void;
 }) {
   const [type, setType] = useState<CleaningStepType>("fill_missing");
   const [column, setColumn] = useState<string>("");
   const [strategy, setStrategy] = useState("median");
+  const [fillValue, setFillValue] = useState("");
   const [method, setMethod] = useState("label");
   const [dropCondition, setDropCondition] = useState<"isnull" | "eq" | "neq" | "gt" | "lt">("isnull");
   const [dropValue, setDropValue] = useState("");
@@ -389,7 +393,13 @@ function ManualStepBuilder({
 
   const buildStep = (): CleaningStep => {
     const params: any = {};
-    if (type === "fill_missing") params.strategy = strategy;
+    if (type === "fill_missing") {
+      params.strategy = strategy;
+      if (strategy === "constant") {
+        const numVal = Number(fillValue);
+        params.value = fillValue.trim() !== "" && !Number.isNaN(numVal) ? numVal : fillValue.trim();
+      }
+    }
     if (type === "encode_categorical") params.method = method;
     if (type === "convert_type") params.new_type = newType;
     if (type === "scale_numeric") params.method = method === "minmax" ? "minmax" : "standard";
@@ -499,6 +509,19 @@ function ManualStepBuilder({
           </div>
         )}
 
+        {type === "fill_missing" && strategy === "constant" && (
+          <div>
+            <label className="text-[13px] text-stone-500 uppercase tracking-wider">Constant fill value</label>
+            <input
+              type="text"
+              value={fillValue}
+              onChange={e => setFillValue(e.target.value)}
+              placeholder="e.g. 0 or unknown"
+              className="w-full text-xs px-2 py-1 border border-stone-300 rounded mt-0.5"
+            />
+          </div>
+        )}
+
         {(type === "encode_categorical" || type === "scale_numeric") && (
           <div>
             <label className="text-[13px] text-stone-500 uppercase tracking-wider">Method</label>
@@ -526,6 +549,7 @@ function ManualStepBuilder({
               <option value="int">Integer</option>
               <option value="str">String</option>
               <option value="bool">Boolean</option>
+              <option value="datetime">Datetime</option>
             </select>
           </div>
         )}
@@ -554,9 +578,14 @@ function ManualStepBuilder({
 
       <button
         onClick={() => onApply(buildStep())}
-        className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1.5"
+        disabled={
+          running ||
+          (needsColumn && type !== "drop_missing" && !activeColumn) ||
+          (type === "fill_missing" && strategy === "constant" && !fillValue.trim())
+        }
+        className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50 flex items-center gap-1.5"
       >
-        <Play className="w-3 h-3" /> Apply Step
+        <Play className="w-3 h-3" /> {running ? "Applying…" : "Apply Step"}
       </button>
     </div>
   );

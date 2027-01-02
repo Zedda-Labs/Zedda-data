@@ -386,6 +386,8 @@ export interface PredictionLog {
   latencyMs: number;
   status: "success" | "error";
   errorMessage?: string;
+  probability?: number;
+  probabilities?: Record<string, number>;
   boxes?: Array<{ label: string; confidence: number; bbox: number[]; bbox_norm?: number[] }>;
   imageSize?: [number, number];
   featureCacheHit?: boolean | null;

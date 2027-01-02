@@ -5,10 +5,12 @@ import type { Project } from "@/lib/types";
 import { Activity, AlertTriangle, Info, X, CheckCircle2, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
+import { toast } from "sonner";
 
 export function Cortex({ project }: { project: Project }) {
   const { applyInsight, dismissInsight } = useAutoSage();
   const [filter, setFilter] = useState<"all" | "pending" | "critical">("pending");
+  const [busyInsightId, setBusyInsightId] = useState<string | null>(null);
 
   // dedupe and filter insights
   const seen = new Set<string>();
@@ -109,16 +111,28 @@ export function Cortex({ project }: { project: Project }) {
                   <div className="flex gap-1 pl-5">
                     {insight.suggestedAction && (
                       <button
-                        onClick={() => applyInsight(insight.id)}
-                        className="text-[10px] px-2 py-1 bg-stone-900 text-white rounded hover:bg-stone-800 flex items-center gap-1"
+                        disabled={busyInsightId === insight.id}
+                        onClick={async () => {
+                          setBusyInsightId(insight.id);
+                          try {
+                            await applyInsight(insight.id);
+                            toast.success(insight.suggestedAction?.label || "Applied insight action");
+                          } catch (e: any) {
+                            toast.error(e?.message || "Failed to apply insight action");
+                          } finally {
+                            setBusyInsightId(null);
+                          }
+                        }}
+                        className="text-[10px] px-2 py-1 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50 flex items-center gap-1"
                       >
                         <Zap className="w-2.5 h-2.5" />
-                        {insight.suggestedAction.label}
+                        {busyInsightId === insight.id ? "Working…" : insight.suggestedAction.label}
                       </button>
                     )}
                     <button
+                      disabled={busyInsightId === insight.id}
                       onClick={() => dismissInsight(insight.id)}
-                      className="text-[10px] px-2 py-1 text-stone-500 hover:bg-stone-100 rounded"
+                      className="text-[10px] px-2 py-1 text-stone-500 hover:bg-stone-100 rounded disabled:opacity-50"
                     >
                       Dismiss
                     </button>

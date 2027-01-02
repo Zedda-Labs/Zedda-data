@@ -428,13 +428,32 @@ export function DeployStage() {
                   {/* Expected Response */}
                   <div>
                     <p className="text-[13px] text-stone-500 uppercase tracking-wider mb-1">Expected Response</p>
-                    <pre className="text-[13px] font-mono bg-stone-50 text-stone-700 p-3 rounded">{JSON.stringify({
-                      deployment_id: dep.id,
-                      prediction: 1,
-                      probability: 0.87,
-                      latency_ms: 12.4,
-                      timestamp: new Date().toISOString()
-                    }, null, 2)}</pre>
+                    <pre className="text-[13px] font-mono bg-stone-50 text-stone-700 p-3 rounded">{JSON.stringify(
+                      isVisionModel
+                        ? {
+                            deployment_id: dep.id,
+                            prediction: "defect",
+                            confidence: 0.94,
+                            latency_ms: 24.1,
+                            timestamp: "2026-01-01T00:00:00.000Z",
+                          }
+                        : project.trainingRun?.problemType === "regression"
+                        ? {
+                            deployment_id: dep.id,
+                            prediction: 42.85,
+                            latency_ms: 11.2,
+                            timestamp: "2026-01-01T00:00:00.000Z",
+                          }
+                        : {
+                            deployment_id: dep.id,
+                            prediction: 1,
+                            probability: 0.87,
+                            latency_ms: 12.4,
+                            timestamp: "2026-01-01T00:00:00.000Z",
+                          },
+                      null,
+                      2
+                    )}</pre>
                   </div>
                 </div>
               </div>
@@ -662,8 +681,9 @@ client.log_feedback(
                     <pre className="text-xs font-mono bg-stone-50 p-2 rounded">
                       {JSON.stringify({
                         prediction: testResult.output ?? testResult.prediction,
-                        probability: testResult.probability,
-                        boxes: testResult.boxes,
+                        ...(testResult.probability !== undefined ? { probability: testResult.probability } : {}),
+                        ...(testResult.probabilities ? { probabilities: testResult.probabilities } : {}),
+                        ...(testResult.boxes ? { boxes: testResult.boxes } : {}),
                       }, null, 2)}
                     </pre>
                   </div>
