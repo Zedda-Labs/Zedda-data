@@ -2,7 +2,7 @@
 
 import { useAutoSage, STAGE_NAMES } from "@/lib/store";
 import type { Project } from "@/lib/types";
-import { Activity, AlertTriangle, Info, X, CheckCircle2, Zap } from "lucide-react";
+import { Activity, AlertTriangle, Info, CheckCircle2, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useState } from "react";
 import { toast } from "sonner";

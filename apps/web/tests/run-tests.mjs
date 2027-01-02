@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:path";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { run } from "node:test";
@@ -20,6 +19,7 @@ const filesToCompile = [
   path.join(webRoot, "src", "lib", "api.ts"),
   path.join(webRoot, "src", "lib", "utils.ts"),
   path.join(webRoot, "src", "lib", "pipelineCodegen.ts"),
+  path.join(webRoot, "src", "lib", "report-export.ts"),
 ];
 
 const compilerOptions = {

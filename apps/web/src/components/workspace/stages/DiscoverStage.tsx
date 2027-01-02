@@ -10,7 +10,6 @@ import {
   ArrowRight, BarChart3, Loader2, Table, BarChart2,
   Grid3x3, Calendar, AlertCircle, PieChart, LayoutGrid,
 } from "lucide-react";
-import { toast } from "sonner";
 import {
   LineChart, Line, BarChart, Bar, PieChart as RPieChart, Pie, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from "recharts";
@@ -238,7 +237,6 @@ function NumericTab({ project, computeChart }: any) {
       const out: { bin: string; count: number }[] = [];
       for (let i = 0; i < counts.length; i++) {
         const lo = parseFloat(String(bins[i]));
-        const hi = bins[i + 1] != null ? parseFloat(String(bins[i + 1])) : lo + (lo - parseFloat(String(bins[0] ?? 0)));
         out.push({
           bin: `${isNaN(lo) ? bins[i] : lo.toFixed(1)}`,
           count: counts[i],

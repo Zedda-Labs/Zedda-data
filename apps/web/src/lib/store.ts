@@ -1503,7 +1503,7 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
         backendDatasetIds: { ...state.backendDatasetIds, [pid]: result.clean_dataset_id },
       }));
 
-      const mergedSteps: CleaningStep[] = steps.map((s, i) => ({
+      const mergedSteps: CleaningStep[] = steps.map((s) => ({
         ...s,
         id: s.id || uid("step"),
         appliedAt: now(),

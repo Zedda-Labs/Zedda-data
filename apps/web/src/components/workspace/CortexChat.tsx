@@ -103,6 +103,7 @@ export function CortexChat({ onClose }: { onClose: () => void }) {
         <div className="flex gap-1">
           <input
             type="text"
+            aria-label="Ask Cortex"
             value={input}
             onChange={e => setInput(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); handleSend(); } }}

@@ -171,7 +171,7 @@ export function HomeDashboard({
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="workspace-title">Workspace overview</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Resume projects, follow training and review alerts.</p>
+          <p className="mt-1 text-sm text-muted-foreground">AutoSage Data workbench — resume projects, track training runs, and review alerts.</p>
         </div>
         <Button onClick={createProject} disabled={creating}><Upload />{creating ? "Creating project…" : "New dataset project"}</Button>
       </header>

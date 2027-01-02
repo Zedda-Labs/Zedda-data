@@ -9,7 +9,7 @@ import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
 import { VisualJoinBuilder } from "@/components/workspace/VisualJoinBuilder";
 import {
-  Upload as UploadIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Cpu, ArrowRight, Plug,
+  Upload as UploadIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Cpu, ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 

@@ -329,7 +329,7 @@ export default function Home() {
               role="status"
               className="text-[13px] font-mono border-emerald-200 bg-emerald-50 text-emerald-700"
             >
-              <span className="sr-only sm:not-sr-only">Core Engine </span>Online
+              <span className="whitespace-nowrap"><span className="sr-only sm:not-sr-only">Core Engine </span>Online</span>
             </Badge>
           ) : (
             <button

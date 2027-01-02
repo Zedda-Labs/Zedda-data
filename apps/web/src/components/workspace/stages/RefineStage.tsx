@@ -5,7 +5,7 @@ import { DataGrid } from "@/components/ui/data-grid";
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useAutoSage } from "@/lib/store";
 import * as api from "@/lib/api";
-import { Wand2, Loader2, Plus, Trash2, Play, History, FileText, AlertTriangle, CheckCircle2, ArrowRight } from "lucide-react";
+import { Wand2, Loader2, Plus, Play, History, FileText, AlertTriangle, CheckCircle2 } from "lucide-react";
 import type { CleaningStep, CleaningStepType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
