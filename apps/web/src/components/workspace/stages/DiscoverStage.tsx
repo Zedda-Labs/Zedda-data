@@ -81,7 +81,9 @@ export function DiscoverStage() {
 
       {/* Tab content */}
       <div className="space-y-4">
-        {activeTab === "bi" && <BIReportCanvas key={`${project.id}:${project.activeDatasetId ?? project.source?.id ?? ""}`} project={project} />}
+        <div hidden={activeTab !== "bi"}>
+          <BIReportCanvas key={`${project.id}:${project.activeDatasetId ?? project.source?.id ?? ""}`} project={project} />
+        </div>
         {activeTab === "summary" && <SummaryTab project={project} computeChart={computeChart} />}
         {activeTab === "numeric" && <NumericTab project={project} computeChart={computeChart} />}
         {activeTab === "categorical" && <CategoricalTab project={project} computeChart={computeChart} />}

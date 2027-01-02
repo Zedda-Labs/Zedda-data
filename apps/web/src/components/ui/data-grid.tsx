@@ -111,7 +111,7 @@ export function DataGrid({
       )}
       <div tabIndex={0} role="region" aria-label={`${title} table`} className="max-h-96 overflow-auto focus-visible:-outline-offset-2" style={{ maxHeight: maxBodyHeight }}>
         {columns.length > 0 && (
-          <table aria-label={title} className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: tableWidth }}>
+          <table aria-label={title} className="table-fixed border-separate border-spacing-0 text-sm" style={{ width: tableWidth, minWidth: "100%" }}>
             <colgroup>
               {columns.map(column => <col key={column} style={{ width: columnWidth(column) }} />)}
             </colgroup>

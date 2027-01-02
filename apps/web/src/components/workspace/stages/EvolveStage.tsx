@@ -7,7 +7,7 @@ import type { ModelVersionRecord, RegisteredModelRecord } from "@/lib/types";
 import { ModelVersionTraceDrawer } from "@/components/workspace/ModelVersionTraceDrawer";
 import {
   RefreshCw, Loader2, GitCompareArrows, History, Zap,
-  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play, GitBranch,
+  CheckCircle2, ShieldCheck, ArrowUpRight, RotateCcw, AlertTriangle, FileCheck2, Layers, Clock, Play, GitBranch, Pause, Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -81,6 +81,32 @@ export function EvolveStage() {
       loadSchedules();
     } catch (e: any) {
       toast.error(e?.message || "Failed to run schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
+  const handleToggleSchedule = async (jobId: string, enabled: boolean) => {
+    setSchedBusy(true);
+    try {
+      await api.updateSchedule(jobId, { enabled });
+      toast.success(enabled ? "Schedule enabled" : "Schedule paused");
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to update schedule");
+    } finally {
+      setSchedBusy(false);
+    }
+  };
+
+  const handleDeleteSchedule = async (jobId: string) => {
+    setSchedBusy(true);
+    try {
+      await api.deleteSchedule(jobId);
+      toast.success("Schedule deleted");
+      loadSchedules();
+    } catch (e: any) {
+      toast.error(e?.message || "Failed to delete schedule");
     } finally {
       setSchedBusy(false);
     }
@@ -542,13 +568,31 @@ export function EvolveStage() {
                 {s.lastStatus && (
                   <span className="px-1.5 py-0.5 rounded bg-stone-100 font-mono text-[13px]">{s.lastStatus}</span>
                 )}
-                <button
-                  onClick={() => handleRunScheduleNow(s.id)}
-                  disabled={schedBusy}
-                  className="ml-auto text-[13px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
-                >
-                  <Play className="w-3 h-3" /> Run Now
-                </button>
+                <div className="ml-auto flex items-center gap-1.5">
+                  <button
+                    onClick={() => handleToggleSchedule(s.id, !s.enabled)}
+                    disabled={schedBusy}
+                    className="text-[13px] px-2 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1 disabled:opacity-50"
+                  >
+                    {s.enabled === false ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                    {s.enabled === false ? "Enable" : "Pause"}
+                  </button>
+                  <button
+                    onClick={() => handleRunScheduleNow(s.id)}
+                    disabled={schedBusy}
+                    className="text-[13px] px-2.5 py-1 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Play className="w-3 h-3" /> Run Now
+                  </button>
+                  <button
+                    onClick={() => handleDeleteSchedule(s.id)}
+                    disabled={schedBusy}
+                    aria-label={`Delete schedule ${s.name}`}
+                    className="text-[13px] p-1.5 border border-stone-300 rounded hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

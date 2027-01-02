@@ -19,7 +19,19 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ReportGrid, visualHeight, visualWidth } from "./ReportGrid";
 import { buildWidgetQuery, isDateDimension, widgetNumberFormat, type BIQuery } from "@/lib/bi-widget-query";
+import { csvFile, fileName } from "@/lib/report-export";
 import { ReportExportDialog } from "./ReportExportDialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 type Selection = { column: string; value: string | null };
 type QueryFilters = Parameters<typeof api.runBIQuery>[1]["filters"];
@@ -116,7 +128,7 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
   dashboard?: BIDashboardConfig;
   onOpenReport: (id: string | null) => void;
 }) {
-  const { backendDatasetIds, saveBIDashboard } = useAutoSage();
+  const { backendDatasetIds, saveBIDashboard, deleteBIDashboard } = useAutoSage();
   const datasetId = project.activeDatasetId || backendDatasetIds[project.id] || project.source?.id;
   const [reportId, setReportId] = useState(dashboard?.id);
   const [reportName, setReportName] = useState(dashboard?.name || `${project.name} Analytics`);
@@ -145,6 +157,7 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
     options?: Array<{ val: string | null; count: number }>;
   }>();
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [saveError, setSaveError] = useState<string>();
 
   useEffect(() => {
@@ -370,7 +383,43 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
                 {project.biDashboards?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
               </select>
             </label>
-            <Button size="sm" variant="ghost" disabled={saving} onClick={() => switchReport(null)}><Plus />New report</Button>
+            <Button size="sm" variant="ghost" disabled={saving || deleting} onClick={() => switchReport(null)}><Plus />New report</Button>
+            {reportId && (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="sm" variant="ghost" disabled={saving || deleting} className="text-destructive hover:text-destructive">
+                    <Trash2 /> Delete report
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Delete “{reportName || "this report"}”?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This permanently removes the saved BI report from the project.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={async () => {
+                        setDeleting(true);
+                        try {
+                          await deleteBIDashboard(reportId);
+                          toast.success("Report deleted");
+                          onOpenReport(null);
+                        } catch (e: any) {
+                          toast.error(e?.message || "Failed to delete report");
+                        } finally {
+                          setDeleting(false);
+                        }
+                      }}
+                    >
+                      Delete report
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
             <div className="flex items-center gap-1.5 sm:ml-auto">
               <span className="mr-1 text-xs font-medium text-muted-foreground">Theme</span>
               {Object.entries(ACCENT_PALETTES).map(([key, colors]) => (
@@ -678,16 +727,20 @@ function BIWidgetCard({
 
   const exportCsv = () => {
     if (!data?.rows?.length) return;
-    const cols = data.columns;
-    const field = (value: unknown) => `"${String(value ?? "").replaceAll('"', '""')}"`;
-    const lines = [cols.map(field).join(","), ...data.rows.map(r => cols.map(c => field(r[c])).join(","))];
-    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const csv = csvFile({
+      widget,
+      dimension: dimKey,
+      metric: metricAlias,
+      measureLabel,
+      result: data,
+    });
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${widget.title.toLowerCase().replace(/\s+/g, "_")}.csv`;
+    a.download = `${fileName(widget.title)}.csv`;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const rows = visibleData?.rows ?? [];

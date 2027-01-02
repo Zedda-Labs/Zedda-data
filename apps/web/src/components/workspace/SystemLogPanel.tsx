@@ -6,7 +6,7 @@ import { Terminal, X, Search, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export function SystemLogPanel({ onClose }: { onClose: () => void }) {
-  const { currentProjectId, projects } = useAutoSage();
+  const { currentProjectId, projects, clearLogs } = useAutoSage();
   const project = projects.find(p => p.id === currentProjectId);
   const [filter, setFilter] = useState<string>("");
   const [levelFilter, setLevelFilter] = useState<string>("all");
@@ -35,9 +35,21 @@ export function SystemLogPanel({ onClose }: { onClose: () => void }) {
           <span className="text-xs font-medium">System Logs</span>
           <span className="text-[10px] text-stone-400">({project.logs.length} total)</span>
         </div>
-        <button onClick={onClose} className="text-stone-400 hover:text-stone-600">
-          <X className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void clearLogs()}
+            disabled={project.logs.length === 0}
+            className="text-[11px] px-2 py-1 rounded text-stone-500 hover:bg-stone-100 hover:text-stone-800 disabled:opacity-40 flex items-center gap-1"
+            title="Clear system logs"
+          >
+            <Trash2 className="w-3 h-3" />
+            Clear
+          </button>
+          <button type="button" onClick={onClose} className="text-stone-400 hover:text-stone-600" aria-label="Close system logs">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Filters */}

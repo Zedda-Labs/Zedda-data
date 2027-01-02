@@ -527,6 +527,7 @@ interface AutoSageStore {
   completeStage: (stage: StageId) => Promise<void>;
 
   log: (level: SystemLog["level"], category: string, message: string, details?: any) => Promise<void>;
+  clearLogs: () => Promise<void>;
 
   // source & multi-table BI
   uploadDataset: (file: File) => Promise<{ success: boolean; error?: string }>;
@@ -540,6 +541,7 @@ interface AutoSageStore {
     outputName?: string;
   }) => Promise<{ success: boolean; error?: string }>;
   saveBIDashboard: (name: string, layout: BIReportLayout, existingId?: string, description?: string | null) => Promise<BIDashboardConfig>;
+  deleteBIDashboard: (dashboardId: string) => Promise<void>;
 
   // profile
   runProfile: (options?: { force?: boolean; stayOnStage?: boolean }) => Promise<void>;
@@ -763,12 +765,19 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     await db.clearUnscopedLegacyProjects().catch(() => {});
     if (gen !== activeAuthGeneration) return;
 
-    const cached = await db.listProjects(finalNs);
+    const [cached, savedLogs] = await Promise.all([
+      db.listProjects(finalNs),
+      db.readLogs().catch(() => [] as SystemLog[]),
+    ]);
     if (gen !== activeAuthGeneration) return;
+    const recentSavedLogs = savedLogs.slice(-500);
+    const hydratedCached = cached.map(p => (
+      p.logs?.length ? p : { ...p, logs: recentSavedLogs }
+    ));
 
     const initialDatasetIds: Record<string, string> = {};
     const initialDeployments: Record<string, { id: string; apiKey: string; version: string; curlExample: string }[]> = {};
-    for (const p of cached) {
+    for (const p of hydratedCached) {
       const dsId = p.activeDatasetId || p.source?.id;
       if (dsId) initialDatasetIds[p.id] = dsId;
       const deps = (p.deployments || [])
@@ -778,10 +787,10 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
 
     set({
-      projects: cached,
-      currentProjectId: get().currentProjectId && cached.some(p => p.id === get().currentProjectId)
+      projects: hydratedCached,
+      currentProjectId: get().currentProjectId && hydratedCached.some(p => p.id === get().currentProjectId)
         ? get().currentProjectId
-        : (cached[0]?.id || null),
+        : (hydratedCached[0]?.id || null),
       backendDatasetIds: initialDatasetIds,
       backendDeployments: initialDeployments,
       bootstrapped: true,
@@ -828,7 +837,9 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
       }
       if (gen !== activeAuthGeneration) return;
 
-      const allProjects = [...hydrated, ...localOnly];
+      const allProjects = [...hydrated, ...localOnly].map(p => (
+        p.logs?.length ? p : { ...p, logs: recentSavedLogs }
+      ));
       for (const lo of localOnly) {
         if (lo.activeDatasetId || lo.source?.id) {
           syncedDatasetIds[lo.id] = (lo.activeDatasetId || lo.source?.id)!;
@@ -1204,6 +1215,13 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     }
   },
 
+  clearLogs: async () => {
+    await db.clearLogs();
+    set(state => ({
+      projects: state.projects.map(p => ({ ...p, logs: [] })),
+    }));
+  },
+
   // ----------------------------------------------------------
   // SOURCE: UPLOAD
   // ----------------------------------------------------------
@@ -1371,6 +1389,12 @@ export const useAutoSage = create<AutoSageStore>((set, get) => ({
     await get().refreshProjectDetail();
     await get().log("audit", "discover", `Saved BI dashboard '${name}' (${layout.widgets.length} widgets)`);
     return dashboard;
+  },
+
+  deleteBIDashboard: async (dashboardId) => {
+    await api.deleteBIDashboard(dashboardId);
+    await get().refreshProjectDetail();
+    await get().log("audit", "discover", `Deleted BI dashboard ${dashboardId}`);
   },
 
   // ----------------------------------------------------------

@@ -3,12 +3,31 @@
 import { useEffect, useState } from "react";
 import {
   Activity, ArrowRight, Bell, Brain, Database, FolderOpen, GitBranch,
-  Layers, Rocket, Search, Sparkles, Upload,
+  Layers, Pencil, Rocket, Search, Sparkles, Trash2, Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { listTrainingRuns, type TrainingRunSummary } from "@/lib/api";
 import { STAGE_NAMES } from "@/lib/store";
 import type { Project, StageId } from "@/lib/types";
@@ -19,6 +38,8 @@ interface HomeDashboardProps {
   onNewDataset: () => Promise<void>;
   onOpenProject: (projectId: string, stage?: StageId) => void;
   onOpenProjectDag: (projectId: string) => void;
+  onRenameProject?: (projectId: string, name: string) => Promise<void>;
+  onDeleteProject?: (projectId: string) => Promise<void>;
   onOpenMlOps: () => void;
   onOpenLlmOps: () => void;
   onOpenCommandPalette: () => void;
@@ -62,10 +83,15 @@ const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "nu
 
 export function HomeDashboard({
   projects, backendReady, onNewDataset, onOpenProject, onOpenProjectDag,
+  onRenameProject, onDeleteProject,
   onOpenMlOps, onOpenLlmOps, onOpenCommandPalette,
 }: HomeDashboardProps) {
   const [showAll, setShowAll] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<Project | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [mutating, setMutating] = useState(false);
   const scope = JSON.stringify(projects.filter(project => !project.isLocalOnly).map(project => project.id).sort());
   const [jobSnapshot, setJobSnapshot] = useState<{
     scope: string;
@@ -189,9 +215,38 @@ export function HomeDashboard({
                       <time dateTime={new Date(project.updatedAt).toISOString()} className="mr-1 text-[13px] text-muted-foreground sm:mr-0">
                         {dateFormat.format(project.updatedAt)}
                       </time>
-                      <Button size="sm" variant="ghost" aria-label={`Open lineage for ${project.name}`} onClick={() => onOpenProjectDag(project.id)}>
-                        <GitBranch />Lineage
-                      </Button>
+                      <div className="flex items-center gap-0.5">
+                        <Button size="sm" variant="ghost" aria-label={`Open lineage for ${project.name}`} onClick={() => onOpenProjectDag(project.id)}>
+                          <GitBranch />Lineage
+                        </Button>
+                        {onRenameProject && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-8 text-muted-foreground hover:text-foreground"
+                            aria-label={`Rename ${project.name}`}
+                            title="Rename project"
+                            onClick={() => {
+                              setRenameTarget(project);
+                              setRenameValue(project.name);
+                            }}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                        )}
+                        {onDeleteProject && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="size-8 text-muted-foreground hover:text-destructive"
+                            aria-label={`Delete ${project.name}`}
+                            title="Delete project"
+                            onClick={() => setDeleteTarget(project)}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </li>
                 );
@@ -252,6 +307,79 @@ export function HomeDashboard({
           </section>
         </div>
       </div>
+
+      <Dialog open={Boolean(renameTarget)} onOpenChange={(open) => { if (!open) setRenameTarget(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Rename project</DialogTitle>
+            <DialogDescription>Update the display name for this workspace project.</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const nextName = renameValue.trim();
+              if (!renameTarget || !nextName || !onRenameProject) return;
+              setMutating(true);
+              try {
+                await onRenameProject(renameTarget.id, nextName);
+                toast.success(`Renamed project to "${nextName}"`);
+                setRenameTarget(null);
+              } catch (err: any) {
+                toast.error(err?.message || "Failed to rename project");
+              } finally {
+                setMutating(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <Input
+              aria-label="Project name"
+              value={renameValue}
+              onChange={(e) => setRenameValue(e.target.value)}
+              maxLength={120}
+              autoFocus
+            />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRenameTarget(null)}>Cancel</Button>
+              <Button type="submit" disabled={mutating || !renameValue.trim()}>
+                {mutating ? "Saving…" : "Save"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{deleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes the project, local datasets, models, and deployments from your workspace.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={mutating}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={mutating}
+              onClick={async () => {
+                if (!deleteTarget || !onDeleteProject) return;
+                setMutating(true);
+                try {
+                  await onDeleteProject(deleteTarget.id);
+                  toast.success(`Deleted "${deleteTarget.name}"`);
+                  setDeleteTarget(null);
+                } catch (err: any) {
+                  toast.error(err?.message || "Failed to delete project");
+                } finally {
+                  setMutating(false);
+                }
+              }}
+            >
+              {mutating ? "Deleting…" : "Delete project"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {projects.length > 0 && <section aria-label="Workspace statistics" className="border-y">
         <dl className="grid grid-cols-2 gap-y-4 py-4 sm:grid-cols-3 xl:grid-cols-6">
           {metrics.map(({ label, value, icon: Icon }) => (

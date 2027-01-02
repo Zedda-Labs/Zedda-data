@@ -35,6 +35,7 @@ import {
 } from "@/components/ui/command";
 import { STAGE_NAMES, STAGE_ORDER, useAutoSage } from "@/lib/store";
 import type { Project, StageId } from "@/lib/types";
+import { toast } from "sonner";
 
 const STAGE_ICONS: Record<StageId, LucideIcon> = {
   source: Upload,
@@ -96,9 +97,11 @@ export function CommandCenter({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onOpenChange]);
 
-  const closeAnd = (fn: () => void) => {
+  const closeAnd = (fn: () => void | Promise<void>) => {
     onOpenChange(false);
-    fn();
+    void Promise.resolve()
+      .then(fn)
+      .catch((e: any) => toast.error(e?.message || "Command failed"));
   };
 
   const activeDeployment = currentProject?.deployments.find(d => d.status === "active");
@@ -211,31 +214,33 @@ export function CommandCenter({
               <CommandItem
                 value="run profile dataset duckdb"
                 onSelect={() =>
-                  closeAnd(() => {
+                  closeAnd(async () => {
                     onSelectTab("mlops");
                     onSelectStudioMode("stage");
                     navigateStage("profile");
-                    void runProfile();
+                    await runProfile({ force: true, stayOnStage: true });
                   })
                 }
               >
                 <ScanLine className="w-4 h-4 text-indigo-600" />
                 <span>Run Dataset Profile</span>
               </CommandItem>
-              <CommandItem
-                value="auto clean dataset refine"
-                onSelect={() =>
-                  closeAnd(() => {
-                    onSelectTab("mlops");
-                    onSelectStudioMode("stage");
-                    navigateStage("refine");
-                    void autoClean();
-                  })
-                }
-              >
-                <Wand2 className="w-4 h-4 text-amber-600" />
-                <span>Auto-Clean Active Dataset</span>
-              </CommandItem>
+              {currentProject.profile && (
+                <CommandItem
+                  value="auto clean dataset refine"
+                  onSelect={() =>
+                    closeAnd(async () => {
+                      onSelectTab("mlops");
+                      onSelectStudioMode("stage");
+                      navigateStage("refine");
+                      await autoClean();
+                    })
+                  }
+                >
+                  <Wand2 className="w-4 h-4 text-amber-600" />
+                  <span>Auto-Clean Active Dataset</span>
+                </CommandItem>
+              )}
             </>
           )}
 
@@ -243,11 +248,11 @@ export function CommandCenter({
             <CommandItem
               value="run drift check psi monitor"
               onSelect={() =>
-                closeAnd(() => {
+                closeAnd(async () => {
                   onSelectTab("mlops");
                   onSelectStudioMode("stage");
                   navigateStage("monitor");
-                  void runDriftCheck(activeDeployment.id);
+                  await runDriftCheck(activeDeployment.id);
                 })
               }
             >

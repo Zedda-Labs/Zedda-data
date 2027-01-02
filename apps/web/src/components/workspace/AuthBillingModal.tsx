@@ -8,6 +8,7 @@ import {
   X, ShieldCheck, Key, Building2, CreditCard, LogOut, Copy, RefreshCw, UserPlus, CheckCircle2, Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 type ModalTab = "account" | "orgs" | "billing";
 
@@ -118,6 +119,19 @@ export function AuthBillingModal({
   const handleUpgrade = async (planId: "free" | "pro" | "enterprise") => {
     setBusy(true);
     try {
+      try {
+        const checkout = await api.createBillingCheckout(planId, "stripe");
+        if (checkout?.checkout_url && typeof window !== "undefined") {
+          toast.info("Redirecting to secure Stripe Checkout…");
+          window.location.assign(checkout.checkout_url);
+          return;
+        }
+      } catch (checkoutErr: any) {
+        const msg = String(checkoutErr?.message || "");
+        if (!msg.includes("501") && !msg.toLowerCase().includes("live billing api credentials")) {
+          throw checkoutErr;
+        }
+      }
       await api.upgradeOrgPlan(planId);
       await hydrateAuth();
       const updated = await api.getBillingUsage().catch(() => null);
@@ -131,17 +145,17 @@ export function AuthBillingModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4">
-      <div className="bg-white border border-stone-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col">
-        <div className="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent showCloseButton={false} className="sm:max-w-3xl p-0 max-h-[90vh] overflow-hidden flex flex-col gap-0">
+        <DialogHeader className="px-5 py-3.5 border-b border-stone-200 flex-row items-center justify-between bg-stone-50">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-indigo-600" />
-            <h3 className="text-sm font-semibold text-stone-900">Account, Organizations & SaaS Billing</h3>
+            <DialogTitle className="text-sm font-semibold text-stone-900">Account, Organizations & SaaS Billing</DialogTitle>
           </div>
-          <button onClick={onClose} className="text-stone-400 hover:text-stone-700">
+          <button type="button" onClick={onClose} aria-label="Close account modal" className="text-stone-400 hover:text-stone-700">
             <X className="w-4 h-4" />
           </button>
-        </div>
+        </DialogHeader>
 
         <div className="flex border-b border-stone-200 px-5 gap-2 bg-white">
           {[
@@ -283,8 +297,10 @@ export function AuthBillingModal({
                       {user.apiKey || "Hashed at rest (click Rotate Key to reveal a new secret once)"}
                     </code>
                     <button
+                      type="button"
+                      disabled={!user.apiKey}
                       onClick={() => { if (user.apiKey) void copyToClipboard(user.apiKey, "API key copied"); }}
-                      className="text-[11px] px-2.5 py-1.5 border border-stone-300 rounded hover:bg-stone-50 flex items-center gap-1"
+                      className="text-[11px] px-2.5 py-1.5 border border-stone-300 rounded hover:bg-stone-50 disabled:opacity-40 flex items-center gap-1"
                     >
                       <Copy className="w-3 h-3" /> Copy
                     </button>
@@ -464,8 +480,8 @@ export function AuthBillingModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 

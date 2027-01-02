@@ -21,6 +21,8 @@ import {
   ShieldCheck,
   Building2,
   Search,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,6 +89,8 @@ export default function Home() {
     projects,
     currentProjectId,
     createProject,
+    deleteProject,
+    renameProject,
     selectProject,
     navigateStage,
     refreshInsights,
@@ -101,6 +105,8 @@ export default function Home() {
     projects: state.projects,
     currentProjectId: state.currentProjectId,
     createProject: state.createProject,
+    deleteProject: state.deleteProject,
+    renameProject: state.renameProject,
     selectProject: state.selectProject,
     navigateStage: state.navigateStage,
     refreshInsights: state.refreshInsights,
@@ -181,6 +187,7 @@ export default function Home() {
       pid = await createProject("ML Pipeline Project");
     }
     if (pid) selectProject(pid);
+    setStudioMode("stage");
     setActiveTab("mlops");
   };
 
@@ -274,6 +281,8 @@ export default function Home() {
               projects={projects}
               currentId={currentProjectId}
               onSelect={selectProject}
+              onRename={renameProject}
+              onDelete={deleteProject}
               onNew={() => createProject(`Dataset Project ${projects.length + 1}`)}
             />
           </>
@@ -314,18 +323,27 @@ export default function Home() {
               </>
             )}
           </Button>
-          <Badge
-            variant="outline"
-            role="status"
-            className={cn(
-              "text-[13px] font-mono",
-              backendReady
-                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                : "border-amber-200 bg-amber-50 text-amber-700"
-            )}
-          >
-            <span className="sr-only sm:not-sr-only">Core Engine </span>{backendReady ? "Online" : "Offline"}
-          </Badge>
+          {backendReady ? (
+            <Badge
+              variant="outline"
+              role="status"
+              className="text-[13px] font-mono border-emerald-200 bg-emerald-50 text-emerald-700"
+            >
+              <span className="sr-only sm:not-sr-only">Core Engine </span>Online
+            </Badge>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void checkBackend().then(() => {
+                if (useAutoSage.getState().backendReady) toast.success("Core Engine connected");
+                else toast.error("Core Engine is still unreachable");
+              })}
+              title="Retry Core Engine connection"
+              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[13px] font-mono text-amber-700 hover:bg-amber-100"
+            >
+              <span className="sr-only sm:not-sr-only">Core Engine </span>Offline · Retry
+            </button>
+          )}
 
           {activeTab === "mlops" && currentProject && (
             <>
@@ -384,6 +402,8 @@ export default function Home() {
                 setStudioMode("lineage");
                 setActiveTab("mlops");
               }}
+              onRenameProject={renameProject}
+              onDeleteProject={deleteProject}
               onOpenMlOps={handleOpenMlOps}
               onOpenLlmOps={() => setActiveTab("llm")}
               onOpenCommandPalette={() => setCmdOpen(true)}
@@ -483,18 +503,24 @@ function ProjectSwitcher({
   projects,
   currentId,
   onSelect,
+  onRename,
+  onDelete,
   onNew,
 }: {
   projects: Project[];
   currentId: string | null;
   onSelect: (id: string) => void;
+  onRename: (id: string, name: string) => Promise<void>;
+  onDelete: (id: string) => Promise<void>;
   onNew: () => Promise<string>;
 }) {
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
   const current = projects.find(p => p.id === currentId);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setEditingId(null); }}>
       <PopoverTrigger asChild>
         <button type="button"
           aria-label={current ? `Switch project, current project ${current.name}` : "Select Project"}
@@ -504,29 +530,86 @@ function ProjectSwitcher({
           <ChevronRight aria-hidden="true" className={cn("size-3 shrink-0 motion-safe:transition-transform", open && "rotate-90")} />
         </button>
       </PopoverTrigger>
-      <PopoverContent aria-label="Active projects" align="start" collisionPadding={12} className="w-64 max-w-[calc(100vw-1.5rem)] p-1 motion-reduce:animate-none!">
+      <PopoverContent aria-label="Active projects" align="start" collisionPadding={12} className="w-72 max-w-[calc(100vw-1.5rem)] p-1 motion-reduce:animate-none!">
           <div className="border-b px-2.5 py-2 text-xs font-medium text-muted-foreground">
             Active Projects
           </div>
           <div className="max-h-[min(14rem,45dvh)] overflow-y-auto py-1">
             {projects.map((p) => (
-              <button
+              <div
                 key={p.id}
-                onClick={() => {
-                  onSelect(p.id);
-                  setOpen(false);
-                }}
                 className={cn(
-                  "flex min-h-9 w-full items-center justify-between gap-2 rounded px-2.5 py-1.5 text-left text-xs hover:bg-muted",
+                  "flex min-h-9 w-full items-center gap-1 rounded px-2 py-1 text-xs hover:bg-muted",
                   p.id === currentId && "bg-accent font-semibold text-accent-foreground"
                 )}
-                aria-current={p.id === currentId ? "true" : undefined}
               >
-                <span className="truncate">{p.name}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  {STAGE_NAMES[p.currentStage]}
-                </span>
-              </button>
+                {editingId === p.id ? (
+                  <form
+                    className="flex flex-1 items-center gap-1"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const trimmed = draftName.trim();
+                      if (!trimmed) return;
+                      await onRename(p.id, trimmed);
+                      toast.success(`Renamed project to "${trimmed}"`);
+                      setEditingId(null);
+                    }}
+                  >
+                    <input
+                      aria-label={`Rename ${p.name}`}
+                      value={draftName}
+                      onChange={e => setDraftName(e.target.value)}
+                      autoFocus
+                      className="h-6 flex-1 min-w-0 rounded border border-input bg-background px-1.5 text-xs font-normal"
+                    />
+                    <button type="submit" className="px-1.5 py-0.5 text-[11px] font-medium text-primary hover:underline">Save</button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelect(p.id);
+                        setOpen(false);
+                      }}
+                      className="flex flex-1 min-w-0 items-center justify-between gap-2 text-left py-0.5"
+                      aria-current={p.id === currentId ? "true" : undefined}
+                    >
+                      <span className="truncate">{p.name}</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {STAGE_NAMES[p.currentStage]}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Rename ${p.name}`}
+                      title="Rename project"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingId(p.id);
+                        setDraftName(p.name);
+                      }}
+                      className="p-1 text-muted-foreground hover:text-foreground rounded"
+                    >
+                      <Pencil className="size-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete ${p.name}`}
+                      title="Delete project"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`Delete "${p.name}"?`)) {
+                          void onDelete(p.id).then(() => toast.success(`Deleted "${p.name}"`));
+                        }
+                      }}
+                      className="p-1 text-muted-foreground hover:text-destructive rounded"
+                    >
+                      <Trash2 className="size-3" />
+                    </button>
+                  </>
+                )}
+              </div>
             ))}
           </div>
           <div className="border-t pt-1">

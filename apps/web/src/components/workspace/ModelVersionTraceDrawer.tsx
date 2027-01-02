@@ -6,6 +6,7 @@ import {
   AlertTriangle, History, ArrowRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 
 interface ModelVersionTraceDrawerProps {
   project: Project;
@@ -79,16 +80,16 @@ export function ModelVersionTraceDrawer({
   const overfitDelta = version.modelCard?.overfitDelta ?? computedDelta;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/30 backdrop-blur-[1px]">
-      <div className="w-full max-w-xl bg-white h-full shadow-2xl border-l border-stone-200 flex flex-col">
+    <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent side="right" className="w-full sm:max-w-xl p-0 flex flex-col gap-0 [&>button]:hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+        <SheetHeader className="px-5 py-4 border-b border-stone-200 flex-row items-center justify-between bg-stone-50">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <GitBranch className="w-4 h-4 text-indigo-600 shrink-0" />
-              <h3 className="text-sm font-semibold text-stone-900 truncate">
+              <SheetTitle className="text-sm font-semibold text-stone-900 truncate">
                 {registeredModel.name} · v{version.version} Ancestry
-              </h3>
+              </SheetTitle>
               <span
                 className={cn(
                   "text-[10px] px-2 py-0.5 rounded border font-mono uppercase",
@@ -109,7 +110,7 @@ export function ModelVersionTraceDrawer({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
+        </SheetHeader>
 
         {/* Scrollable Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
@@ -285,7 +286,7 @@ export function ModelVersionTraceDrawer({
             )}
           </section>
         </div>
-      </div>
-    </div>
+      </SheetContent>
+    </Sheet>
   );
 }
