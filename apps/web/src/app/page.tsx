@@ -13,7 +13,7 @@ import { HomeDashboard } from "@/components/workspace/HomeDashboard";
 import { CommandCenter } from "@/components/workspace/CommandCenter";
 import {
   Database,
-  Sparkles,
+  Cpu,
   ChevronRight,
   LayoutDashboard,
   Terminal,
@@ -268,7 +268,7 @@ export default function Home() {
                 : "text-muted-foreground hover:bg-muted hover:text-foreground"
             )}
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Cpu className="w-3.5 h-3.5" />
             LLM Ops
           </button>
         </nav>

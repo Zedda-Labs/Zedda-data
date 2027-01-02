@@ -58,7 +58,7 @@ export function InterpretStage() {
   }, [activeModelId, training, project?.explainability, runExplainability]);
 
   if (!project || !training) {
-    return <div className="text-sm text-stone-500">Train a model first.</div>;
+    return <div className="text-sm text-muted-foreground">Train a model first.</div>;
   }
 
   const explainability = project.explainability?.[activeModelId];
@@ -69,19 +69,19 @@ export function InterpretStage() {
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h2 className="workspace-title">Model Interpretation</h2>
-          <p className="text-sm text-stone-500 mt-0.5">Understand why your model makes the predictions it does across any experiment run.</p>
+          <p className="text-sm text-muted-foreground mt-0.5">Understand why your model makes the predictions it does across any experiment run.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           {allRuns.length > 1 && (
             <>
-              <label className="text-xs text-stone-500">Run:</label>
+              <label className="text-xs text-muted-foreground">Run:</label>
               <select
                 value={training.id}
                 onChange={e => {
                   selectActiveTrainingRun(e.target.value);
                   setSelectedModelId("");
                 }}
-                className="text-xs px-2 py-1 border border-stone-300 rounded bg-white font-mono"
+                className="text-xs px-2 py-1 border border-border rounded bg-white font-mono"
               >
                 {allRuns.map((r, idx) => {
                     const best = recommendedModel(r);
@@ -94,11 +94,11 @@ export function InterpretStage() {
               </select>
             </>
           )}
-          <label className="text-xs text-stone-500">Model:</label>
+          <label className="text-xs text-muted-foreground">Model:</label>
           <select
             value={activeModelId}
             onChange={e => setSelectedModelId(e.target.value)}
-            className="text-xs px-2 py-1 border border-stone-300 rounded bg-white"
+            className="text-xs px-2 py-1 border border-border rounded bg-white"
           >
             {trainedModels.map(m => (
               <option key={m.id} value={m.id}>{m.name}{m.isBest ? " (best)" : ""}</option>
@@ -107,7 +107,7 @@ export function InterpretStage() {
           {explainability && (
             <button
               onClick={() => navigateStage("deploy")}
-              className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800"
+              className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90"
             >
               Continue to Deploy →
             </button>
@@ -116,7 +116,7 @@ export function InterpretStage() {
       </div>
 
       {loading && (
-        <div className="text-xs text-stone-400 flex items-center gap-2 py-8 justify-center">
+        <div className="text-xs text-muted-foreground flex items-center gap-2 py-8 justify-center">
           <Loader2 className="w-4 h-4 animate-spin" /> Computing explanations…
         </div>
       )}
@@ -137,7 +137,7 @@ export function InterpretStage() {
                   .finally(() => setFetchingModelId(prev => (prev === activeModelId ? null : prev)));
               }
             }}
-            className="px-2.5 py-1 bg-stone-900 text-white rounded hover:bg-stone-800 shrink-0 ml-3"
+            className="px-2.5 py-1 bg-primary text-primary-foreground rounded hover:bg-primary/90 shrink-0 ml-3"
           >
             Retry
           </button>
@@ -169,11 +169,11 @@ export function ExplainabilityView({ explainability, problemType }: {
       )}
       {/* Feature Importance */}
       {explainability.featureImportance && explainability.featureImportance.length > 0 && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <Brain className="w-4 h-4 text-stone-500" />
+            <Brain className="w-4 h-4 text-muted-foreground" />
             <h3 className="workspace-heading">Feature Importance</h3>
-            <span className="text-[13px] text-stone-400 ml-auto">Built-in model importance</span>
+            <span className="text-[13px] text-muted-foreground ml-auto">Built-in model importance</span>
           </div>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={explainability.featureImportance.slice(0, 15)} layout="vertical">
@@ -189,11 +189,11 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* SHAP Mean |SHAP| Summary */}
       {explainability.shapSummary && explainability.shapSummary.length > 0 && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
             <Brain className="w-4 h-4 text-emerald-600" />
             <h3 className="workspace-heading">SHAP Feature Impact (Mean |SHAP|)</h3>
-            <span className="text-[13px] text-stone-400 ml-auto">Held-out test set Shapley attributions</span>
+            <span className="text-[13px] text-muted-foreground ml-auto">Held-out test set Shapley attributions</span>
           </div>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={explainability.shapSummary.slice(0, 15)} layout="vertical">
@@ -209,11 +209,11 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* Permutation Importance */}
       {explainability.permutationImportance && explainability.permutationImportance.length > 0 && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <Zap className="w-4 h-4 text-stone-500" />
+            <Zap className="w-4 h-4 text-muted-foreground" />
             <h3 className="workspace-heading">Permutation Importance</h3>
-            <span className="text-[13px] text-stone-400 ml-auto">Model-agnostic — measures actual impact on performance</span>
+            <span className="text-[13px] text-muted-foreground ml-auto">Model-agnostic — measures actual impact on performance</span>
           </div>
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={explainability.permutationImportance.slice(0, 15)} layout="vertical">
@@ -229,9 +229,9 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* Confusion Matrix */}
       {explainability.confusionMatrix && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <Activity className="w-4 h-4 text-stone-500" />
+            <Activity className="w-4 h-4 text-muted-foreground" />
             <h3 className="workspace-heading">Confusion Matrix</h3>
           </div>
           <ConfusionMatrixView
@@ -243,9 +243,9 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* ROC Curve */}
       {rocCurve && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <GitCompareArrows className="w-4 h-4 text-stone-500" />
+            <GitCompareArrows className="w-4 h-4 text-muted-foreground" />
             <h3 className="workspace-heading">ROC Curve</h3>
             <span className="ml-auto text-xs font-mono">AUC = {rocCurve.auc.toFixed(4)}</span>
           </div>
@@ -264,9 +264,9 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* PR Curve */}
       {prCurve && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <GitCompareArrows className="w-4 h-4 text-stone-500" />
+            <GitCompareArrows className="w-4 h-4 text-muted-foreground" />
             <h3 className="workspace-heading">Precision-Recall Curve</h3>
             <span className="ml-auto text-xs font-mono">AP = {prCurve.ap.toFixed(4)}</span>
           </div>
@@ -284,9 +284,9 @@ export function ExplainabilityView({ explainability, problemType }: {
 
       {/* Residuals */}
       {explainability.residuals && (
-        <div className="border border-stone-200 rounded-md p-4">
+        <div className="border border-border rounded-md p-4">
           <div className="flex items-center gap-2 mb-3">
-            <Activity className="w-4 h-4 text-stone-500" />
+            <Activity className="w-4 h-4 text-muted-foreground" />
             <h3 className="text-sm font-medium">Residuals vs predicted values</h3>
           </div>
           <ResponsiveContainer width="100%" height={300}>
@@ -324,38 +324,38 @@ export function ExplainabilityView({ explainability, problemType }: {
         </section>
       )}
       {images.length === 0 && explainability.predictionExamples && explainability.predictionExamples.length > 0 && (
-        <div className="border border-stone-200 rounded-md overflow-hidden">
-          <div className="bg-stone-50 px-4 py-2 border-b border-stone-200 flex items-center gap-2">
-            <Eye className="w-4 h-4 text-stone-500" />
+        <div className="border border-border rounded-md overflow-hidden">
+          <div className="bg-muted px-4 py-2 border-b border-border flex items-center gap-2">
+            <Eye className="w-4 h-4 text-muted-foreground" />
             <span className="text-xs font-medium">Sample Predictions</span>
           </div>
-          <div className="divide-y divide-stone-100">
+          <div className="divide-y divide-border">
             {explainability.predictionExamples.map((ex: any, i: number) => (
               <div key={i} className="px-4 py-3">
                   <div className="mb-2 flex flex-wrap items-center gap-3">
-                  <span className="text-[13px] font-mono text-stone-400">#{i + 1}</span>
+                  <span className="text-[13px] font-mono text-muted-foreground">#{i + 1}</span>
                   <div className="flex items-center gap-2 text-xs">
-                    <span className="text-stone-500">Prediction:</span>
-                    <span className="font-mono font-medium px-2 py-0.5 bg-stone-100 rounded">{String(ex.prediction)}</span>
+                    <span className="text-muted-foreground">Prediction:</span>
+                    <span className="font-mono font-medium px-2 py-0.5 bg-muted rounded">{String(ex.prediction)}</span>
                   </div>
                   {ex.actual !== undefined && ex.actual !== null && (
                     <div className="flex items-center gap-2 text-xs">
-                      <span className="text-stone-500">Actual:</span>
-                      <span className="font-mono px-2 py-0.5 bg-stone-100 rounded">{String(ex.actual)}</span>
+                      <span className="text-muted-foreground">Actual:</span>
+                      <span className="font-mono px-2 py-0.5 bg-muted rounded">{String(ex.actual)}</span>
                     </div>
                   )}
                   {ex.confidence !== null && ex.confidence !== undefined && (
                     <div className="flex items-center gap-2 text-xs">
-                      <span className="text-stone-500">Confidence:</span>
+                      <span className="text-muted-foreground">Confidence:</span>
                       <span className="font-mono">{(ex.confidence * 100).toFixed(1)}%</span>
                     </div>
                   )}
                 </div>
                 <details>
-                  <summary className="text-[13px] text-stone-500 cursor-pointer hover:text-stone-700">Input features</summary>
+                  <summary className="text-[13px] text-muted-foreground cursor-pointer hover:text-foreground">Input features</summary>
                   <div className="mt-1 grid grid-cols-2 md:grid-cols-4 gap-1 text-[13px] font-mono">
                     {Object.entries(ex.input || {}).slice(0, 8).map(([k, v]: any) => (
-                      <span key={k} className="px-1.5 py-0.5 bg-stone-50 rounded">
+                      <span key={k} className="px-1.5 py-0.5 bg-muted rounded">
                         {k}: {typeof v === "number" ? v.toFixed(3) : String(v)}
                       </span>
                     ))}
@@ -387,7 +387,7 @@ function ConfusionMatrixView({ labels, matrix }: { labels: string[]; matrix: num
         <thead>
           <tr>
             <th className="p-2"></th>
-            <th colSpan={labels.length} className="p-2 text-center text-[13px] text-stone-500 uppercase">Predicted</th>
+            <th colSpan={labels.length} className="p-2 text-center text-[13px] text-muted-foreground uppercase">Predicted</th>
           </tr>
           <tr>
             <th scope="col" className="p-2">Actual</th>

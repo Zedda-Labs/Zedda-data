@@ -7,7 +7,7 @@ import {
   GitCompareArrows,
   Loader2,
   ShieldCheck,
-  Sparkles,
+  Activity,
   Trophy,
   X,
   Zap,
@@ -206,9 +206,9 @@ export function RunComparisonDrawer({
         onCloseAutoFocus={event => { if (opener.current?.isConnected) { event.preventDefault(); opener.current.focus(); } }}
         className="inset-y-0 right-0 left-auto flex h-dvh w-full max-w-full translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none bg-card p-0 motion-reduce:animate-none sm:max-w-4xl">
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-stone-200 flex items-center justify-between bg-stone-50">
+        <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-muted">
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-accent text-primary flex items-center justify-center">
               <GitCompareArrows className="w-4 h-4" />
             </div>
             <div>
@@ -221,7 +221,7 @@ export function RunComparisonDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded hover:bg-stone-200 text-stone-500"
+            className="p-1.5 rounded hover:bg-muted text-muted-foreground hover:text-foreground"
             title="Close comparison"
             aria-label="Close comparison"
           >
@@ -233,7 +233,7 @@ export function RunComparisonDrawer({
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {/* Run Selector Strip */}
           <div className="space-y-1.5">
-            <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Select Runs to Compare ({compared.length}/4 active)
             </p>
             <div className="flex flex-wrap gap-2">
@@ -248,15 +248,15 @@ export function RunComparisonDrawer({
                     className={cn(
                       "px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1.5 transition",
                       active
-                        ? "border-indigo-600 bg-indigo-50 text-indigo-900 font-medium"
-                        : "border-stone-200 bg-white text-stone-600 hover:bg-stone-50"
+                        ? "border-primary/40 bg-accent text-primary font-medium"
+                        : "border-border bg-white text-muted-foreground hover:bg-muted"
                     )}
                   >
                     <span className="font-mono text-[10px] font-bold">
                       #{runIndexMap[r.id]}
                     </span>
                     <span>{best?.algorithm || r.problemType}</span>
-                    <span className="font-mono text-[10px] text-stone-500">
+                    <span className="font-mono text-[10px] text-muted-foreground">
                       ({displayScore(evaluationScores(r, best).primary, 3)})
                     </span>
                     {r.cacheHit && <Zap className="w-3 h-3 text-amber-500" />}
@@ -303,7 +303,7 @@ export function RunComparisonDrawer({
 
           {/* Metric Overlay Chart */}
           {comparable && barChartData.some(row => row.testScore !== null) ? <div className="bi-card p-4 space-y-2">
-            <h4 className="text-xs font-semibold text-stone-800">
+            <h4 className="text-xs font-semibold text-foreground">
               {metricLabel(runMetric(compared[0]))} across runs
             </h4>
             <ResponsiveContainer width="100%" height={230}>
@@ -326,11 +326,11 @@ export function RunComparisonDrawer({
           {dlCurveData.series.length > 0 && (
             <div className="bi-card p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-primary" />
                   Neural Network / CNN Epoch Overlay
                 </h4>
-                <span className="text-[10px] font-mono text-stone-400">Validation loss</span>
+                <span className="text-[10px] font-mono text-muted-foreground">Validation loss</span>
               </div>
               <ResponsiveContainer width="100%" height={210}>
                 <LineChart data={dlCurveData.rows}>
@@ -358,8 +358,8 @@ export function RunComparisonDrawer({
 
           {/* Parameter & Telemetry Diff Table */}
           <div className="bi-card overflow-hidden">
-            <div className="px-4 py-2.5 bg-stone-50 border-b border-stone-200 flex items-center justify-between">
-              <span className="text-xs font-semibold text-stone-800">Config, Telemetry & Env Diff Matrix</span>
+            <div className="px-4 py-2.5 bg-muted border-b border-border flex items-center justify-between">
+              <span className="text-xs font-semibold text-foreground">Config, Telemetry & Env Diff Matrix</span>
               <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded font-mono">
                 Amber = changed across runs
               </span>
@@ -367,25 +367,25 @@ export function RunComparisonDrawer({
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="border-b border-stone-200 text-left text-stone-500">
+                  <tr className="border-b border-border text-left text-muted-foreground">
                     <th className="px-3 py-2 font-medium w-48">Dimension</th>
                     {compared.map(r => (
-                      <th key={r.id} className="px-3 py-2 font-mono text-[11px] font-semibold text-stone-800">
+                      <th key={r.id} className="px-3 py-2 font-mono text-[11px] font-semibold text-foreground">
                         Run #{runIndexMap[r.id]}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-100">
+                <tbody className="divide-y divide-border">
                   {diffRows.map(row => (
                     <tr key={row.label} className={row.changed ? "bg-amber-50/40" : ""}>
-                      <td className="px-3 py-2 font-medium text-stone-600">{row.label}</td>
+                      <td className="px-3 py-2 font-medium text-muted-foreground">{row.label}</td>
                       {row.vals.map((val, i) => (
                         <td
                           key={`${row.label}-${i}`}
                           className={cn(
                             "px-3 py-2 font-mono text-[11px]",
-                            row.changed ? "text-stone-900 font-semibold" : "text-stone-500"
+                            row.changed ? "text-foreground font-semibold" : "text-muted-foreground"
                           )}
                         >
                           {val}

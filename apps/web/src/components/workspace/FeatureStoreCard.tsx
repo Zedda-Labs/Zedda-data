@@ -169,8 +169,8 @@ export function FeatureStoreCard({
           <div className="flex items-center gap-2">
             <DatabaseZap className="w-4 h-4 text-emerald-600" />
             <div>
-              <h3 className="text-xs font-semibold text-stone-800">Sub-5ms Online Feature Store (Redis Hash Cache)</h3>
-              <p className="text-[11px] text-stone-500">
+              <h3 className="text-xs font-semibold text-foreground">Sub-5ms Online Feature Store (Redis Hash Cache)</h3>
+              <p className="text-[11px] text-muted-foreground">
                 Materialize joined/dataset entity vectors into Redis so `POST /predict` hydrates missing features by `entity_id`.
               </p>
             </div>
@@ -191,19 +191,19 @@ export function FeatureStoreCard({
 
         <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-end">
           <div>
-            <label className="text-[10px] text-stone-500 uppercase">View Name</label>
+            <label className="text-[10px] text-muted-foreground uppercase">View Name</label>
             <input
               value={name}
               onChange={e => setName(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white font-mono"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white font-mono"
             />
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase">Source Dataset</label>
+            <label className="text-[10px] text-muted-foreground uppercase">Source Dataset</label>
             <select
               value={activeDsId}
               onChange={e => setDatasetId(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white"
             >
               {datasets.map(d => (
                 <option key={d.id} value={d.id}>{d.name} ({d.rowCount}r)</option>
@@ -211,24 +211,24 @@ export function FeatureStoreCard({
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase">Entity Key Column</label>
+            <label className="text-[10px] text-muted-foreground uppercase">Entity Key Column</label>
             <select
               value={entityKey}
               onChange={e => setEntityKey(e.target.value)}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white font-mono"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white font-mono"
             >
               {cols.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
           <div>
-            <label className="text-[10px] text-stone-500 uppercase">TTL (seconds)</label>
+            <label className="text-[10px] text-muted-foreground uppercase">TTL (seconds)</label>
             <input
               type="number"
               min={60}
               max={2592000}
               value={ttlSeconds}
               onChange={e => setTtlSeconds(parseInt(e.target.value, 10) || 86400)}
-              className="w-full text-xs px-2 py-1.5 border border-stone-300 rounded mt-0.5 bg-white font-mono"
+              className="w-full text-xs px-2 py-1.5 border border-border rounded mt-0.5 bg-white font-mono"
             />
           </div>
           <button
@@ -243,16 +243,16 @@ export function FeatureStoreCard({
         </div>
 
         {views.length > 0 && (
-          <div className="divide-y divide-stone-100 border border-stone-200 rounded">
+          <div className="divide-y divide-border border border-border rounded">
             {views.map(fv => {
               const isBound = activeDeployment?.featureViewId === fv.id;
               return (
                 <div key={fv.id} className="px-3 py-2 text-xs flex flex-wrap items-center gap-2">
-                  <span className="font-mono font-semibold text-stone-800">{fv.name}</span>
-                  <span className="text-[10px] px-1.5 py-0.5 bg-stone-100 rounded font-mono text-stone-700">
+                  <span className="font-mono font-semibold text-foreground">{fv.name}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 bg-muted rounded font-mono text-foreground">
                     key: {fv.entityKey}
                   </span>
-                  <span className="text-[10px] text-stone-500">
+                  <span className="text-[10px] text-muted-foreground">
                     {fv.rowCount} entities · {fv.featureColumns.length} cols · sync {fv.lastSyncMs}ms ({fv.backendMode})
                   </span>
                   <div className="ml-auto flex items-center gap-1.5">
@@ -264,7 +264,7 @@ export function FeatureStoreCard({
                         className={`text-[11px] px-2 py-0.5 rounded border flex items-center gap-1 ${
                           isBound
                             ? "bg-emerald-50 border-emerald-300 text-emerald-700"
-                            : "border-indigo-300 text-indigo-700 hover:bg-indigo-50"
+                            : "border-primary/40 text-primary hover:bg-accent"
                         }`}
                       >
                         {isBound ? <CheckCircle2 className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
@@ -275,7 +275,7 @@ export function FeatureStoreCard({
                       type="button"
                       onClick={() => handleResync(fv.id)}
                       disabled={busyId === fv.id}
-                      className="text-[11px] px-2 py-0.5 border border-stone-300 rounded hover:bg-stone-100 flex items-center gap-1"
+                      className="text-[11px] px-2 py-0.5 border border-border rounded hover:bg-muted flex items-center gap-1"
                     >
                       <RefreshCw className="w-3 h-3" /> Re-sync
                     </button>
@@ -283,7 +283,7 @@ export function FeatureStoreCard({
                       type="button"
                       onClick={() => handleDelete(fv.id)}
                       disabled={busyId === fv.id}
-                      className="text-stone-400 hover:text-red-600 p-1"
+                      className="text-muted-foreground hover:text-red-600 p-1"
                       aria-label="Delete feature view"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -298,12 +298,12 @@ export function FeatureStoreCard({
 
       {views.length > 0 && (
         <div className="bi-card p-4 space-y-2">
-          <p className="text-[11px] font-semibold text-stone-700">Verify Point Lookup Latency</p>
+          <p className="text-[11px] font-semibold text-foreground">Verify Point Lookup Latency</p>
           <div className="flex flex-wrap gap-2">
             <select
               value={lookupViewId || views[0]?.id || ""}
               onChange={e => setLookupViewId(e.target.value)}
-              className="text-xs px-2 py-1.5 border border-stone-300 rounded bg-white"
+              className="text-xs px-2 py-1.5 border border-border rounded bg-white"
             >
               {views.map(v => (
                 <option key={v.id} value={v.id}>{v.name} ({v.entityKey})</option>
@@ -313,19 +313,19 @@ export function FeatureStoreCard({
               value={lookupEntityId}
               onChange={e => setLookupEntityId(e.target.value)}
               placeholder="Enter entity_id value (e.g. 1)"
-              className="text-xs px-2.5 py-1.5 border border-stone-300 rounded font-mono flex-1 min-w-[160px]"
+              className="text-xs px-2.5 py-1.5 border border-border rounded font-mono flex-1 min-w-[160px]"
             />
             <button
               type="button"
               onClick={handleLookup}
               disabled={busyLookup}
-              className="text-xs px-3 py-1.5 bg-stone-900 text-white rounded hover:bg-stone-800 disabled:opacity-50 flex items-center gap-1"
+              className="text-xs px-3 py-1.5 bg-primary text-primary-foreground rounded hover:bg-primary/90 disabled:opacity-50 flex items-center gap-1"
             >
               <Search className="w-3.5 h-3.5" /> {busyLookup ? "Looking up…" : "Lookup Entity"}
             </button>
           </div>
           {lookupResult && (
-            <pre className="text-[11px] font-mono bg-stone-50 border border-stone-200 p-2.5 rounded overflow-x-auto">
+            <pre className="text-[11px] font-mono bg-muted border border-border p-2.5 rounded overflow-x-auto">
               {JSON.stringify(lookupResult, null, 2)}
             </pre>
           )}

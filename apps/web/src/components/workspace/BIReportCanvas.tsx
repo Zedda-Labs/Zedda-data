@@ -469,8 +469,8 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
       {/* Interactive Slicer Strip */}
       {catColumns.length > 0 && (
         <div className="bi-card px-3 py-2.5 flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-            <Filter className="w-3.5 h-3.5 text-indigo-600" />
+          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Filter className="w-3.5 h-3.5 text-primary" />
             <span className="font-medium">Slicer:</span>
             <select
               aria-label="Slicer field"
@@ -481,7 +481,7 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
               {catColumns.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
             </select>
           </div>
-          <div className="h-4 w-px bg-slate-200" />
+          <div className="h-4 w-px bg-border" />
           <div className="flex flex-wrap gap-1.5">
             {!currentSlicer && <span role="status" className="text-xs text-muted-foreground">Loading filter values…</span>}
             {currentSlicer && !currentSlicer.options && (
@@ -499,8 +499,8 @@ function ReportEditor({ project, dashboard, onOpenReport }: {
                   aria-pressed={active}
                   className={`min-h-8 rounded-full border px-2.5 text-xs transition ${
                     active
-                      ? "bg-indigo-600 text-white border-indigo-600"
-                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                      ? "bg-primary text-primary-foreground border-primary/40"
+                      : "bg-muted text-foreground border-border hover:bg-muted"
                   }`}
                 >
                   {labelValue(opt.val)} <span className="opacity-70">({opt.count})</span>
@@ -751,7 +751,7 @@ function BIWidgetCard({
 
   return (
     <article aria-label={widget.title} className={`bi-card min-w-0 p-4 flex flex-col ${preview ? "" : "rounded-t-none"} ${
-      isEditing ? "ring-2 ring-indigo-500 border-indigo-500" : ""
+      isEditing ? "ring-2 ring-primary border-primary/40" : ""
     }`}>
       <div className="mb-3 flex items-start gap-2">
         <Layers aria-hidden="true" className="mt-1 size-4 shrink-0 text-primary" />
@@ -761,7 +761,7 @@ function BIWidgetCard({
         </div>
         <div className="ml-auto flex items-center gap-1">
           {data?.rows?.length ? (
-            <button onClick={exportCsv} title="Export CSV" className="p-1 text-slate-400 hover:text-slate-700 rounded">
+            <button onClick={exportCsv} title="Export CSV" className="p-1 text-muted-foreground hover:text-foreground rounded">
               <Download className="w-3 h-3" />
             </button>
           ) : null}

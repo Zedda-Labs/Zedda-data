@@ -17,7 +17,7 @@ import {
   Rocket,
   ScanLine,
   ShieldCheck,
-  Sparkles,
+  Cpu,
   Terminal,
   Upload,
   Wand2,
@@ -123,7 +123,7 @@ export function CommandCenter({
             onSelect={() => closeAnd(() => onSelectTab("home"))}
             value="home launchpad overview dashboard"
           >
-            <LayoutDashboard className="w-4 h-4 text-stone-500" />
+            <LayoutDashboard className="w-4 h-4 text-muted-foreground" />
             <span>Home Launchpad</span>
             <CommandShortcut>Home</CommandShortcut>
           </CommandItem>
@@ -136,7 +136,7 @@ export function CommandCenter({
             }
             value="mlops lifecycle studio stages"
           >
-            <Database className="w-4 h-4 text-stone-600" />
+            <Database className="w-4 h-4 text-muted-foreground" />
             <span>Lifecycle Studio</span>
             <CommandShortcut>Stages</CommandShortcut>
           </CommandItem>
@@ -149,7 +149,7 @@ export function CommandCenter({
             }
             value="lineage dag canvas pipeline graph zenml"
           >
-            <GitBranch className="w-4 h-4 text-indigo-600" />
+            <GitBranch className="w-4 h-4 text-primary" />
             <span>Live Lineage DAG Canvas</span>
             <CommandShortcut>DAG</CommandShortcut>
           </CommandItem>
@@ -157,7 +157,7 @@ export function CommandCenter({
             onSelect={() => closeAnd(() => onSelectTab("llm"))}
             value="ai llm ops gateway security evals cost"
           >
-            <Sparkles className="w-4 h-4 text-indigo-600" />
+            <Cpu className="w-4 h-4 text-primary" />
             <span>AI & LLM Ops Console</span>
             <CommandShortcut>LLM</CommandShortcut>
           </CommandItem>
@@ -182,7 +182,7 @@ export function CommandCenter({
                       })
                     }
                   >
-                    <Icon className="w-4 h-4 text-stone-500" />
+                    <Icon className="w-4 h-4 text-muted-foreground" />
                     <span>Go to {STAGE_NAMES[stageId]}</span>
                     <CommandShortcut>{stageMeta?.status || "pending"}</CommandShortcut>
                   </CommandItem>
@@ -222,7 +222,7 @@ export function CommandCenter({
                   })
                 }
               >
-                <ScanLine className="w-4 h-4 text-indigo-600" />
+                <ScanLine className="w-4 h-4 text-primary" />
                 <span>Run Dataset Profile</span>
               </CommandItem>
               {currentProject.profile && (
@@ -262,19 +262,19 @@ export function CommandCenter({
           )}
 
           <CommandItem value="toggle cortex insights drawer" onSelect={() => closeAnd(onToggleCortex)}>
-            <Activity className="w-4 h-4 text-stone-500" />
+            <Activity className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Cortex Insights Panel</span>
           </CommandItem>
           <CommandItem value="toggle cortex chat assistant" onSelect={() => closeAnd(onToggleChat)}>
-            <MessageSquare className="w-4 h-4 text-stone-500" />
+            <MessageSquare className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Cortex AI Chat</span>
           </CommandItem>
           <CommandItem value="toggle system execution logs" onSelect={() => closeAnd(onToggleLogs)}>
-            <Terminal className="w-4 h-4 text-stone-500" />
+            <Terminal className="w-4 h-4 text-muted-foreground" />
             <span>Toggle Execution Logs</span>
           </CommandItem>
           <CommandItem value="auth account organization billing plans" onSelect={() => closeAnd(onOpenAuthModal)}>
-            <ShieldCheck className="w-4 h-4 text-indigo-600" />
+            <ShieldCheck className="w-4 h-4 text-primary" />
             <span>Open Account, Org & Billing</span>
           </CommandItem>
         </CommandGroup>
@@ -294,7 +294,7 @@ export function CommandCenter({
                     })
                   }
                 >
-                  <FolderKanban className="w-4 h-4 text-stone-500" />
+                  <FolderKanban className="w-4 h-4 text-muted-foreground" />
                   <span className="truncate">{p.name}</span>
                   <CommandShortcut>
                     {p.id === currentProjectId ? "active" : STAGE_NAMES[p.currentStage]}

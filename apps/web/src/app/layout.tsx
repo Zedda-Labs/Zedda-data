@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
-import { Toaster as SonnerToaster } from "sonner";
+import { Toaster } from "@/components/ui/sonner";
 
 const geistSans = localFont({
   src: [
@@ -39,7 +39,7 @@ export default function RootLayout({
         suppressHydrationWarning
       >
         {children}
-        <SonnerToaster position="top-right" />
+        <Toaster position="top-right" />
       </body>
     </html>
   );

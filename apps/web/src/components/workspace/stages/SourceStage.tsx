@@ -9,7 +9,7 @@ import * as api from "@/lib/api";
 import { getSampleCsv } from "@/lib/samples";
 import { VisualJoinBuilder } from "@/components/workspace/VisualJoinBuilder";
 import {
-  Upload as UploadIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Sparkles, ArrowRight, Plug,
+  Upload as UploadIcon, Database as DatabaseIcon, Loader2 as Loader, GitMerge, Plus, Image as ImageIcon, Cpu, ArrowRight, Plug,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -429,7 +429,7 @@ export function SourceStage() {
           <div className="bi-card p-4 flex items-center justify-between flex-wrap gap-3">
             <div>
               <p className="text-sm font-semibold text-foreground flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-primary" />
+                <Cpu className="w-3.5 h-3.5 text-primary" />
                 Sample image datasets
               </p>
               <p className="text-[13px] text-muted-foreground mt-0.5">

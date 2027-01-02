@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import {
-  Activity, ArrowRight, Bell, Brain, Database, FolderOpen, GitBranch,
-  Layers, Pencil, Rocket, Search, Sparkles, Trash2, Upload,
+  Activity, ArrowRight, Bell, Brain, Cpu, Database, FolderOpen, GitBranch,
+  Layers, Pencil, Rocket, Search, Trash2, Upload,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -396,7 +396,7 @@ export function HomeDashboard({
       <section aria-label="Quick actions" className="flex flex-wrap items-center gap-2 border-t pt-4">
         <h2 className="px-1 text-sm font-semibold">Workspace tools</h2>
         <Button size="sm" variant="outline" onClick={onOpenMlOps}><Database />Data Studio</Button>
-        <Button size="sm" variant="outline" onClick={onOpenLlmOps}><Sparkles />LLM Ops</Button>
+        <Button size="sm" variant="outline" onClick={onOpenLlmOps}><Cpu />LLM Ops</Button>
         <Button size="sm" variant="outline" onClick={onOpenCommandPalette}><Search />Search workspace</Button>
       </section>
 
